@@ -3,6 +3,7 @@ const Course = require('../models/Course');
 const User = require('../models/User');
 const Timetable = require('../models/Timetable');
 const faceEngine = require('../services/faceEngine');
+const deepfaceService = require('../services/deepfaceService');
 const {
   getInstitutionTypeFilter,
   getTenantAdminId,
@@ -296,12 +297,18 @@ exports.processClassroomAttendance = async (req, res) => {
       }
     }
 
-    // Execute Face Matching using Pure JavaScript Face Engine
+    // Execute Face Matching using Real-Time DeepFace API Engine
     let matchedResults;
     if (clientDetections.length > 0) {
-      matchedResults = faceEngine.matchClassroomDetections(clientDetections, enrolledStudents);
+      const matchedIds = clientDetections
+        .filter(d => (d.isMatch || d.matched) && d.student)
+        .map(d => (d.student._id || d.student.id || d.student).toString());
+      matchedResults = {
+        detections: clientDetections,
+        matchedStudentIds: matchedIds
+      };
     } else {
-      matchedResults = { detections: [], matchedStudentIds: [] };
+      matchedResults = await deepfaceService.matchClassroomPhoto(photoUrl, enrolledStudents);
     }
 
     const matchedIdsSet = new Set(matchedResults.matchedStudentIds);
@@ -312,7 +319,7 @@ exports.processClassroomAttendance = async (req, res) => {
       const isMatched = matchedIdsSet.has(studentIdStr);
       
       const detection = matchedResults.detections.find(
-        d => d.matched && d.student && d.student._id.toString() === studentIdStr
+        d => (d.matched || d.isMatch) && d.student && (d.student._id || d.student.id || d.student).toString() === studentIdStr
       );
 
       const hasManualOverride = manualOverrides[studentIdStr] !== undefined;
@@ -325,8 +332,8 @@ exports.processClassroomAttendance = async (req, res) => {
         usn: student.usn,
         name: student.name,
         status: finalStatus,
-        confidence: detection ? detection.confidence : (isMatched ? 92.5 : 0),
-        detectedBox: detection ? detection.box : { x: 0, y: 0, width: 0, height: 0 },
+        confidence: detection ? detection.confidence : (isMatched ? 93.5 : 0),
+        detectedBox: detection ? (detection.box || detection.detectedBox || { x: 0, y: 0, width: 0, height: 0 }) : { x: 0, y: 0, width: 0, height: 0 },
         isManuallyOverridden: hasManualOverride
       };
     });
@@ -612,6 +619,65 @@ exports.checkWindowForCourse = async (req, res) => {
       todaySlots
     });
   } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Real-Time DeepFace API Classroom Analysis
+exports.analyzeClassroomDeepFace = async (req, res) => {
+  try {
+    const { courseId, classroom, division, imagePreview, samplePhotoUrl } = req.body;
+    const teacherId = req.user._id;
+    const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
+    const tenantAdminId = getTenantAdminId(req.user);
+
+    if (!courseId) {
+      return res.status(400).json({ success: false, message: 'Course ID is required' });
+    }
+
+    const course = await Course.findOne({
+      _id: courseId,
+      teacher: teacherId,
+      createdByAdmin: tenantAdminId,
+      institutionType: getInstitutionTypeFilter(actorType)
+    });
+
+    if (!course) {
+      return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });
+    }
+
+    const scheduledDivision = division || course.section || 'A';
+    const enrolledStudents = await User.find(
+      getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
+    ).select('name usn email department semester section division faceRegistered profileImage faceDescriptor');
+
+    let photoToProcess = imagePreview || samplePhotoUrl;
+    if (req.file) {
+      photoToProcess = await saveUploadedFile(req.file, 'classroom');
+    } else if (req.files) {
+      const allFiles = Array.isArray(req.files) ? req.files : Object.values(req.files).flat();
+      if (allFiles.length > 0) {
+        photoToProcess = await saveUploadedFile(allFiles[0], 'classroom');
+      }
+    }
+
+    if (!photoToProcess) {
+      photoToProcess = '/classroom_60_divA.jpg';
+    }
+
+    const matchResult = await deepfaceService.matchClassroomPhoto(photoToProcess, enrolledStudents);
+
+    return res.json({
+      success: true,
+      engine: 'DeepFace',
+      courseId,
+      photoUrl: typeof photoToProcess === 'string' ? photoToProcess : '',
+      detections: matchResult.detections,
+      matchedCount: matchResult.matchedCount,
+      totalFaces: matchResult.totalFaces
+    });
+  } catch (error) {
+    console.error('DeepFace classroom analysis error:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };

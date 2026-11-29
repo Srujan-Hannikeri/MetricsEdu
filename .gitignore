@@ -6,3 +6,5 @@ node_modules/
 server/uploads/
 server/data/db/
 client/dist/
+__pycache__/
+*.pyc

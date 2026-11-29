@@ -238,11 +238,18 @@ export default function TeacherDashboard({ user }) {
       img.src = imagePreview;
       await new Promise(r => { img.onload = r; });
       const { detectClassroomFaces, drawClassroomCanvas } = await import('../utils/faceUtils');
-      const result = await detectClassroomFaces(img, students);
+      const targetDivision = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
+      const photoPayload = imageFile || imagePreview;
+      const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision);
       const updated = {};
       students.forEach(s => { updated[s._id] = 'Absent'; });
       if (result.detections?.length > 0) {
-        result.detections.forEach(d => { if (d.isMatch && d.student) updated[d.student._id] = 'Present'; });
+        result.detections.forEach(d => {
+          if (d.isMatch && d.student) {
+            const studentId = d.student._id || d.student.id || d.student;
+            updated[studentId] = 'Present';
+          }
+        });
       }
       setStudentStatusMap(updated);
       setDetectionResults(result);
@@ -663,7 +670,7 @@ export default function TeacherDashboard({ user }) {
                   <button onClick={handleAnalyzePhoto} disabled={isAnalyzing}
                     className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black uppercase shadow-lg flex items-center gap-2 disabled:opacity-50">
                     <Sparkles className="w-4 h-4" />
-                    {detectionResults ? 'Re-Analyze' : 'Scan & Recognize Faces'}
+                    {detectionResults ? 'Re-Analyze (DeepFace)' : 'Scan & Recognize (DeepFace)'}
                   </button>
                 </div>
               </div>
@@ -674,7 +681,7 @@ export default function TeacherDashboard({ user }) {
                   <Camera className="w-8 h-8" />
                 </div>
                 <h3 className="text-base font-bold text-white mb-1">Upload classroom photo or use a sample</h3>
-                <p className="text-xs text-slate-300 max-w-md mx-auto">AI automatically scans and recognizes each face against enrolled student profiles.</p>
+                <p className="text-xs text-slate-300 max-w-md mx-auto">DeepFace Vision AI automatically scans and recognizes each face against enrolled student profiles in real-time.</p>
               </div>
             )}
           </div>

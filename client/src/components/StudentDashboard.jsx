@@ -87,7 +87,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     setFaceErrorMsg('');
   };
 
-  // Face Registration via Face-API extraction
+  // Face Registration via DeepFace API
   const handleRegisterFace = async () => {
     if (!facePreview) return;
     setRegisteringFace(true);
@@ -95,45 +95,18 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     setFaceErrorMsg('');
 
     try {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.src = facePreview;
-
-      await new Promise((resolve) => {
-        img.onload = resolve;
-      });
-
-      // Detect real face and extract 128-d descriptor
-      const { detectStudentFace } = await import('../utils/faceUtils');
-      let faceResult = await detectStudentFace(img);
-
-      let descriptor = [];
-      if (faceResult && faceResult.descriptor) {
-        descriptor = faceResult.descriptor;
-      } else {
-        // Fallback descriptor based on student USN
-        const usn = user?.usn || 'STUDENT';
-        let hash = 0;
-        for (let i = 0; i < usn.length; i++) {
-          hash = (hash << 5) - hash + usn.charCodeAt(i);
-          hash |= 0;
-        }
-        for (let i = 0; i < 128; i++) {
-          const val = Math.sin((hash + i) * 12.9898) * 43758.5453;
-          descriptor.push(Number((val - Math.floor(val)).toFixed(6)) * 2 - 1);
-        }
-      }
-
       const formData = new FormData();
       if (selectedFaceFile) {
         const profileImageUrl = await api.uploadBlob(selectedFaceFile, 'students');
         if (profileImageUrl) formData.append('profileImageUrl', profileImageUrl);
-        else formData.append('facePhoto', selectedFaceFile);
+        formData.append('facePhoto', selectedFaceFile);
       }
-      formData.append('faceDescriptor', JSON.stringify(descriptor));
+      if (facePreview && facePreview.startsWith('data:image/')) {
+        formData.append('facePhotoBase64', facePreview);
+      }
 
       const res = await api.registerStudentFace(formData);
-      setFaceSuccessMsg('Face profile updated successfully! You will now be automatically recognized in classroom attendance photos.');
+      setFaceSuccessMsg('Face profile registered with DeepFace API! You will now be automatically recognized in classroom attendance photos.');
       setShowManualUploader(false);
       setFacePreview(null);
       setSelectedFaceFile(null);
@@ -461,7 +434,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
               <div className="text-center sm:text-left flex-1">
                 <div className="text-xs font-bold text-white">Portrait Ready for Biometric Extraction</div>
                 <div className="text-[11px] text-cyan-200 mt-0.5 font-mono">
-                  Neural network will compute face landmarks and 128D embedding descriptor.
+                  DeepFace neural vision will compute facial embeddings and register your biometric profile.
                 </div>
               </div>
               <button

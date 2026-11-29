@@ -1,7 +1,7 @@
 # MetricsEdu
 > *"One Connected Platform. One Smart Classroom"*
 
-**MetricsEdu** is a full-featured MERN (MongoDB, Express, React, Node.js) platform with **Tailwind CSS**, **JWT authentication**, and **Multi-Face Automated Vision Attendance** (via `@vladmandic/face-api` client-side neural networks and server-side 128D Euclidean vector matching), completely developed in pure JavaScript / Node.js with **zero Python dependency**.
+**MetricsEdu** is a full-featured MERN (MongoDB, Express, React, Node.js) platform with **Tailwind CSS**, **JWT authentication**, and **Real-Time DeepFace API Face Recognition & Automated Vision Attendance** (supporting Facenet512, ArcFace, and VGG-Face via REST API service with high-speed fallback).
 
 ---
 
