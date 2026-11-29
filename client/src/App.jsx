@@ -76,8 +76,8 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
 
     const handleKeyDown = (e) => {
-      // Secret developer shortcut: Ctrl+Shift+D ONLY on the main login page (when !user) or to exit dev portal
-      if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
+      // Secret developer shortcut: Ctrl+Shift+D on login page or to toggle dev portal
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
         const isDev = currentPath === '/developer' || currentPath === '/dev';
         if (!user || isDev) {
           e.preventDefault();
@@ -134,6 +134,9 @@ export default function App() {
     setCurrentPath(path);
   };
 
+  // ─── Hidden Web Developer Team Portal Route (Accessible via /developer, /dev, or Ctrl+Shift+D) ──
+  const isDevRoute = currentPath === '/developer' || currentPath === '/dev' || (typeof window !== 'undefined' && window.location.hash === '#developer');
+
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
@@ -145,20 +148,6 @@ export default function App() {
       </div>
     );
   }
-
-  // ─── Hidden Web Developer Team Portal Route (Accessible via /developer, /dev, or Ctrl+Shift+D) ──
-  const isDevRoute = currentPath === '/developer' || currentPath === '/dev' || window.location.hash === '#developer';
-
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
-        e.preventDefault();
-        navigateTo(isDevRoute ? '/' : '/developer');
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isDevRoute]);
 
   if (isDevRoute) {
     return (
