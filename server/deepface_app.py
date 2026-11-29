@@ -34,7 +34,7 @@ except ImportError:
 
 DEFAULT_MODEL = os.environ.get("DEEPFACE_MODEL", "Facenet512")
 DEFAULT_DETECTOR = os.environ.get("DEEPFACE_DETECTOR", "opencv")
-PORT = int(os.environ.get("DEEPFACE_PORT", 5005))
+PORT = int(os.environ.get("PORT", os.environ.get("DEEPFACE_PORT", 5005)))
 
 def decode_image_data(img_input):
     """
