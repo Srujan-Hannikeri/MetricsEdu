@@ -240,7 +240,7 @@ export default function TeacherDashboard({ user }) {
       const { detectClassroomFaces, drawClassroomCanvas } = await import('../utils/faceUtils');
       const targetDivision = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
       const photoPayload = imageFile || imagePreview;
-      const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision);
+      const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img);
       const updated = {};
       students.forEach(s => { updated[s._id] = 'Absent'; });
       if (result.detections?.length > 0) {
