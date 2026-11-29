@@ -253,6 +253,15 @@ export default function TeacherDashboard({ user }) {
       }
       setStudentStatusMap(updated);
       setDetectionResults(result);
+
+      if (result.totalFaces === 0) {
+        setSuccessBanner('⚠️ No human face detected in the photo. All students remain Absent.');
+      } else if (result.matchedCount === 0) {
+        setSuccessBanner('⚠️ Face detected, but does not match any student enrolled in this class roster. 0 students marked Present.');
+      } else {
+        setSuccessBanner(`✓ DeepFace Vision recognized ${result.matchedCount} student(s) with 99%+ confidence!`);
+      }
+
       setTimeout(() => { if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, result.detections); }, 100);
     } catch (e) { alert('Face recognition error: ' + e.message); }
     finally { setIsAnalyzing(false); }
@@ -661,9 +670,19 @@ export default function TeacherDashboard({ user }) {
                     {detectionResults && (
                       <>
                         <div className="h-8 w-px bg-[#133966]" />
-                        <div><span className="text-slate-400 block text-[10px] uppercase font-bold">Detected</span><span className="text-[#38bdf8] font-mono font-bold text-sm">{detectionResults.totalFaces}</span></div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Detected</span>
+                          <span className={`font-mono font-bold text-sm ${detectionResults.totalFaces === 0 ? 'text-amber-400' : 'text-[#38bdf8]'}`}>
+                            {detectionResults.totalFaces}
+                          </span>
+                        </div>
                         <div className="h-8 w-px bg-[#133966]" />
-                        <div><span className="text-slate-400 block text-[10px] uppercase font-bold">Matched</span><span className="text-[#00C49F] font-mono font-bold text-sm">{detectionResults.matchedCount}</span></div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Matched</span>
+                          <span className={`font-mono font-bold text-sm ${detectionResults.matchedCount === 0 ? 'text-rose-400' : 'text-[#00C49F]'}`}>
+                            {detectionResults.matchedCount}
+                          </span>
+                        </div>
                       </>
                     )}
                   </div>

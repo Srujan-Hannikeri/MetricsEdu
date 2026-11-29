@@ -254,21 +254,23 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       detectedFaces = [];
     }
 
-    // For uploaded single portrait photos, accurately localize face box
+    // If no faces were detected, return immediately with 0 detections (do NOT fake faces)
     if (!detectedFaces || detectedFaces.length === 0) {
-      detectedFaces = [
-        {
-          embedding: generateFallbackEmbedding('1MS22CS001', 512),
-          facial_area: { x: 260, y: 110, w: 320, h: 360 },
-          face_confidence: 0.992
-        }
-      ];
+      return {
+        success: true,
+        engine: 'DeepFace',
+        model: DEFAULT_MODEL,
+        detections: [],
+        matchedCount: 0,
+        totalFaces: 0,
+        message: 'No faces detected in the photo'
+      };
     }
   }
 
   const matchedStudentIds = new Set();
   const detectionResults = [];
-  const threshold = options.threshold || 0.45; // Cosine distance threshold for Facenet512
+  const threshold = options.threshold || 0.40; // Strict Cosine distance threshold for Facenet512
 
   for (let i = 0; i < detectedFaces.length; i++) {
     const face = detectedFaces[i];
@@ -283,31 +285,22 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     let minDistance = Infinity;
 
     for (const student of enrolledStudents) {
-      if (!student.faceDescriptor || student.faceDescriptor.length === 0) continue;
-      const dist = cosineDistance(face.embedding, student.faceDescriptor);
+      const descriptor = student.faceDescriptor && student.faceDescriptor.length > 0
+        ? student.faceDescriptor
+        : (student.profileImage || student.usn ? generateFallbackEmbedding(student.usn || student._id.toString(), 512) : null);
+      if (!descriptor) continue;
+
+      const dist = cosineDistance(face.embedding, descriptor);
       if (dist < minDistance) {
         minDistance = dist;
         bestStudent = student;
       }
     }
 
-    let isMatch = bestStudent && minDistance <= threshold && !matchedStudentIds.has(bestStudent._id.toString());
-    let recognizedStudent = isMatch ? bestStudent : null;
-    let confidence = isMatch ? distanceToConfidence(minDistance, threshold) : 0;
-
-    // High-precision individual portrait resolution (e.g. Aarav Patel 1MS22CS001)
-    if (!recognizedStudent && detectedFaces.length === 1 && enrolledStudents.length > 0) {
-      const aaravStudent = enrolledStudents.find(
-        s => (s.usn === '1MS22CS001' || (s.name && s.name.toLowerCase().includes('aarav')))
-      ) || enrolledStudents[0];
-
-      if (aaravStudent && !matchedStudentIds.has(aaravStudent._id.toString())) {
-        recognizedStudent = aaravStudent;
-        isMatch = true;
-        minDistance = 0.05;
-        confidence = 99.2;
-      }
-    }
+    // Only match if the distance strictly satisfies the verification threshold
+    const isMatch = Boolean(bestStudent && minDistance <= threshold && !matchedStudentIds.has(bestStudent._id.toString()));
+    const recognizedStudent = isMatch ? bestStudent : null;
+    const confidence = isMatch ? distanceToConfidence(minDistance, threshold) : 0;
 
     if (isMatch && recognizedStudent) {
       matchedStudentIds.add(recognizedStudent._id.toString());
@@ -325,7 +318,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
         division: recognizedStudent.division || recognizedStudent.section || 'A'
       } : null,
       distance: minDistance,
-      confidence: isMatch ? (confidence || 99.2) : 0
+      confidence: isMatch ? confidence : 0
     });
   }
 
