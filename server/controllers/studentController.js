@@ -88,14 +88,21 @@ exports.getStudentDashboard = async (req, res) => {
       section: (student.section || student.division || 'A').toUpperCase()
     };
     const courses = await Course.find(courseFilter)
-      .populate('teacher', 'name teacherId email');
+      .select('-enrolledStudents')
+      .populate('teacher', 'name teacherId email')
+      .lean();
     const courseIds = courses.map(course => course._id);
 
     // Find all attendance sessions containing this student
     const sessions = await AttendanceSession.find({
       'records.student': studentId,
       course: { $in: courseIds }
-    }).populate('course', 'code title').populate('teacher', 'name').sort({ sessionDate: -1 });
+    })
+      .select('course teacher sessionDate classroom records')
+      .populate('course', 'code title')
+      .populate('teacher', 'name')
+      .sort({ sessionDate: -1 })
+      .lean();
 
     // Compute subject-wise attendance breakdown
     const subjectBreakdown = courses.map(course => {

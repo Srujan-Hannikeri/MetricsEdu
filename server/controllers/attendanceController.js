@@ -125,7 +125,8 @@ exports.getTeacherCourses = async (req, res) => {
       _id: { $in: assignedCourseIds },
       institutionType: typeFilter
     })
-      .populate('enrolledStudents', 'name usn department semester branch division faceRegistered profileImage');
+      .select('-enrolledStudents')
+      .lean();
 
     // Also get courses from timetable slots for this teacher
     const timetableSlotCourseIds = await Timetable.find({
@@ -137,7 +138,9 @@ exports.getTeacherCourses = async (req, res) => {
         _id: { $in: timetableSlotCourseIds },
         institutionType: typeFilter,
         createdByAdmin: tenantAdminId
-      }).populate('enrolledStudents', 'name usn department semester branch division faceRegistered profileImage');
+      })
+        .select('-enrolledStudents')
+        .lean();
 
       const courseIds = new Set(courses.map(c => c._id.toString()));
       for (const tc of timetableCourses) {

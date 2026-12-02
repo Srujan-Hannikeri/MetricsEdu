@@ -49,4 +49,9 @@ const courseSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+courseSchema.index({ createdByAdmin: 1, institutionType: 1, branch: 1, semester: 1 });
+courseSchema.index({ createdByAdmin: 1, teacher: 1, institutionType: 1 });
+courseSchema.index({ createdByAdmin: 1, standard: 1, section: 1 });
+courseSchema.index({ createdByAdmin: 1, pucYear: 1, pucDept: 1, section: 1 });
+
 module.exports = mongoose.model('Course', courseSchema);

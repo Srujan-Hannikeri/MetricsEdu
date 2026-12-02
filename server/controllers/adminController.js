@@ -1500,7 +1500,9 @@ exports.getCourses = async (req, res) => {
     if (section) filter.section = String(section).toUpperCase();
 
     const courses = await Course.find(filter)
-      .populate('teacher', 'name teacherId email');
+      .select('-enrolledStudents')
+      .populate('teacher', 'name teacherId email')
+      .lean();
     return res.json({ success: true, courses });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -1525,11 +1527,8 @@ exports.getTeacherTimetable = async (req, res) => {
       role: 'teacher',
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    });
+    }).select('branch department pucDept standard').lean();
     if (!teacher) return res.status(404).json({ success: false, message: 'Teacher not found in your institution.' });
-
-    // Auto-resolve any colliding slots for this teacher across all cohorts
-    await sanitizeTimetableTeacherCollisions(tenantAdminId, actorType);
 
     const departmentCourseFilter = {
       createdByAdmin: tenantAdminId,
@@ -1554,15 +1553,17 @@ exports.getTeacherTimetable = async (req, res) => {
       })
         .populate('course', 'code title department branch semester standard pucYear pucDept')
         .populate('teacher', 'name teacherId')
-        .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 }),
+        .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 })
+        .lean(),
       Timetable.find({
-      teacher: teacherId,
-      course: { $in: assignedCourseIds },
-      institutionType: getInstitutionTypeFilter(actorType)
+        teacher: teacherId,
+        course: { $in: assignedCourseIds },
+        institutionType: getInstitutionTypeFilter(actorType)
       })
         .populate('course', 'code title department branch semester standard pucYear pucDept')
         .populate('teacher', 'name teacherId')
         .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 })
+        .lean()
     ]);
     return res.json({ success: true, slots, assignedSlots: slots, departmentSlots });
   } catch (error) {

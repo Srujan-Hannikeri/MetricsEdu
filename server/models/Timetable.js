@@ -86,4 +86,10 @@ const timetableSchema = new mongoose.Schema({
   }
 });
 
+timetableSchema.index({ teacher: 1, institutionType: 1, day: 1 });
+timetableSchema.index({ course: 1, institutionType: 1, division: 1 });
+timetableSchema.index({ institutionType: 1, division: 1, semester: 1, branch: 1 });
+timetableSchema.index({ institutionType: 1, division: 1, standard: 1 });
+timetableSchema.index({ institutionType: 1, division: 1, pucYear: 1, pucDept: 1 });
+
 module.exports = mongoose.model('Timetable', timetableSchema);
