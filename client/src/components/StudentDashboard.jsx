@@ -87,7 +87,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     setFaceErrorMsg('');
   };
 
-  // Face Registration via DeepFace API
+  // Face Registration via Face++ API
   const handleRegisterFace = async () => {
     if (!facePreview) return;
     setRegisteringFace(true);
@@ -106,7 +106,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
       }
 
       const res = await api.registerStudentFace(formData);
-      setFaceSuccessMsg('Face profile registered with DeepFace API! You will now be automatically recognized in classroom attendance photos.');
+      setFaceSuccessMsg('Face profile registered with Face++ API! You will now be automatically recognized in classroom attendance photos.');
       setShowManualUploader(false);
       setFacePreview(null);
       setSelectedFaceFile(null);
@@ -434,7 +434,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
               <div className="text-center sm:text-left flex-1">
                 <div className="text-xs font-bold text-white">Portrait Ready for Biometric Extraction</div>
                 <div className="text-[11px] text-cyan-200 mt-0.5 font-mono">
-                  DeepFace neural vision will compute facial embeddings and register your biometric profile.
+                  Face++ neural vision will detect your face and register your biometric profile.
                 </div>
               </div>
               <button

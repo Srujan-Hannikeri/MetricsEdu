@@ -134,6 +134,10 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  faceppToken: {
+    type: String,
+    default: ''
+  },
   faceDescriptor: {
     type: [Number], // 128-dimensional embedding from facial recognition net
     default: []

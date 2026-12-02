@@ -3,7 +3,7 @@ const Course = require('../models/Course');
 const User = require('../models/User');
 const Timetable = require('../models/Timetable');
 const faceEngine = require('../services/faceEngine');
-const deepfaceService = require('../services/deepfaceService');
+const faceppService = require('../services/faceppService');
 const {
   getInstitutionTypeFilter,
   getTenantAdminId,
@@ -297,7 +297,7 @@ exports.processClassroomAttendance = async (req, res) => {
       }
     }
 
-    // Execute Face Matching using Real-Time DeepFace API Engine
+    // Execute Face Matching using Face++ API Engine
     let matchedResults;
     if (clientDetections.length > 0) {
       const matchedIds = clientDetections
@@ -308,7 +308,7 @@ exports.processClassroomAttendance = async (req, res) => {
         matchedStudentIds: matchedIds
       };
     } else {
-      matchedResults = await deepfaceService.matchClassroomPhoto(photoUrl, enrolledStudents);
+      matchedResults = await faceppService.matchClassroomPhoto(photoUrl, enrolledStudents);
     }
 
     const matchedIdsSet = new Set(matchedResults.matchedStudentIds);
@@ -623,8 +623,8 @@ exports.checkWindowForCourse = async (req, res) => {
   }
 };
 
-// Real-Time DeepFace API Classroom Analysis
-exports.analyzeClassroomDeepFace = async (req, res) => {
+// Real-Time Face++ API Classroom Analysis
+exports.analyzeClassroomFacePP = async (req, res) => {
   try {
     const { courseId, classroom, division, imagePreview, samplePhotoUrl } = req.body;
     const teacherId = req.user._id;
@@ -649,7 +649,7 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
     const scheduledDivision = division || course.section || 'A';
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
-    ).select('name usn email department semester section division faceRegistered profileImage faceDescriptor');
+    ).select('name usn email department semester section division faceRegistered profileImage faceppToken faceDescriptor');
 
     let photoToProcess = imagePreview || samplePhotoUrl;
     if (req.file) {
@@ -665,19 +665,24 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
       photoToProcess = '/classroom_60_divA.jpg';
     }
 
-    const matchResult = await deepfaceService.matchClassroomPhoto(photoToProcess, enrolledStudents);
+    const matchResult = await faceppService.matchClassroomPhoto(photoToProcess, enrolledStudents, {
+      courseId: course._id.toString(),
+      division: scheduledDivision
+    });
 
     return res.json({
-      success: true,
-      engine: 'DeepFace',
+      success: matchResult.success !== false,
+      engine: 'Face++',
+      requiresApiKey: Boolean(matchResult.requiresApiKey),
+      message: matchResult.message || '',
       courseId,
       photoUrl: typeof photoToProcess === 'string' ? photoToProcess : '',
-      detections: matchResult.detections,
-      matchedCount: matchResult.matchedCount,
-      totalFaces: matchResult.totalFaces
+      detections: matchResult.detections || [],
+      matchedCount: matchResult.matchedCount || 0,
+      totalFaces: matchResult.totalFaces || 0
     });
   } catch (error) {
-    console.error('DeepFace classroom analysis error:', error);
+    console.error('Face++ classroom analysis error:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };

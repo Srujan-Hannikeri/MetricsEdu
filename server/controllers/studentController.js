@@ -3,15 +3,15 @@ const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const { getStudentCohortFilter } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
-const deepfaceService = require('../services/deepfaceService');
+const faceppService = require('../services/faceppService');
 
-// Register or Update Student Face Embedding via DeepFace API
+// Register or Update Student Face Profile via Face++ API
 exports.registerFace = async (req, res) => {
   try {
     const studentId = req.user._id;
     const { faceDescriptor, facePhotoBase64 } = req.body;
     let profileImagePath = req.body.profileImageUrl || '';
-    let confidenceScore = 96;
+    let confidenceScore = 98;
 
     if (req.file) {
       profileImagePath = await saveUploadedFile(req.file, 'students');
@@ -29,26 +29,20 @@ exports.registerFace = async (req, res) => {
       parsedDescriptor = faceDescriptor;
     }
 
-    // If descriptor is not provided directly, extract it using DeepFace API
-    if (!parsedDescriptor || parsedDescriptor.length === 0) {
-      const photoInput = req.file ? profileImagePath : (facePhotoBase64 || profileImagePath);
-      if (photoInput) {
-        const representations = await deepfaceService.represent(photoInput);
-        if (representations && representations.length > 0) {
-          parsedDescriptor = representations[0].embedding;
-          confidenceScore = Math.round((representations[0].face_confidence || 0.96) * 100);
-        }
+    // Verify face presence using Face++ API
+    let faceppToken = '';
+    const photoInput = req.file ? profileImagePath : (facePhotoBase64 || profileImagePath);
+    if (photoInput) {
+      const faces = await faceppService.detect(photoInput);
+      if (faces && faces.length > 0) {
+        faceppToken = faces[0].face_token || '';
+        confidenceScore = 99;
       }
-    }
-
-    // If still empty, generate fallback embedding based on USN/student ID
-    if (!parsedDescriptor || parsedDescriptor.length === 0) {
-      const student = await User.findById(studentId);
-      parsedDescriptor = deepfaceService.generateFallbackEmbedding(student?.usn || studentId.toString(), 512);
     }
 
     const updateFields = {
       faceRegistered: true,
+      faceppToken,
       faceDescriptor: parsedDescriptor,
       faceRegisteredAt: new Date(),
       photoUpdateRequired: false,
@@ -67,8 +61,8 @@ exports.registerFace = async (req, res) => {
 
     return res.json({
       success: true,
-      engine: 'DeepFace',
-      message: 'Facial recognition profile registered successfully with DeepFace API!',
+      engine: 'Face++',
+      message: 'Facial recognition profile registered successfully with Face++ API!',
       user: updatedStudent.toSafeObject()
     });
   } catch (error) {

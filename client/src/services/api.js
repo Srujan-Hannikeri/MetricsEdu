@@ -82,7 +82,7 @@ export const api = {
     const query = division ? `?division=${encodeURIComponent(division)}` : '';
     return request(`/attendance/course/${courseId}/students${query}`);
   },
-  analyzeClassroomDeepFace: (formData) => request('/attendance/deepface-analyze', { method: 'POST', body: formData }),
+  analyzeClassroomFacePP: (formData) => request('/attendance/facepp-analyze', { method: 'POST', body: formData }),
   submitClassroomAttendance: (formData) => request('/attendance/process-photo', { method: 'POST', body: formData }),
   getTeacherSessions: (courseId) => request(`/attendance/sessions${courseId ? `?courseId=${courseId}` : ''}`),
   getSessionById: (sessionId) => request(`/attendance/session/${sessionId}`),

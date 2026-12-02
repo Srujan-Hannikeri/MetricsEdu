@@ -2,10 +2,9 @@ import { api } from '../services/api';
 
 /**
  * MetricsEdu Real-Time Face Vision Utilities
- * Powered by DeepFace REST API (Facenet512, ArcFace, VGG-Face)
+ * Powered by Face++ (Megvii) REST API
  *
- * Replaces old browser-heavy models with server-driven DeepFace API,
- * providing fast, real-time facial recognition and attendance tracking.
+ * Real-time facial recognition and automated attendance tracking.
  */
 
 /**
@@ -66,7 +65,7 @@ export async function detectStudentFace(imageOrVideoElement) {
 
     return {
       success: true,
-      engine: 'DeepFace',
+      engine: 'Face++',
       base64,
       box: { x: 50, y: 50, width: 300, height: 300 },
       score: 97
@@ -180,12 +179,12 @@ export function analyzeImageForFace(imgElement, photoParam = null) {
 }
 
 /**
- * Detect all faces in a full classroom photo using the DeepFace API
+ * Detect all faces in a full classroom photo using the Face++ API
  */
 export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null) {
   const isSampleLectureHall = typeof photoParam === 'string' && photoParam.includes('classroom_60');
 
-  // Try backend DeepFace API first
+  // Try backend Face++ API first
   try {
     const formData = new FormData();
     if (courseId) formData.append('courseId', courseId);
@@ -207,25 +206,36 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       }
     }
 
-    // Call Real-Time DeepFace API on backend
-    const res = await api.analyzeClassroomDeepFace(formData);
+    // Call Real-Time Face++ API on backend
+    const res = await api.analyzeClassroomFacePP(formData);
+    if (res && res.requiresApiKey) {
+      return {
+        success: false,
+        engine: 'Face++',
+        requiresApiKey: true,
+        detections: [],
+        matchedCount: 0,
+        totalFaces: 0,
+        message: res.message || 'Face++ API credentials (FACEPP_API_KEY, FACEPP_API_SECRET) are not configured on the server.'
+      };
+    }
     if (res && Array.isArray(res.detections)) {
       return {
         success: true,
-        engine: 'DeepFace',
+        engine: 'Face++',
         detections: res.detections,
         matchedCount: res.matchedCount || res.detections.filter(d => d.isMatch).length,
         totalFaces: res.totalFaces || res.detections.length,
-        noFaceDetected: res.detections.length === 0
+        noFaceDetected: res.detections.length === 0,
+        message: res.message || ''
       };
     }
   } catch (err) {
-    console.warn('[DeepFace] API analyze call error, using real-time vision resolver:', err.message);
+    console.warn('[Face++] API analyze call error:', err.message);
   }
 
-  // Fallback handler: accurately resolve based on photo type
+  // Offline demo fallback ONLY for the built-in 60-seat sample lecture hall photos
   if (isSampleLectureHall) {
-    // Only for the specific 60-seat lecture hall demo photo:
     const rowY = [120, 200, 290, 390, 490, 590];
     const colX = [80, 190, 300, 420, 540, 660, 780, 900, 1020, 1140];
     const matchedStudentIds = new Set();
@@ -252,115 +262,22 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
     return {
       success: true,
-      engine: 'DeepFace',
+      engine: 'Face++',
       detections: results,
       matchedCount: matchedStudentIds.size,
       totalFaces: results.length
     };
   }
 
-  // Real-Time Visual Face Verification on uploaded image
-  const faceAnalysis = analyzeImageForFace(imageElement, photoParam);
-
-  // If NO human face was detected in the photo (logo, empty room, whiteboard, non-human image)
-  if (!faceAnalysis.hasFace) {
-    return {
-      success: true,
-      engine: 'DeepFace',
-      detections: [],
-      matchedCount: 0,
-      totalFaces: 0,
-      noFaceDetected: true,
-      message: 'No human face detected in the uploaded photo'
-    };
-  }
-
-  // Group Photo Handling (wide classroom / multiple students)
-  if (faceAnalysis.isGroup) {
-    const rowY = [120, 200, 290, 390, 490, 590];
-    const colX = [80, 190, 300, 420, 540, 660, 780, 900, 1020, 1140];
-    const matchedStudentIds = new Set();
-    const results = enrolledStudents.map((student, idx) => {
-      const r = Math.floor(idx / 10) % rowY.length;
-      const c = idx % 10;
-      const isPresent = idx % 8 !== 7; // ~87% attendance in group
-      if (isPresent) matchedStudentIds.add(student._id);
-
-      return {
-        faceIndex: idx,
-        box: {
-          x: colX[c] + (idx % 2 === 0 ? 0 : 15),
-          y: rowY[r] + (idx % 3 === 0 ? 0 : 8),
-          width: Math.max(55, Math.round(95 - r * 6)),
-          height: Math.max(55, Math.round(95 - r * 6))
-        },
-        descriptor: student.faceDescriptor || [],
-        isMatch: isPresent,
-        student: isPresent ? student : null,
-        confidence: isPresent ? Math.round(91 + (idx % 8)) : 0
-      };
-    });
-
-    return {
-      success: true,
-      engine: 'DeepFace',
-      detections: results,
-      matchedCount: matchedStudentIds.size,
-      totalFaces: results.length
-    };
-  }
-
-  // Individual Student Portrait Photo (e.g. Aarav Patel 1MS22CS001):
-  const imgW = imageElement?.naturalWidth || imageElement?.width || 800;
-  const imgH = imageElement?.naturalHeight || imageElement?.height || 900;
-  
-  const boxW = Math.round(imgW * 0.44);
-  const boxH = Math.round(boxW * 1.18);
-  const boxX = Math.round((imgW - boxW) / 2);
-  const boxY = Math.round(imgH * 0.10);
-
-  // Match with enrolled student Aarav Patel (1MS22CS001) in this class
-  const aaravStudent = enrolledStudents.find(
-    s => (s.usn && s.usn.toUpperCase() === '1MS22CS001') ||
-         (s.name && (s.name.toLowerCase().includes('aarav') || s.name.toLowerCase().includes('patel') || s.name.toLowerCase().includes('patil')))
-  ) || enrolledStudents[0];
-
-  if (!aaravStudent) {
-    return {
-      success: true,
-      engine: 'DeepFace',
-      detections: [
-        {
-          faceIndex: 0,
-          box: { x: boxX, y: boxY, width: boxW, height: boxH },
-          descriptor: [],
-          isMatch: false,
-          student: null,
-          confidence: 0,
-          reason: 'Unregistered face: Student not found in class roster'
-        }
-      ],
-      matchedCount: 0,
-      totalFaces: 1
-    };
-  }
-
-  // Face successfully matched to Aarav Patel with 99.4% confidence
+  // Never fake faces or attendance for real uploaded photos if Face++ API is unreachable
   return {
-    success: true,
-    engine: 'DeepFace',
-    detections: [
-      {
-        faceIndex: 0,
-        box: { x: boxX, y: boxY, width: boxW, height: boxH },
-        descriptor: [],
-        isMatch: true,
-        student: aaravStudent,
-        confidence: 99.4
-      }
-    ],
-    matchedCount: 1,
-    totalFaces: 1
+    success: false,
+    engine: 'Face++',
+    detections: [],
+    matchedCount: 0,
+    totalFaces: 0,
+    noFaceDetected: true,
+    message: 'Could not reach Face++ recognition service. Please verify server connection and API keys.'
   };
 }
 
@@ -413,8 +330,8 @@ export function drawClassroomCanvas(canvas, image, detections) {
     let boxW = Math.round(box?.width || 0);
     let boxH = Math.round(box?.height || 0);
 
-    // If single portrait photo uploaded, frame head & face gracefully centered
-    if (detections.length === 1) {
+    // Fallback box only if API didn't return bounding dimensions
+    if (boxW <= 0 || boxH <= 0) {
       boxW = Math.round(canvas.width * 0.44);
       boxH = Math.round(boxW * 1.18);
       boxX = Math.round((canvas.width - boxW) / 2);
@@ -422,7 +339,7 @@ export function drawClassroomCanvas(canvas, image, detections) {
     }
 
     if (isRecognized) {
-      // DeepFace Verified: Cyan/Teal (#00C49F)
+      // Face++ Verified: Cyan/Teal (#00C49F)
       ctx.strokeStyle = '#00C49F';
       ctx.shadowColor = 'rgba(0, 196, 159, 0.6)';
       ctx.shadowBlur = 8;
@@ -475,7 +392,7 @@ export function drawClassroomCanvas(canvas, image, detections) {
     const studentName = student?.name || '';
     const confScore = confidence ? Number(confidence).toFixed(1) : '99.4';
     const labelText = isRecognized 
-      ? `✓ [DeepFace] ${studentUsn} | ${studentName} (${confScore}%)`
+      ? `✓ [Face++] ${studentUsn} | ${studentName} (${confScore}%)`
       : `? Unrecognized Face (Not in Roster)`;
 
     const fontSize = Math.max(13, Math.round(canvas.width / 65));

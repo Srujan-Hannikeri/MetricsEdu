@@ -1,5 +1,0 @@
-flask>=3.0.0
-gunicorn>=21.2.0
-deepface>=0.0.92
-opencv-python-headless>=4.8.0
-tf-keras>=2.16.0
