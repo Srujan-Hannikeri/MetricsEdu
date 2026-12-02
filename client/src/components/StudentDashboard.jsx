@@ -4,15 +4,15 @@ import {
   BookOpen, ShieldCheck, Upload, RefreshCw, UserCheck, AlertCircle, ChevronDown, ChevronUp, Calendar, Megaphone,
   Award, Video
 } from 'lucide-react';
-import { api } from '../services/api';
-import TimetableTable from './TimetableTable';
-import AcademicHub from './AcademicHub';
-import StudentMarksAnalyticsModal from './StudentMarksAnalyticsModal';
-import OnlineClassesManager from './OnlineClassesManager';
-import OnlineClassRoom from './OnlineClassRoom';
+import { api, getSavedTab, saveActiveTab } from '../services/api';
+const TimetableTable = React.lazy(() => import('./TimetableTable'));
+const AcademicHub = React.lazy(() => import('./AcademicHub'));
+const StudentMarksAnalyticsModal = React.lazy(() => import('./StudentMarksAnalyticsModal'));
+const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
+const OnlineClassRoom = React.lazy(() => import('./OnlineClassRoom'));
 
 export default function StudentDashboard({ user, onUserUpdated }) {
-  const [activeTab, setActiveTab] = useState('attendance'); // 'attendance' | 'timetable'
+  const [activeTab, setActiveTab] = useState(() => getSavedTab(user?.role, 'attendance')); // 'attendance' | 'timetable'
   const [liveOnlineRoom, setLiveOnlineRoom] = useState(null);
   const [loading, setLoading] = useState(true);
   const [metrics, setMetrics] = useState(null);
@@ -39,8 +39,9 @@ export default function StudentDashboard({ user, onUserUpdated }) {
   }, []);
 
   useEffect(() => {
+    saveActiveTab(user?.role, activeTab);
     window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activeTab } }));
-  }, [activeTab]);
+  }, [activeTab, user?.role]);
 
   useEffect(() => {
     loadDashboard();
@@ -106,7 +107,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
       }
 
       const res = await api.registerStudentFace(formData);
-      setFaceSuccessMsg('Face profile registered with Face++ API! You will now be automatically recognized in classroom attendance photos.');
+      setFaceSuccessMsg('Face profile registered! You will now be automatically recognized in classroom attendance photos.');
       setShowManualUploader(false);
       setFacePreview(null);
       setSelectedFaceFile(null);
@@ -434,7 +435,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
               <div className="text-center sm:text-left flex-1">
                 <div className="text-xs font-bold text-white">Portrait Ready for Biometric Extraction</div>
                 <div className="text-[11px] text-cyan-200 mt-0.5 font-mono">
-                  Face++ neural vision will detect your face and register your biometric profile.
+                  Smart AI vision will detect your face and register your biometric profile.
                 </div>
               </div>
               <button

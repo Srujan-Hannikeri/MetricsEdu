@@ -6,6 +6,23 @@ export const getToken = () => localStorage.getItem('metricsedu_token');
 export const setToken = (token) => localStorage.setItem('metricsedu_token', token);
 export const removeToken = () => localStorage.removeItem('metricsedu_token');
 
+export const getSavedTab = (role, fallback) => {
+  if (typeof window === 'undefined') return fallback;
+  const hashMatch = window.location.hash.match(/^#tab=([^&]+)/);
+  if (hashMatch?.[1]) return decodeURIComponent(hashMatch[1]);
+  const stored = sessionStorage.getItem(`metricsedu_tab_${role || 'user'}`);
+  return stored || fallback;
+};
+
+export const saveActiveTab = (role, tab) => {
+  if (typeof window === 'undefined' || !tab) return;
+  sessionStorage.setItem(`metricsedu_tab_${role || 'user'}`, tab);
+  const nextHash = `#tab=${encodeURIComponent(tab)}`;
+  if (window.location.hash !== nextHash) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${nextHash}`);
+  }
+};
+
 export async function uploadBlob(file, category) {
   if (import.meta.env.VITE_USE_VERCEL_BLOB !== 'true') return null;
   try {

@@ -304,9 +304,22 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     };
   }
 
-  // 2. Sync enrolled students into the course FaceSet so 1:N /search works for every face
+  // Group candidates by unique profileImage to avoid redundant API calls
+  const uniqueImagesMap = new Map();
+  for (const s of enrolledStudents) {
+    if (!s.profileImage || s.profileImage.includes('logo.jpg')) continue;
+    if (!uniqueImagesMap.has(s.profileImage)) {
+      uniqueImagesMap.set(s.profileImage, []);
+    }
+    uniqueImagesMap.get(s.profileImage).push(s);
+  }
+
+  const useFastCompare = uniqueImagesMap.size <= 12;
   const outerId = `metricsedu_${options.courseId || 'global'}_${options.division || 'all'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-  await syncCourseFaceSet(outerId, enrolledStudents);
+
+  if (!useFastCompare) {
+    await syncCourseFaceSet(outerId, enrolledStudents);
+  }
 
   const studentById = new Map(enrolledStudents.map(s => [s._id.toString(), s]));
   const studentByToken = new Map(
@@ -315,56 +328,64 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   const matchedStudentIds = new Set();
   const detectionResults = [];
 
-  // 3. Search each detected face against the course FaceSet
+  // 2. Match each detected face
   for (let i = 0; i < detectedFaces.length; i++) {
     const face = detectedFaces[i];
     let matchedStudent = null;
     let confidence = 0;
 
-    try {
-      const searchRes = await callFacePP('/facepp/v3/search', {
-        face_token: face.face_token,
-        outer_id: outerId,
-        return_result_count: 1
-      });
+    if (!useFastCompare) {
+      try {
+        const searchRes = await callFacePP('/facepp/v3/search', {
+          face_token: face.face_token,
+          outer_id: outerId,
+          return_result_count: 1
+        });
 
-      const topResult = searchRes.results?.[0];
-      const threshold = Math.max(75.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
+        const topResult = searchRes.results?.[0];
+        const threshold = Math.max(75.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
 
-      if (topResult && topResult.confidence >= threshold) {
-        const candidate =
-          (topResult.user_id && studentById.get(topResult.user_id)) ||
-          (topResult.face_token && studentByToken.get(topResult.face_token));
+        if (topResult && topResult.confidence >= threshold) {
+          const candidate =
+            (topResult.user_id && studentById.get(topResult.user_id)) ||
+            (topResult.face_token && studentByToken.get(topResult.face_token));
 
-        if (candidate && !matchedStudentIds.has(candidate._id.toString())) {
-          matchedStudent = candidate;
-          confidence = Number(parseFloat(topResult.confidence).toFixed(1));
+          if (candidate && !matchedStudentIds.has(candidate._id.toString())) {
+            matchedStudent = candidate;
+            confidence = Number(parseFloat(topResult.confidence).toFixed(1));
+          }
         }
+        if (i < detectedFaces.length - 1) await sleep(300);
+      } catch (searchErr) {
+        console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
       }
-      if (i < detectedFaces.length - 1) await sleep(350);
-    } catch (searchErr) {
-      console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
     }
 
-    // Fallback: if FaceSet search didn't find a match (e.g. expired face_token or unindexed student),
-    // compare directly against enrolled students who have a real profile photo
+    // Fast parallel-batched 1:1 compare against unique student profile photos (respecting 3 QPS)
     if (!matchedStudent) {
-      const candidates = enrolledStudents.filter(
-        s => !matchedStudentIds.has(s._id.toString()) &&
-             s.profileImage &&
-             !s.profileImage.includes('logo.jpg')
+      const uniqueEntries = Array.from(uniqueImagesMap.entries()).filter(
+        ([, group]) => group.some(s => !matchedStudentIds.has(s._id.toString()))
       );
-      for (const candidate of candidates) {
-        try {
-          const cmp = await compare(face.face_token, candidate.profileImage);
+      for (let b = 0; b < uniqueEntries.length && !matchedStudent; b += 3) {
+        const batch = uniqueEntries.slice(b, b + 3);
+        const results = await Promise.all(
+          batch.map(async ([imgPath, group]) => {
+            try {
+              const cmp = await compare(face.face_token, imgPath);
+              return { cmp, group };
+            } catch {
+              return { cmp: { verified: false, confidence: 0, threshold: 76.5 }, group };
+            }
+          })
+        );
+        for (const { cmp, group } of results) {
           if (cmp.verified && cmp.confidence >= cmp.threshold) {
-            matchedStudent = candidate;
-            confidence = Number(parseFloat(cmp.confidence).toFixed(1));
-            break;
+            const avail = group.find(s => !matchedStudentIds.has(s._id.toString()));
+            if (avail && cmp.confidence > confidence) {
+              matchedStudent = avail;
+              confidence = Number(parseFloat(cmp.confidence).toFixed(1));
+            }
           }
-          await sleep(250);
-        } catch (cmpErr) {
-          console.warn('[Face++] compare fallback error:', cmpErr.message);
         }
       }
     }

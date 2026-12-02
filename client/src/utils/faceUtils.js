@@ -224,18 +224,18 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (res && res.requiresApiKey) {
       return {
         success: false,
-        engine: 'Face++',
+        engine: 'AI Vision',
         requiresApiKey: true,
         detections: [],
         matchedCount: 0,
         totalFaces: 0,
-        message: res.message || 'Face++ API credentials (FACEPP_API_KEY, FACEPP_API_SECRET) are not configured on the server.'
+        message: res.message || 'Face recognition API credentials are not configured on the server.'
       };
     }
     if (res && Array.isArray(res.detections)) {
       return {
         success: true,
-        engine: 'Face++',
+        engine: 'AI Vision',
         detections: res.detections,
         matchedCount: res.matchedCount || res.detections.filter(d => d.isMatch).length,
         totalFaces: res.totalFaces || res.detections.length,
@@ -244,21 +244,21 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       };
     }
   } catch (err) {
-    apiError = err.message || 'Unknown Face++ API error';
-    console.warn('[Face++] API analyze call error:', apiError);
+    apiError = err.message || 'Unknown recognition error';
+    console.warn('[AI Vision] API analyze call error:', apiError);
   }
 
-  // Never fake faces or attendance for any photo if Face++ API is unreachable
+  // Never fake faces or attendance for any photo if recognition API is unreachable
   return {
     success: false,
-    engine: 'Face++',
+    engine: 'AI Vision',
     detections: [],
     matchedCount: 0,
     totalFaces: 0,
     noFaceDetected: true,
     message: apiError
-      ? `Face++ service error: ${apiError}`
-      : 'Could not reach Face++ recognition service. Please verify server connection and API keys.'
+      ? `Recognition service error: ${apiError}`
+      : 'Could not reach face recognition service. Please verify server connection.'
   };
 }
 
@@ -373,7 +373,7 @@ export function drawClassroomCanvas(canvas, image, detections) {
     const studentName = student?.name || '';
     const confScore = confidence ? Number(confidence).toFixed(1) : '99.4';
     const labelText = isRecognized 
-      ? `✓ [Face++] ${studentUsn} | ${studentName} (${confScore}%)`
+      ? `✓ ${studentUsn} | ${studentName} (${confScore}%)`
       : `? Unrecognized Face (Not in Roster)`;
 
     const fontSize = Math.max(13, Math.round(canvas.width / 65));

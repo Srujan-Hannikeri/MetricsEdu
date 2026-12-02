@@ -5,14 +5,14 @@ import {
   FileText, Calendar, Lock, Unlock, UserCheck, ShieldCheck, Info, ChevronRight, Megaphone,
   Award, TrendingUp, Video
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { downloadAttendance } from '../utils/exportUtils';
-import TimetableTable from './TimetableTable';
-import AcademicHub from './AcademicHub';
-import TeacherMarksEntry from './TeacherMarksEntry';
-import MarksOverviewPage from './MarksOverviewPage';
-import OnlineClassesManager from './OnlineClassesManager';
-import OnlineClassRoom from './OnlineClassRoom';
+const TimetableTable = React.lazy(() => import('./TimetableTable'));
+const AcademicHub = React.lazy(() => import('./AcademicHub'));
+const TeacherMarksEntry = React.lazy(() => import('./TeacherMarksEntry'));
+const MarksOverviewPage = React.lazy(() => import('./MarksOverviewPage'));
+const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
+const OnlineClassRoom = React.lazy(() => import('./OnlineClassRoom'));
 
 const TIME_SLOTS = [
   '08:30 AM - 09:25 AM', '09:25 AM - 10:20 AM', '10:50 AM - 11:45 AM',
@@ -20,7 +20,7 @@ const TIME_SLOTS = [
 ];
 
 export default function TeacherDashboard({ user }) {
-  const [activeTab, setActiveTab] = useState('my-classes');
+  const [activeTab, setActiveTab] = useState(() => getSavedTab(user?.role, 'my-classes'));
   const [liveOnlineRoom, setLiveOnlineRoom] = useState(null);
 
   // Listen for mobile hamburger menu tab navigation events
@@ -84,13 +84,20 @@ export default function TeacherDashboard({ user }) {
   const canvasRef = useRef(null);
   const imgRef = useRef(null);
 
+  useEffect(() => {
+    saveActiveTab(user?.role, activeTab);
+    window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activeTab } }));
+    if (activeTab === 'sessions' && sessions.length === 0) {
+      loadPastSessions();
+    }
+  }, [activeTab, user?.role]);
+
   // ─────────────────────────────────────────────────────────────────────────
   // Load on mount
   // ─────────────────────────────────────────────────────────────────────────
   useEffect(() => {
     loadAssignedSlots();
     loadCourses();
-    loadPastSessions();
   }, []);
 
   // ── Load all timetable slots assigned to this teacher ───────────────────
@@ -261,7 +268,7 @@ export default function TeacherDashboard({ user }) {
       } else if (result.matchedCount === 0) {
         setSuccessBanner('⚠️ Face(s) detected, but none match any student enrolled in this class roster. 0 students marked Present.');
       } else {
-        setSuccessBanner(`✓ Face++ Vision recognized ${result.matchedCount} out of ${result.totalFaces} face(s) in the photo!`);
+        setSuccessBanner(`✓ AI Vision recognized ${result.matchedCount} out of ${result.totalFaces} face(s) in the photo!`);
       }
 
       setTimeout(() => { if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, result.detections); }, 100);
@@ -691,7 +698,7 @@ export default function TeacherDashboard({ user }) {
                   <button onClick={handleAnalyzePhoto} disabled={isAnalyzing}
                     className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black uppercase shadow-lg flex items-center gap-2 disabled:opacity-50">
                     <Sparkles className="w-4 h-4" />
-                    {detectionResults ? 'Re-Analyze (Face++)' : 'Scan & Recognize (Face++)'}
+                    {detectionResults ? 'Re-Analyze' : 'Scan & Recognize'}
                   </button>
                 </div>
               </div>
@@ -702,7 +709,7 @@ export default function TeacherDashboard({ user }) {
                   <Camera className="w-8 h-8" />
                 </div>
                 <h3 className="text-base font-bold text-white mb-1">Upload classroom photo or use a sample</h3>
-                <p className="text-xs text-slate-300 max-w-md mx-auto">Face++ Vision AI automatically scans and recognizes each face against enrolled student profiles in real-time.</p>
+                <p className="text-xs text-slate-300 max-w-md mx-auto">Smart AI Vision automatically scans and recognizes each face against enrolled student profiles in real-time.</p>
               </div>
             )}
           </div>

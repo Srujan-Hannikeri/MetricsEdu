@@ -195,8 +195,9 @@ exports.getCourseStudents = async (req, res) => {
     }
 
     const students = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, division))
-      .select('name usn email department semester section faceRegistered profileImage faceDescriptor')
-      .sort({ usn: 1 });
+      .select('name usn email department semester section faceRegistered profileImage')
+      .sort({ usn: 1 })
+      .lean();
 
     return res.json({
       success: true,
@@ -418,7 +419,9 @@ exports.getTeacherSessions = async (req, res) => {
       .populate('course', 'code title semester standard department')
       .populate('teacher', 'name teacherId email profileImage')
       .populate('records.student', 'name usn profileImage')
-      .sort({ sessionDate: -1 });
+      .sort({ sessionDate: -1 })
+      .limit(25)
+      .lean();
 
     return res.json({ success: true, sessions });
   } catch (error) {

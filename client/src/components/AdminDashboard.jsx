@@ -6,12 +6,12 @@ import {
   FileText, FileSpreadsheet, Download, Camera, UserCheck, ChevronRight, Settings,
   Building2, Layers, Tag, AlertTriangle, Megaphone, Award
 } from 'lucide-react';
-import { api } from '../services/api';
-import TimetableTable from './TimetableTable';
-import FacultyTrackerPage from './FacultyTrackerPage';
-import AcademicHub from './AcademicHub';
-import MarksOverviewPage from './MarksOverviewPage';
-import OnlineClassesManager from './OnlineClassesManager';
+import { api, getSavedTab, saveActiveTab } from '../services/api';
+const TimetableTable = React.lazy(() => import('./TimetableTable'));
+const FacultyTrackerPage = React.lazy(() => import('./FacultyTrackerPage'));
+const AcademicHub = React.lazy(() => import('./AcademicHub'));
+const MarksOverviewPage = React.lazy(() => import('./MarksOverviewPage'));
+const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
 import { downloadAttendance } from '../utils/exportUtils';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -79,7 +79,7 @@ function getSemesterSubjectGroups(subjects) {
 }
 
 export default function AdminDashboard({ user }) {
-  const [activePage, setActivePage] = useState('overview');
+  const [activePage, setActivePage] = useState(() => getSavedTab(user?.role, 'overview'));
   const [stats, setStats] = useState(null);
   const [loadingStats, setLoadingStats] = useState(true);
   const [banner, setBanner] = useState({ type: '', msg: '' });
@@ -277,8 +277,9 @@ export default function AdminDashboard({ user }) {
   }, []);
 
   useEffect(() => {
+    saveActiveTab(user?.role, activePage);
     window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activePage } }));
-  }, [activePage]);
+  }, [activePage, user?.role]);
 
   useEffect(() => {
     if (activePage === 'timetable' || activePage === 'schedule-setup') {

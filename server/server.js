@@ -24,8 +24,8 @@ app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Serve static uploaded files (Classroom photos & student faces)
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Serve static uploaded files (Classroom photos & student faces) with 1-day cache
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { maxAge: '1d' }));
 
 // Health check / info
 app.get('/api/health', (req, res) => {

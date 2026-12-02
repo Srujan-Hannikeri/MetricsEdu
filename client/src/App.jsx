@@ -9,7 +9,7 @@ const StudentDashboard = lazy(() => import('./components/StudentDashboard'));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const DeveloperPortal = lazy(() => import('./components/DeveloperPortal'));
 
-import { api, getToken, removeToken } from './services/api';
+import { api, getToken, removeToken, getSavedTab, saveActiveTab } from './services/api';
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -17,7 +17,7 @@ export default function App() {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
-  const [currentActiveTab, setCurrentActiveTab] = useState('overview');
+  const [currentActiveTab, setCurrentActiveTab] = useState(() => getSavedTab(null, 'overview'));
   const [concurrentLogoutNotice, setConcurrentLogoutNotice] = useState(null);
 
   // Background initialization & auth restoration
@@ -46,7 +46,7 @@ export default function App() {
       } catch (err) {
         // Automatically handled by metricsedu:concurrent-logout in api.js
       }
-    }, 12000);
+    }, 30000);
 
     const handleFocus = async () => {
       try {
@@ -105,6 +105,8 @@ export default function App() {
     try {
       const data = await api.getMe();
       if (data.user) {
+        const defaultTab = data.user.role === 'teacher' ? 'my-classes' : data.user.role === 'student' ? 'attendance' : 'overview';
+        setCurrentActiveTab(getSavedTab(data.user.role, defaultTab));
         setUser(data.user);
       } else {
         removeToken();
@@ -118,6 +120,8 @@ export default function App() {
   };
 
   const handleAuthSuccess = (authenticatedUser) => {
+    const defaultTab = authenticatedUser?.role === 'teacher' ? 'my-classes' : authenticatedUser?.role === 'student' ? 'attendance' : 'overview';
+    setCurrentActiveTab(getSavedTab(authenticatedUser?.role, defaultTab));
     setUser(authenticatedUser);
   };
 
@@ -125,6 +129,10 @@ export default function App() {
     try {
       await api.logout();
     } catch (_) {}
+    if (user?.role) sessionStorage.removeItem(`metricsedu_tab_${user.role}`);
+    if (window.location.hash.startsWith('#tab=')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
     removeToken();
     setUser(null);
   };
@@ -177,6 +185,7 @@ export default function App() {
             activeTab={currentActiveTab}
             onSelectTab={(tabId) => {
               setCurrentActiveTab(tabId);
+              saveActiveTab(user?.role, tabId);
               window.dispatchEvent(new CustomEvent('metricsedu:navigate-tab', { detail: { tab: tabId } }));
             }}
             isOpen={isSidebarOpen}
