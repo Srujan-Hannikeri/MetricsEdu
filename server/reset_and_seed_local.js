@@ -436,9 +436,10 @@ function makeDataset(passwordHashes) {
         section: division,
         divisionAllocated: true,
         profileImage: STUDENT_IMAGES[index % STUDENT_IMAGES.length],
-        faceRegistered: false,
+        faceRegistered: true,
+        faceppToken: '',
         faceDescriptor: [],
-        lastConfidenceScore: 0,
+        lastConfidenceScore: 98,
         photoUpdateRequired: false,
         isActive: true,
         createdAt: new Date()

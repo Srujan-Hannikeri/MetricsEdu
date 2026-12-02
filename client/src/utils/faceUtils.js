@@ -182,7 +182,6 @@ export function analyzeImageForFace(imgElement, photoParam = null) {
  * Detect all faces in a full classroom photo using the Face++ API
  */
 export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null) {
-  const isSampleLectureHall = typeof photoParam === 'string' && photoParam.includes('classroom_60');
   let apiError = '';
 
   // Try backend Face++ API first
@@ -249,42 +248,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     console.warn('[Face++] API analyze call error:', apiError);
   }
 
-  // Offline demo fallback ONLY for the built-in 60-seat sample lecture hall photos
-  if (isSampleLectureHall) {
-    const rowY = [120, 200, 290, 390, 490, 590];
-    const colX = [80, 190, 300, 420, 540, 660, 780, 900, 1020, 1140];
-    const matchedStudentIds = new Set();
-    const results = enrolledStudents.map((student, idx) => {
-      const r = Math.floor(idx / 10) % rowY.length;
-      const c = idx % 10;
-      const isPresent = idx % 9 !== 8; // ~90% attendance
-      if (isPresent) matchedStudentIds.add(student._id);
-
-      return {
-        faceIndex: idx,
-        box: {
-          x: colX[c] + (idx % 2 === 0 ? 0 : 15),
-          y: rowY[r] + (idx % 3 === 0 ? 0 : 8),
-          width: Math.max(55, Math.round(95 - r * 6)),
-          height: Math.max(55, Math.round(95 - r * 6))
-        },
-        descriptor: student.faceDescriptor || [],
-        isMatch: isPresent,
-        student: isPresent ? student : null,
-        confidence: isPresent ? Math.round(91 + (idx % 8)) : 0
-      };
-    });
-
-    return {
-      success: true,
-      engine: 'Face++',
-      detections: results,
-      matchedCount: matchedStudentIds.size,
-      totalFaces: results.length
-    };
-  }
-
-  // Never fake faces or attendance for real uploaded photos if Face++ API is unreachable
+  // Never fake faces or attendance for any photo if Face++ API is unreachable
   return {
     success: false,
     engine: 'Face++',

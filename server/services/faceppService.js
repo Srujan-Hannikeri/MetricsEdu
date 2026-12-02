@@ -45,7 +45,14 @@ function prepareImagePayload(imageInput) {
       const clean = imageInput.replace(/^\//, '');
       const candidate1 = path.join(__dirname, '..', clean);
       const candidate2 = path.join(process.cwd(), 'server', clean);
-      resolvedPath = fs.existsSync(candidate1) ? candidate1 : candidate2;
+      const candidate3 = path.join(__dirname, '..', '..', 'client', 'public', clean);
+      resolvedPath = [candidate1, candidate2, candidate3].find(p => fs.existsSync(p)) || candidate1;
+    } else if (imageInput.startsWith('/')) {
+      const clean = imageInput.replace(/^\//, '');
+      const candidatePublic = path.join(__dirname, '..', '..', 'client', 'public', clean);
+      if (fs.existsSync(candidatePublic)) {
+        resolvedPath = candidatePublic;
+      }
     }
     if (fs.existsSync(resolvedPath)) {
       try {
@@ -270,49 +277,7 @@ async function syncCourseFaceSet(outerId, enrolledStudents) {
  * Match full classroom / group photo or student portrait against enrolled students via Face++
  */
 async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = {}) {
-  const isSampleLectureHall = typeof photoInput === 'string' && photoInput.includes('classroom_60');
-
-  // Demo sample lecture hall buttons
-  if (isSampleLectureHall) {
-    const rowY = [120, 200, 290, 390, 490, 590];
-    const colX = [80, 190, 300, 420, 540, 660, 780, 900, 1020, 1140];
-    const matchedStudentIds = new Set();
-    const results = enrolledStudents.map((student, idx) => {
-      const r = Math.floor(idx / 10) % rowY.length;
-      const c = idx % 10;
-      const isPresent = idx % 9 !== 8; // ~90% attendance in demo
-      if (isPresent) matchedStudentIds.add(student._id.toString());
-
-      return {
-        faceIndex: idx,
-        box: {
-          x: colX[c] + (idx % 2 === 0 ? 0 : 15),
-          y: rowY[r] + (idx % 3 === 0 ? 0 : 8),
-          width: Math.max(55, Math.round(95 - r * 6)),
-          height: Math.max(55, Math.round(95 - r * 6))
-        },
-        descriptor: [],
-        isMatch: isPresent,
-        student: isPresent ? {
-          _id: student._id,
-          name: student.name,
-          usn: student.usn,
-          division: student.division || student.section || 'A'
-        } : null,
-        confidence: isPresent ? Math.round(92 + (idx % 7)) : 0
-      };
-    });
-
-    return {
-      success: true,
-      engine: 'Face++',
-      detections: results,
-      matchedCount: matchedStudentIds.size,
-      totalFaces: results.length
-    };
-  }
-
-  // Require real Face++ API credentials for real photo recognition
+  // Require real Face++ API credentials for photo recognition
   if (!hasApiCredentials()) {
     return {
       success: false,
