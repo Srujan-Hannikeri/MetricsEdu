@@ -177,7 +177,7 @@ async function compare(imageOrToken1, imageOrToken2) {
   try {
     const data = await callFacePP('/facepp/v3/compare', params);
     const confidence = parseFloat(data.confidence) || 0;
-    const threshold = data.thresholds ? parseFloat(data.thresholds['1e-4']) || 69.1 : 70.0;
+    const threshold = Math.max(75.0, data.thresholds ? parseFloat(data.thresholds['1e-5']) || 76.5 : 76.5);
     return {
       verified: confidence >= threshold,
       confidence,
@@ -329,7 +329,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       });
 
       const topResult = searchRes.results?.[0];
-      const threshold = searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-4']) || 69.1 : 70.0;
+      const threshold = Math.max(75.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
 
       if (topResult && topResult.confidence >= threshold) {
         const candidate =
