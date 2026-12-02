@@ -344,6 +344,9 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   await syncCourseFaceSet(outerId, enrolledStudents);
 
   const studentById = new Map(enrolledStudents.map(s => [s._id.toString(), s]));
+  const studentByToken = new Map(
+    enrolledStudents.filter(s => s.faceppToken).map(s => [s.faceppToken, s])
+  );
   const matchedStudentIds = new Set();
   const detectionResults = [];
 
@@ -363,8 +366,11 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       const topResult = searchRes.results?.[0];
       const threshold = searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-4']) || 69.1 : 70.0;
 
-      if (topResult && topResult.confidence >= threshold && topResult.user_id) {
-        const candidate = studentById.get(topResult.user_id);
+      if (topResult && topResult.confidence >= threshold) {
+        const candidate =
+          (topResult.user_id && studentById.get(topResult.user_id)) ||
+          (topResult.face_token && studentByToken.get(topResult.face_token));
+
         if (candidate && !matchedStudentIds.has(candidate._id.toString())) {
           matchedStudent = candidate;
           confidence = Number(parseFloat(topResult.confidence).toFixed(1));
@@ -373,6 +379,29 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       if (i < detectedFaces.length - 1) await sleep(350);
     } catch (searchErr) {
       console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
+    }
+
+    // Fallback: if FaceSet search didn't find a match (e.g. expired face_token or unindexed student),
+    // compare directly against enrolled students who have a real profile photo
+    if (!matchedStudent) {
+      const candidates = enrolledStudents.filter(
+        s => !matchedStudentIds.has(s._id.toString()) &&
+             s.profileImage &&
+             !s.profileImage.includes('logo.jpg')
+      );
+      for (const candidate of candidates) {
+        try {
+          const cmp = await compare(face.face_token, candidate.profileImage);
+          if (cmp.verified && cmp.confidence >= cmp.threshold) {
+            matchedStudent = candidate;
+            confidence = Number(parseFloat(cmp.confidence).toFixed(1));
+            break;
+          }
+          await sleep(250);
+        } catch (cmpErr) {
+          console.warn('[Face++] compare fallback error:', cmpErr.message);
+        }
+      }
     }
 
     const isMatch = Boolean(matchedStudent);
