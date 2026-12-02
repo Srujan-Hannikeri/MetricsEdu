@@ -2,9 +2,76 @@ import { upload } from '@vercel/blob/client';
 
 const API_BASE = '/api';
 
-export const getToken = () => localStorage.getItem('metricsedu_token');
-export const setToken = (token) => localStorage.setItem('metricsedu_token', token);
-export const removeToken = () => localStorage.removeItem('metricsedu_token');
+const INACTIVITY_LIMIT_MS = 15 * 24 * 60 * 60 * 1000;
+
+export const touchActivity = () => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem('metricsedu_last_activity', String(Date.now()));
+  } catch {}
+};
+
+export const isSessionInactiveExpired = () => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem('metricsedu_last_activity');
+    if (!raw) return false;
+    const last = Number(raw);
+    return Number.isFinite(last) && (Date.now() - last > INACTIVITY_LIMIT_MS);
+  } catch {
+    return false;
+  }
+};
+
+export const removeToken = () => {
+  localStorage.removeItem('metricsedu_token');
+  localStorage.removeItem('metricsedu_cached_user');
+  localStorage.removeItem('metricsedu_last_activity');
+  getCache.clear();
+};
+
+export const getToken = () => {
+  if (isSessionInactiveExpired()) {
+    removeToken();
+    return null;
+  }
+  return localStorage.getItem('metricsedu_token');
+};
+
+export const setToken = (token) => {
+  localStorage.setItem('metricsedu_token', token);
+  touchActivity();
+};
+
+export const getCachedUser = () => {
+  if (typeof window === 'undefined') return null;
+  if (isSessionInactiveExpired()) {
+    removeToken();
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem('metricsedu_cached_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
+export const setCachedUser = (user) => {
+  if (typeof window === 'undefined') return;
+  try {
+    if (user) {
+      localStorage.setItem('metricsedu_cached_user', JSON.stringify(user));
+      touchActivity();
+    } else {
+      localStorage.removeItem('metricsedu_cached_user');
+    }
+  } catch {}
+};
+
+const getCache = new Map();
+const inflightGets = new Map();
+const GET_CACHE_TTL_MS = 20000;
 
 export const getSavedTab = (role, fallback) => {
   if (typeof window === 'undefined') return fallback;
@@ -44,6 +111,26 @@ export async function uploadBlob(file, category) {
 
 export async function request(endpoint, options = {}) {
   const token = getToken();
+  if (token) touchActivity();
+  const method = (options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET' && !endpoint.startsWith('/auth/me');
+
+  // Invalidate GET cache on any write mutation
+  if (method !== 'GET') {
+    getCache.clear();
+  }
+
+  const cacheKey = isGet ? `${token || 'anon'}:${endpoint}` : '';
+  if (isGet) {
+    const cached = getCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < GET_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    if (inflightGets.has(cacheKey)) {
+      return inflightGets.get(cacheKey);
+    }
+  }
+
   const headers = { ...options.headers };
 
   if (!headers['Authorization'] && token) headers['Authorization'] = `Bearer ${token}`;
@@ -51,34 +138,47 @@ export async function request(endpoint, options = {}) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(`${API_BASE}${endpoint}`, { ...options, headers });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 401) {
-      if (data.concurrentLogin || data.sessionExpired) {
-        removeToken();
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('metricsedu:concurrent-logout', {
-              detail: {
-                message: data.message || 'This account was logged in from another device. Please logout from old device and login here.'
-              }
-            })
-          );
+  const execFetch = async () => {
+    const response = await fetch(`${API_BASE}${endpoint}`, { ...options, headers });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401) {
+        if (data.concurrentLogin || data.sessionExpired) {
+          removeToken();
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('metricsedu:concurrent-logout', {
+                detail: {
+                  message: data.message || 'This account was logged in from another device. Please logout from old device and login here.'
+                }
+              })
+            );
+          }
         }
       }
+      const message = data.message || (response.status === 404
+        ? 'API route not found. Restart the backend server to load the latest routes.'
+        : `Request failed with status ${response.status}`);
+      const err = new Error(message);
+      err.status = response.status;
+      err.concurrentLogin = !!data.concurrentLogin;
+      err.sessionConflict = !!data.sessionConflict;
+      err.data = data;
+      throw err;
     }
-    const message = data.message || (response.status === 404
-      ? 'API route not found. Restart the backend server to load the latest routes.'
-      : `Request failed with status ${response.status}`);
-    const err = new Error(message);
-    err.status = response.status;
-    err.concurrentLogin = !!data.concurrentLogin;
-    err.sessionConflict = !!data.sessionConflict;
-    err.data = data;
-    throw err;
+    if (isGet) {
+      getCache.set(cacheKey, { data, ts: Date.now() });
+    }
+    return data;
+  };
+
+  if (isGet) {
+    const promise = execFetch().finally(() => inflightGets.delete(cacheKey));
+    inflightGets.set(cacheKey, promise);
+    return promise;
   }
-  return data;
+
+  return execFetch();
 }
 
 export const api = {

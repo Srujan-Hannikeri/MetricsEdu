@@ -36,6 +36,24 @@ const requireAuth = async (req, res, next) => {
       });
     }
 
+    // 15-day inactivity auto-logout enforcement
+    const INACTIVITY_LIMIT_MS = 15 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const lastActiveMs = user.lastActiveAt ? new Date(user.lastActiveAt).getTime() : now;
+    if (now - lastActiveMs > INACTIVITY_LIMIT_MS) {
+      await User.updateOne({ _id: user._id }, { $set: { currentSessionId: null } }).catch(() => {});
+      return res.status(401).json({
+        success: false,
+        sessionExpired: true,
+        message: 'Session expired due to 15 days of inactivity. Please login again.'
+      });
+    }
+
+    // Refresh lastActiveAt at most once per hour to avoid extra DB writes
+    if (!user.lastActiveAt || now - lastActiveMs > 60 * 60 * 1000) {
+      User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date(now) } }).catch(() => {});
+    }
+
     req.user = user;
     return next();
   } catch (error) {

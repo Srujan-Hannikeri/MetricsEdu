@@ -9,11 +9,11 @@ const StudentDashboard = lazy(() => import('./components/StudentDashboard'));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const DeveloperPortal = lazy(() => import('./components/DeveloperPortal'));
 
-import { api, getToken, removeToken, getSavedTab, saveActiveTab } from './services/api';
+import { api, getToken, removeToken, getSavedTab, saveActiveTab, getCachedUser, setCachedUser } from './services/api';
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState(() => (getToken() ? getCachedUser() : null));
+  const [loading, setLoading] = useState(() => Boolean(getToken() && !getCachedUser()));
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
@@ -107,13 +107,16 @@ export default function App() {
       if (data.user) {
         const defaultTab = data.user.role === 'teacher' ? 'my-classes' : data.user.role === 'student' ? 'attendance' : 'overview';
         setCurrentActiveTab(getSavedTab(data.user.role, defaultTab));
+        setCachedUser(data.user);
         setUser(data.user);
       } else {
         removeToken();
+        setUser(null);
       }
     } catch (err) {
       console.warn('Session expired or invalid:', err.message);
       removeToken();
+      setUser(null);
     } finally {
       setLoading(false);
     }
@@ -122,6 +125,7 @@ export default function App() {
   const handleAuthSuccess = (authenticatedUser) => {
     const defaultTab = authenticatedUser?.role === 'teacher' ? 'my-classes' : authenticatedUser?.role === 'student' ? 'attendance' : 'overview';
     setCurrentActiveTab(getSavedTab(authenticatedUser?.role, defaultTab));
+    setCachedUser(authenticatedUser);
     setUser(authenticatedUser);
   };
 

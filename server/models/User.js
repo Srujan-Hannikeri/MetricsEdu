@@ -163,6 +163,10 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  lastActiveAt: {
+    type: Date,
+    default: Date.now
+  },
   createdAt: {
     type: Date,
     default: Date.now

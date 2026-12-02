@@ -53,6 +53,7 @@ const connectDatabase = async () => {
     const opts = {
       dbName: DATABASE_NAME,
       maxPoolSize: 10,
+      minPoolSize: 2,
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 45000
     };

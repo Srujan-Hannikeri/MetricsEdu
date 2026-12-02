@@ -23,7 +23,7 @@ const generateToken = (user, sessionId = null) => {
       sessionId: sessionId || user.currentSessionId || null
     },
     process.env.JWT_SECRET,
-    { expiresIn: '7d' }
+    { expiresIn: '90d' }
   );
 };
 
@@ -248,6 +248,7 @@ exports.register = async (req, res) => {
 
     const sessionId = crypto.randomUUID();
     userData.currentSessionId = sessionId;
+    userData.lastActiveAt = new Date();
     const newUser = new User(userData);
     await newUser.save();
 
@@ -314,7 +315,7 @@ exports.login = async (req, res) => {
     // Generate fresh session ID to enforce single active login per account
     const sessionId = crypto.randomUUID();
     user.currentSessionId = sessionId;
-    await User.findByIdAndUpdate(user._id, { currentSessionId: sessionId });
+    await User.findByIdAndUpdate(user._id, { currentSessionId: sessionId, lastActiveAt: new Date() });
 
     return res.status(200).json({
       success: true,

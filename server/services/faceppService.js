@@ -20,6 +20,21 @@ const FACEPP_API_SECRET = process.env.FACEPP_API_SECRET || '';
 const FACEPP_API_SERVER = process.env.FACEPP_API_SERVER || 'https://api-us.faceplusplus.com';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const photoTokenCache = new Map(); // Cache student profileImage -> { token, ts } for 24h
+const TOKEN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function getCachedProfileToken(imgPath) {
+  const cached = photoTokenCache.get(imgPath);
+  if (cached && Date.now() - cached.ts < TOKEN_CACHE_TTL_MS) {
+    return cached.token;
+  }
+  const faces = await detect(imgPath);
+  if (faces && faces.length > 0 && faces[0].face_token) {
+    photoTokenCache.set(imgPath, { token: faces[0].face_token, ts: Date.now() });
+    return faces[0].face_token;
+  }
+  return null;
+}
 
 function hasApiCredentials() {
   return Boolean(FACEPP_API_KEY && FACEPP_API_SECRET);
@@ -82,7 +97,7 @@ function prepareImagePayload(imageInput) {
 /**
  * Helper to POST form-urlencoded requests to Face++ v3 API with retry on CONCURRENCY_LIMIT_EXCEEDED
  */
-async function callFacePP(endpoint, paramsObj = {}, retries = 2) {
+async function callFacePP(endpoint, paramsObj = {}, retries = 3) {
   if (!hasApiCredentials()) {
     throw new Error('Face++ API credentials (FACEPP_API_KEY, FACEPP_API_SECRET) are not configured.');
   }
@@ -321,29 +336,27 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     await syncCourseFaceSet(outerId, enrolledStudents);
   }
 
+  const isGroupPhoto = detectedFaces.length > 1;
   const studentById = new Map(enrolledStudents.map(s => [s._id.toString(), s]));
   const studentByToken = new Map(
     enrolledStudents.filter(s => s.faceppToken).map(s => [s.faceppToken, s])
   );
   const matchedStudentIds = new Set();
-  const detectionResults = [];
+  const faceAssignments = new Array(detectedFaces.length).fill(null);
 
-  // 2. Match each detected face
-  for (let i = 0; i < detectedFaces.length; i++) {
-    const face = detectedFaces[i];
-    let matchedStudent = null;
-    let confidence = 0;
-
-    if (!useFastCompare) {
+  if (!useFastCompare) {
+    for (let i = 0; i < detectedFaces.length; i++) {
+      const face = detectedFaces[i];
       try {
         const searchRes = await callFacePP('/facepp/v3/search', {
           face_token: face.face_token,
           outer_id: outerId,
           return_result_count: 1
         });
-
         const topResult = searchRes.results?.[0];
-        const threshold = Math.max(75.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
+        const threshold = isGroupPhoto
+          ? Math.max(68.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-4']) || 69.1 : 69.1)
+          : Math.max(72.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
 
         if (topResult && topResult.confidence >= threshold) {
           const candidate =
@@ -351,8 +364,11 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
             (topResult.face_token && studentByToken.get(topResult.face_token));
 
           if (candidate && !matchedStudentIds.has(candidate._id.toString())) {
-            matchedStudent = candidate;
-            confidence = Number(parseFloat(topResult.confidence).toFixed(1));
+            matchedStudentIds.add(candidate._id.toString());
+            faceAssignments[i] = {
+              student: candidate,
+              confidence: Number(parseFloat(topResult.confidence).toFixed(1))
+            };
           }
         }
         if (i < detectedFaces.length - 1) await sleep(300);
@@ -360,55 +376,76 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
         console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
       }
     }
+  }
 
-    // Fast parallel-batched 1:1 compare against unique student profile photos (respecting 3 QPS)
-    if (!matchedStudent) {
-      const uniqueEntries = Array.from(uniqueImagesMap.entries()).filter(
-        ([, group]) => group.some(s => !matchedStudentIds.has(s._id.toString()))
-      );
-      for (let b = 0; b < uniqueEntries.length && !matchedStudent; b += 3) {
-        const batch = uniqueEntries.slice(b, b + 3);
-        const results = await Promise.all(
-          batch.map(async ([imgPath, group]) => {
-            try {
-              const cmp = await compare(face.face_token, imgPath);
-              return { cmp, group };
-            } catch {
-              return { cmp: { verified: false, confidence: 0, threshold: 76.5 }, group };
-            }
-          })
-        );
-        for (const { cmp, group } of results) {
-          if (cmp.verified && cmp.confidence >= cmp.threshold) {
-            const avail = group.find(s => !matchedStudentIds.has(s._id.toString()));
-            if (avail && cmp.confidence > confidence) {
-              matchedStudent = avail;
-              confidence = Number(parseFloat(cmp.confidence).toFixed(1));
-            }
+  // Global Best-Match 1:1 Compare for any unassigned faces using cached profile face_tokens
+  const unassignedIndices = detectedFaces
+    .map((_, idx) => idx)
+    .filter(idx => !faceAssignments[idx]);
+
+  if (unassignedIndices.length > 0 && uniqueImagesMap.size > 0) {
+    const uniqueEntries = Array.from(uniqueImagesMap.entries());
+    // Pre-warm cached tokens for all unique student images (sequential to avoid free-tier concurrency limit)
+    const imageTokens = new Map();
+    for (const [imgPath, group] of uniqueEntries) {
+      try {
+        const dbToken = group.find(s => s.faceppToken)?.faceppToken;
+        if (dbToken) photoTokenCache.set(imgPath, { token: dbToken, ts: Date.now() });
+        const tok = await getCachedProfileToken(imgPath);
+        if (tok) imageTokens.set(imgPath, tok);
+      } catch {}
+    }
+
+    // Score (faceIndex, imgPath) pairs sequentially to respect free-tier concurrency, with early-accept at >= 90%
+    const allScores = [];
+    for (const faceIdx of unassignedIndices) {
+      const faceToken = detectedFaces[faceIdx].face_token;
+      for (const [imgPath, group] of uniqueEntries) {
+        const target = imageTokens.get(imgPath) || imgPath;
+        try {
+          const cmp = await compare(faceToken, target);
+          const reqThresh = isGroupPhoto ? 68.0 : Math.max(72.0, cmp.threshold || 76.5);
+          if (cmp.confidence >= reqThresh) {
+            allScores.push({ faceIdx, imgPath, group, confidence: cmp.confidence, ok: true });
+            if (cmp.confidence >= 90.0) break; // Definitive biometric match
           }
-        }
+        } catch {}
+        await sleep(120);
       }
     }
 
-    const isMatch = Boolean(matchedStudent);
-    if (isMatch) {
-      matchedStudentIds.add(matchedStudent._id.toString());
+    allScores.sort((a, b) => b.confidence - a.confidence);
+    const assignedFaces = new Set();
+    for (const match of allScores) {
+      if (assignedFaces.has(match.faceIdx)) continue;
+      const avail = match.group.find(s => !matchedStudentIds.has(s._id.toString()));
+      if (!avail) continue;
+      assignedFaces.add(match.faceIdx);
+      matchedStudentIds.add(avail._id.toString());
+      faceAssignments[match.faceIdx] = {
+        student: avail,
+        confidence: Number(parseFloat(match.confidence).toFixed(1))
+      };
     }
+  }
 
-    detectionResults.push({
+  const detectionResults = detectedFaces.map((face, i) => {
+    const hit = faceAssignments[i];
+    const isMatch = Boolean(hit?.student);
+    return {
       faceIndex: i,
       box: face.box,
       descriptor: [],
       isMatch,
       student: isMatch ? {
-        _id: matchedStudent._id,
-        name: matchedStudent.name,
-        usn: matchedStudent.usn,
-        division: matchedStudent.division || matchedStudent.section || 'A'
+        _id: hit.student._id,
+        name: hit.student.name,
+        usn: hit.student.usn,
+        division: hit.student.division || hit.student.section || 'A'
       } : null,
-      confidence: isMatch ? confidence : 0
-    });
-  }
+      confidence: isMatch ? hit.confidence : 0
+    };
+  });
 
   return {
     success: true,
