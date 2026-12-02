@@ -652,16 +652,19 @@ exports.analyzeClassroomFacePP = async (req, res) => {
     ).select('name usn email department semester section division faceRegistered profileImage faceppToken faceDescriptor');
 
     let photoToProcess = imagePreview || samplePhotoUrl;
-    if (req.file) {
-      photoToProcess = await saveUploadedFile(req.file, 'classroom');
+    let uploadedBuffer = null;
+    if (req.file?.buffer) {
+      uploadedBuffer = req.file.buffer;
     } else if (req.files) {
       const allFiles = Array.isArray(req.files) ? req.files : Object.values(req.files).flat();
-      if (allFiles.length > 0) {
-        photoToProcess = await saveUploadedFile(allFiles[0], 'classroom');
+      if (allFiles.length > 0 && allFiles[0]?.buffer) {
+        uploadedBuffer = allFiles[0].buffer;
       }
     }
 
-    if (!photoToProcess) {
+    if (uploadedBuffer) {
+      photoToProcess = uploadedBuffer;
+    } else if (!photoToProcess) {
       photoToProcess = '/classroom_60_divA.jpg';
     }
 

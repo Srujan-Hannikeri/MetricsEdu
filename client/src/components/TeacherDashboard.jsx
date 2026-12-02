@@ -254,7 +254,7 @@ export default function TeacherDashboard({ user }) {
       setStudentStatusMap(updated);
       setDetectionResults(result);
 
-      if (result.requiresApiKey) {
+      if (result.requiresApiKey || (result.success === false && result.message)) {
         setSuccessBanner(`⚠️ ${result.message}`);
       } else if (result.totalFaces === 0) {
         setSuccessBanner('⚠️ No human face detected in the photo. All students remain Absent.');

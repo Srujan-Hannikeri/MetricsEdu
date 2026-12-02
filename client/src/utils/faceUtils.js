@@ -183,6 +183,7 @@ export function analyzeImageForFace(imgElement, photoParam = null) {
  */
 export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null) {
   const isSampleLectureHall = typeof photoParam === 'string' && photoParam.includes('classroom_60');
+  let apiError = '';
 
   // Try backend Face++ API first
   try {
@@ -191,7 +192,20 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (division) formData.append('division', division);
 
     if (photoParam instanceof File) {
-      formData.append('classroomPhoto', photoParam);
+      // Face++ has a 2MB file size limit; compress oversized images on canvas first
+      if (photoParam.size > 1400000 && imageElement) {
+        const tmpCanvas = document.createElement('canvas');
+        const maxDim = 1400;
+        const w = imageElement.naturalWidth || imageElement.width || 1200;
+        const h = imageElement.naturalHeight || imageElement.height || 900;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        tmpCanvas.width = Math.round(w * scale);
+        tmpCanvas.height = Math.round(h * scale);
+        tmpCanvas.getContext('2d').drawImage(imageElement, 0, 0, tmpCanvas.width, tmpCanvas.height);
+        formData.append('imagePreview', tmpCanvas.toDataURL('image/jpeg', 0.88));
+      } else {
+        formData.append('classroomPhoto', photoParam);
+      }
     } else if (typeof photoParam === 'string') {
       if (photoParam.startsWith('data:image/')) {
         formData.append('imagePreview', photoParam);
@@ -231,7 +245,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       };
     }
   } catch (err) {
-    console.warn('[Face++] API analyze call error:', err.message);
+    apiError = err.message || 'Unknown Face++ API error';
+    console.warn('[Face++] API analyze call error:', apiError);
   }
 
   // Offline demo fallback ONLY for the built-in 60-seat sample lecture hall photos
@@ -277,7 +292,9 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     matchedCount: 0,
     totalFaces: 0,
     noFaceDetected: true,
-    message: 'Could not reach Face++ recognition service. Please verify server connection and API keys.'
+    message: apiError
+      ? `Face++ service error: ${apiError}`
+      : 'Could not reach Face++ recognition service. Please verify server connection and API keys.'
   };
 }
 

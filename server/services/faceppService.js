@@ -43,7 +43,9 @@ function prepareImagePayload(imageInput) {
     let resolvedPath = imageInput;
     if (imageInput.startsWith('/uploads') || imageInput.startsWith('uploads')) {
       const clean = imageInput.replace(/^\//, '');
-      resolvedPath = path.join(__dirname, '..', clean);
+      const candidate1 = path.join(__dirname, '..', clean);
+      const candidate2 = path.join(process.cwd(), 'server', clean);
+      resolvedPath = fs.existsSync(candidate1) ? candidate1 : candidate2;
     }
     if (fs.existsSync(resolvedPath)) {
       try {
@@ -52,6 +54,10 @@ function prepareImagePayload(imageInput) {
       } catch (err) {
         console.warn('[Face++] Could not read image path:', resolvedPath);
       }
+    }
+
+    if (imageInput.startsWith('/') && process.env.VERCEL_URL) {
+      return { type: 'image_url', value: `https://${process.env.VERCEL_URL}${imageInput}` };
     }
 
     if (imageInput.length > 200 && !imageInput.includes(' ') && !imageInput.includes('/')) {
@@ -180,6 +186,9 @@ async function compare(imageOrToken1, imageOrToken2) {
  * Ensure a FaceSet exists for the course and enrolled students with profile photos are indexed in it
  */
 async function syncCourseFaceSet(outerId, enrolledStudents) {
+  const startTime = Date.now();
+  const MAX_SYNC_MS = 5500; // Stay well under Vercel's 10s serverless timeout
+
   // Create FaceSet if not existing (ignore FACESET_EXIST)
   try {
     await callFacePP('/facepp/v3/faceset/create', {
@@ -193,8 +202,14 @@ async function syncCourseFaceSet(outerId, enrolledStudents) {
   }
 
   const tokensToAdd = [];
+  const detectedImageCache = new Map();
 
   for (const student of enrolledStudents) {
+    if (Date.now() - startTime > MAX_SYNC_MS) {
+      console.warn('[Face++] syncCourseFaceSet time budget reached, proceeding with indexed faces.');
+      break;
+    }
+
     // Skip students without a real profile photo
     if (!student.profileImage || student.profileImage.includes('logo.jpg')) {
       continue;
@@ -202,25 +217,35 @@ async function syncCourseFaceSet(outerId, enrolledStudents) {
 
     let token = student.faceppToken;
     if (!token) {
-      const faces = await detect(student.profileImage);
-      if (faces && faces.length > 0) {
-        token = faces[0].face_token;
-        // Bind student._id as user_id on the face_token
-        try {
+      // Avoid calling /detect multiple times for identical seeded profile images
+      if (detectedImageCache.has(student.profileImage)) {
+        continue;
+      }
+
+      try {
+        const faces = await detect(student.profileImage);
+        if (faces && faces.length > 0) {
+          token = faces[0].face_token;
+          detectedImageCache.set(student.profileImage, token);
+
+          // Bind student._id as user_id on the face_token
           await callFacePP('/facepp/v3/face/setuserid', {
             face_token: token,
             user_id: student._id.toString()
-          });
-        } catch (uidErr) {
-          console.warn('[Face++] setuserid error:', uidErr.message);
+          }).catch(uidErr => console.warn('[Face++] setuserid error:', uidErr.message));
+
+          // Persist faceppToken on User record so we don't re-detect next time
+          await User.findByIdAndUpdate(student._id, {
+            $set: { faceppToken: token, faceRegistered: true }
+          }).catch(() => {});
+          student.faceppToken = token;
+          tokensToAdd.push(token);
+          await sleep(300); // Respect free-tier 3 QPS rate limit
+        } else {
+          detectedImageCache.set(student.profileImage, null);
         }
-        // Persist faceppToken on User record so we don't re-detect next time
-        await User.findByIdAndUpdate(student._id, {
-          $set: { faceppToken: token, faceRegistered: true }
-        }).catch(() => {});
-        student.faceppToken = token;
-        tokensToAdd.push(token);
-        await sleep(350); // Respect free-tier 3 QPS rate limit
+      } catch (detErr) {
+        console.warn('[Face++] student profile detect error:', detErr.message);
       }
     } else {
       tokensToAdd.push(token);
