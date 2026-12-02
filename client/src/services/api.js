@@ -209,7 +209,8 @@ export const api = {
   checkAttendanceWindow: (courseId) => request(`/attendance/window-check/${courseId}`),
 
   // ─── Teacher timetable ─────────────────────────────────────────────────────
-  getTeacherTimetable: (teacherId) => request(`/admin/timetables/teacher/${teacherId}`),
+  getTeacherTimetable: (teacherId, includeDepartment = false) =>
+    request(`/admin/timetables/teacher/${teacherId}${includeDepartment ? '?includeDepartment=true' : ''}`),
   getTeacherActiveSlot: (teacherId) => request(`/admin/timetables/teacher/${teacherId}/active-slot`),
 
   // ─── Student ───────────────────────────────────────────────────────────────

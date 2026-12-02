@@ -47,13 +47,24 @@ function getDailyHourTargets(weeklyHours, dayOffset = 0) {
   );
 }
 
+const adminStatsCache = new Map();
+const ADMIN_STATS_CACHE_TTL_MS = 20000;
+
 // ─── System-wide statistics — scoped to admin's own institution ──────────────
 exports.getAdminStats = async (req, res) => {
   try {
-    const adminUser = await User.findById(req.user._id);
+    const adminUser = await User.findById(req.user._id).select('institutionType').lean();
     const instType = adminUser?.institutionType || 'institute';
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
+
+    const cacheKey = `${tenantAdminId.toString()}:${instType}`;
+    const cached = adminStatsCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < ADMIN_STATS_CACHE_TTL_MS) {
+      res.set('Cache-Control', 'private, max-age=10, stale-while-revalidate=60');
+      return res.json({ success: true, stats: cached.stats });
+    }
+
     const typeFilter = getInstitutionTypeFilter(instType);
 
     const tenantUsers = { createdByAdmin: tenantAdminId, institutionType: typeFilter };
@@ -86,15 +97,17 @@ exports.getAdminStats = async (req, res) => {
         .lean()
     ]);
     const avgAttendance = Math.round(attendanceStats[0]?.average || 0);
+    const statsPayload = {
+      totalStudents, totalTeachers, totalAdmins, studentsWithFace,
+      faceRegistrationRate: totalStudents > 0 ? Math.round((studentsWithFace / totalStudents) * 100) : 0,
+      totalCourses, totalSessions, totalTimetableSlots, avgAttendance, recentSessions
+    };
+    adminStatsCache.set(cacheKey, { stats: statsPayload, ts: Date.now() });
 
     res.set('Cache-Control', 'private, max-age=10, stale-while-revalidate=60');
     return res.json({
       success: true,
-      stats: {
-        totalStudents, totalTeachers, totalAdmins, studentsWithFace,
-        faceRegistrationRate: totalStudents > 0 ? Math.round((studentsWithFace / totalStudents) * 100) : 0,
-        totalCourses, totalSessions, totalTimetableSlots, avgAttendance, recentSessions
-      }
+      stats: statsPayload
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -1530,41 +1543,47 @@ exports.getTeacherTimetable = async (req, res) => {
     }).select('branch department pucDept standard').lean();
     if (!teacher) return res.status(404).json({ success: false, message: 'Teacher not found in your institution.' });
 
-    const departmentCourseFilter = {
-      createdByAdmin: tenantAdminId,
+    const includeDepartment = req.query.includeDepartment === 'true';
+    const assignedCourseIds = await Course.find({ teacher: teacherId, createdByAdmin: tenantAdminId }).distinct('_id');
+
+    const slotsPromise = Timetable.find({
+      teacher: teacherId,
+      course: { $in: assignedCourseIds },
       institutionType: getInstitutionTypeFilter(actorType)
-    };
-    if (actorType === 'institute' || actorType === 'diploma') {
-      departmentCourseFilter.branch = teacher.branch || teacher.department;
-    } else if (actorType === 'pu_college') {
-      departmentCourseFilter.pucDept = teacher.pucDept || teacher.department;
-    } else if (teacher.standard) {
-      departmentCourseFilter.standard = teacher.standard;
+    })
+      .populate('course', 'code title department branch semester standard pucYear pucDept')
+      .populate('teacher', 'name teacherId')
+      .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 })
+      .lean();
+
+    let departmentSlotsPromise = Promise.resolve([]);
+    if (includeDepartment) {
+      const departmentCourseFilter = {
+        createdByAdmin: tenantAdminId,
+        institutionType: getInstitutionTypeFilter(actorType)
+      };
+      if (actorType === 'institute' || actorType === 'diploma') {
+        departmentCourseFilter.branch = teacher.branch || teacher.department;
+      } else if (actorType === 'pu_college') {
+        departmentCourseFilter.pucDept = teacher.pucDept || teacher.department;
+      } else if (teacher.standard) {
+        departmentCourseFilter.standard = teacher.standard;
+      }
+      departmentSlotsPromise = Course.find(departmentCourseFilter)
+        .distinct('_id')
+        .then(departmentCourseIds =>
+          Timetable.find({
+            course: { $in: departmentCourseIds },
+            institutionType: getInstitutionTypeFilter(actorType)
+          })
+            .populate('course', 'code title department branch semester standard pucYear pucDept')
+            .populate('teacher', 'name teacherId')
+            .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 })
+            .lean()
+        );
     }
 
-    const [departmentCourseIds, assignedCourseIds] = await Promise.all([
-      Course.find(departmentCourseFilter).distinct('_id'),
-      Course.find({ teacher: teacherId, createdByAdmin: tenantAdminId }).distinct('_id')
-    ]);
-    const [departmentSlots, slots] = await Promise.all([
-      Timetable.find({
-        course: { $in: departmentCourseIds },
-        institutionType: getInstitutionTypeFilter(actorType)
-      })
-        .populate('course', 'code title department branch semester standard pucYear pucDept')
-        .populate('teacher', 'name teacherId')
-        .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 })
-        .lean(),
-      Timetable.find({
-        teacher: teacherId,
-        course: { $in: assignedCourseIds },
-        institutionType: getInstitutionTypeFilter(actorType)
-      })
-        .populate('course', 'code title department branch semester standard pucYear pucDept')
-        .populate('teacher', 'name teacherId')
-        .sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 })
-        .lean()
-    ]);
+    const [slots, departmentSlots] = await Promise.all([slotsPromise, departmentSlotsPromise]);
     return res.json({ success: true, slots, assignedSlots: slots, departmentSlots });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });

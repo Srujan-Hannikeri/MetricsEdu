@@ -90,7 +90,10 @@ export default function TeacherDashboard({ user }) {
     if (activeTab === 'sessions' && sessions.length === 0) {
       loadPastSessions();
     }
-  }, [activeTab, user?.role]);
+    if (activeTab === 'timetable' && timetableScope === 'department' && departmentSlots.length === 0) {
+      loadAssignedSlots(true);
+    }
+  }, [activeTab, timetableScope, user?.role]);
 
   // ─────────────────────────────────────────────────────────────────────────
   // Load on mount
@@ -101,14 +104,16 @@ export default function TeacherDashboard({ user }) {
   }, []);
 
   // ── Load all timetable slots assigned to this teacher ───────────────────
-  const loadAssignedSlots = async () => {
+  const loadAssignedSlots = async (includeDepartment = false) => {
     setLoadingSlots(true);
     setLoadingTimetable(true);
     try {
-      const data = await api.getTeacherTimetable(user._id);
+      const data = await api.getTeacherTimetable(user._id, includeDepartment);
       const slots = data.slots || [];
       setAssignedSlots(slots);
-      setDepartmentSlots(data.departmentSlots || slots);
+      if (includeDepartment || data.departmentSlots?.length) {
+        setDepartmentSlots(data.departmentSlots || []);
+      }
       const cohortSlots = data.departmentSlots?.length ? data.departmentSlots : slots;
       const firstSlot = cohortSlots[0];
       if (firstSlot) {
