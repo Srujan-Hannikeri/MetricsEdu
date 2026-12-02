@@ -21,7 +21,7 @@ export default function Sidebar({
     switch (user.role) {
       case 'teacher':
         return [
-          { id: 'online-class', label: 'Live Online Classes', desc: 'Interactive video & 80% attendance', icon: Video, badge: 'Live' },
+          { id: 'online-class', label: 'Online Class', desc: 'Interactive video & 80% attendance', icon: Video },
           { id: 'my-classes', label: 'My Assigned Classes', desc: 'Daily schedule & attendance', icon: BookOpen },
           { id: 'take-attendance', label: 'Take Attendance', desc: 'Face vision photo scanner', icon: Camera },
           { id: 'marks-entry', label: 'Exam Marks Entry', desc: 'Internal & exam assessments', icon: Award },
@@ -35,7 +35,7 @@ export default function Sidebar({
 
       case 'student':
         return [
-          { id: 'online-class', label: 'Live Online Classes', desc: 'Live video lectures & 80% tracker', icon: Video, badge: 'Live' },
+          { id: 'online-class', label: 'Online Class', desc: 'Video lectures & 80% tracker', icon: Video },
           { id: 'attendance', label: 'My Attendance & Subjects', desc: 'Subject percentages & overview', icon: BookOpen },
           { id: 'timetable', label: 'Class Timetable', desc: 'Weekly lecture schedule', icon: Calendar },
           { id: 'marks', label: 'Marks & Analytics', desc: 'Assessment scores & rank', icon: Award },
@@ -47,7 +47,7 @@ export default function Sidebar({
       case 'admin':
         return [
           { id: 'overview', label: 'Executive Overview', desc: 'Institutional KPIs & metrics', icon: ShieldCheck },
-          { id: 'online-class', label: 'Live Classes Monitor', desc: 'Virtual classroom tracking', icon: Video, badge: 'Live' },
+          { id: 'online-class', label: 'Online Class', desc: 'Virtual classroom tracking', icon: Video },
           { id: 'timetable', label: 'Timetable Master', desc: 'Matrix allocation & periods', icon: Calendar },
           { id: 'schedule-setup', label: 'Schedule Setup', desc: 'Semesters, branches & subjects', icon: Layers },
           { id: 'divisions', label: 'Division Allocator', desc: 'Student batch allocation', icon: Users },

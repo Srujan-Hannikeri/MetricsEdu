@@ -2,7 +2,6 @@ const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const User = require('../models/User');
 const Timetable = require('../models/Timetable');
-const faceEngine = require('../services/faceEngine');
 const faceppService = require('../services/faceppService');
 const {
   getInstitutionTypeFilter,
