@@ -1,7 +1,6 @@
 require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 
 const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
 const fs = require('fs');
 const mongoose = require('mongoose');
 const path = require('path');
@@ -14,7 +13,11 @@ const StudentMark = require('./models/StudentMark');
 const { INSTITUTIONS } = require('./config/institutions');
 
 const DATABASE_NAME = 'metricsedu';
-const PUBLIC_DEMO_ADMIN_PASSWORD = 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039';
+const DEMO_PASSWORDS = {
+  admin: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
+  teacher: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
+  student: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6'
+};
 const STUDENTS_PER_DIVISION = 60;
 const STUDENTS_PER_COHORT = STUDENTS_PER_DIVISION * 3;
 const TEACHERS_PER_DEPARTMENT = 30;
@@ -66,6 +69,27 @@ const ADMIN_DEFINITIONS = {
     email: 'admin@demo.metricsedu.local',
     adminId: 'ADM-DEMO-001',
     institutionName: 'MetricsEdu Demo Engineering College',
+    department: 'Administration'
+  },
+  diploma: {
+    name: 'Demo Diploma Admin',
+    email: 'diploma-admin@demo.metricsedu.local',
+    adminId: 'ADM-DIP-001',
+    institutionName: 'MetricsEdu Demo Polytechnic',
+    department: 'Administration'
+  },
+  school: {
+    name: 'Demo School Admin',
+    email: 'school-admin@demo.metricsedu.local',
+    adminId: 'ADM-SCH-001',
+    institutionName: 'MetricsEdu Demo School',
+    department: 'Administration'
+  },
+  pu_college: {
+    name: 'Demo PU College Admin',
+    email: 'puc-admin@demo.metricsedu.local',
+    adminId: 'ADM-PUC-001',
+    institutionName: 'MetricsEdu Demo PU College',
     department: 'Administration'
   }
 };
@@ -197,6 +221,19 @@ function makeCohorts() {
       cohorts.push({ institutionType: 'institute', branch, semester });
     }
   }
+  for (const branch of INSTITUTIONS.diploma.branches) {
+    for (const semester of INSTITUTIONS.diploma.semesters) {
+      cohorts.push({ institutionType: 'diploma', branch, semester });
+    }
+  }
+  for (const standard of INSTITUTIONS.school.standards) {
+    cohorts.push({ institutionType: 'school', standard });
+  }
+  for (const pucYear of INSTITUTIONS.pu_college.pucYears) {
+    for (const pucDept of INSTITUTIONS.pu_college.pucDepts) {
+      cohorts.push({ institutionType: 'pu_college', pucYear, pucDept });
+    }
+  }
   return cohorts;
 }
 
@@ -208,12 +245,42 @@ function branchCode(branch, institutionType) {
   return codes[branches.indexOf(branch)];
 }
 
+function teacherPoolKey(cohort) {
+  const department = cohort.institutionType === 'school' ? 'all'
+    : cohort.institutionType === 'pu_college' ? cohort.pucDept : cohort.branch;
+  return `${cohort.institutionType}:${department}`;
+}
+
 function cohortKey(cohort) {
   if (cohort.institutionType === 'school') return `school-${cohort.standard}`;
   if (cohort.institutionType === 'pu_college') {
     return `puc-${cohort.pucYear}-${cohort.pucDept}`;
   }
   return `${cohort.institutionType}-${cohort.branch}-${cohort.semester}`;
+}
+
+function cohortDivisionKey(cohort, division) {
+  const fields = cohortFields(cohort);
+  return JSON.stringify([
+    cohort.institutionType,
+    cohort.branch || '',
+    fields.semester,
+    cohort.standard || '',
+    cohort.pucYear || '',
+    cohort.pucDept || '',
+    division
+  ]);
+}
+
+function matchesCohort(record, cohort) {
+  const fields = cohortFields(cohort);
+  return record.institutionType === cohort.institutionType &&
+    record.semester === fields.semester &&
+    record.division !== undefined &&
+    (!cohort.branch || record.branch === cohort.branch) &&
+    (!cohort.standard || record.standard === cohort.standard) &&
+    (!cohort.pucYear || record.pucYear === cohort.pucYear) &&
+    (!cohort.pucDept || record.pucDept === cohort.pucDept);
 }
 
 function cohortFields(cohort) {
@@ -243,6 +310,7 @@ function makeAdminDocs(passwordHash) {
     standard: '',
     pucYear: '',
     pucDept: '',
+    createdByAdmin: null,
     isActive: true,
     createdAt: new Date()
   }));
@@ -251,6 +319,7 @@ function makeAdminDocs(passwordHash) {
 function makeTeachers(passwordHash, institutionType, cohort, createdByAdmin) {
   const typeCode = institutionType === 'institute' ? 'INST'
     : institutionType === 'pu_college' ? 'PUC'
+      : institutionType === 'diploma' ? 'DIP'
       : institutionType.toUpperCase();
   const department = institutionType === 'school' ? '' :
     institutionType === 'pu_college' ? cohort.pucDept : cohort.branch;
@@ -341,13 +410,19 @@ function makeDataset(passwordHashes) {
   const teacherDocs = [];
   const teacherPools = new Map();
 
-  for (const type of ['institute']) {
-    const representatives = INSTITUTIONS.institute.branches;
+  for (const type of Object.keys(ADMIN_DEFINITIONS)) {
+    const representatives = type === 'institute' || type === 'diploma'
+      ? INSTITUTIONS[type].branches
+      : type === 'school' ? ['all'] : INSTITUTIONS.pu_college.pucDepts;
     for (const department of representatives) {
-      const sampleCohort = { institutionType: type, branch: department };
+      const sampleCohort = type === 'school'
+        ? { institutionType: type, standard: INSTITUTIONS.school.standards[0] }
+        : type === 'pu_college'
+          ? { institutionType: type, pucDept: department }
+          : { institutionType: type, branch: department };
       const teachers = makeTeachers(passwordHashes.teacher, type, sampleCohort, adminsByType[type]._id);
       teacherDocs.push(...teachers);
-      teacherPools.set(`${type}:${department}`, teachers);
+      teacherPools.set(teacherPoolKey(sampleCohort), teachers);
     }
   }
 
@@ -365,9 +440,10 @@ function makeDataset(passwordHashes) {
     const key = cohortKey(cohort);
     const fields = cohortFields(cohort);
     const type = cohort.institutionType;
-    const code = branchCode(cohort.branch, type);
-    const teacherPoolKey = `${type}:${cohort.branch}`;
-    const teachers = teacherPools.get(teacherPoolKey);
+    const code = type === 'school' ? 'SCH'
+      : type === 'pu_college' ? cohort.pucDept.slice(0, 3).toUpperCase()
+        : branchCode(cohort.branch, type);
+    const teachers = teacherPools.get(teacherPoolKey(cohort));
     const studentsByDivision = Object.fromEntries(DIVISIONS.map(division => [division, []]));
 
     for (let index = 0; index < STUDENTS_PER_COHORT; index++) {
@@ -574,9 +650,15 @@ function validateDataset(dataset) {
   const expectedStudentCount = dataset.cohortSpecs.length * STUDENTS_PER_COHORT;
   const expectedCourseCount = dataset.cohortSpecs.length * SUBJECTS_PER_COHORT * DIVISIONS.length;
   const expectedMarkCount = expectedCourseCount * STUDENTS_PER_DIVISION;
+  const expectedTeacherCount = (
+    INSTITUTIONS.institute.branches.length +
+    INSTITUTIONS.diploma.branches.length +
+    1 +
+    INSTITUTIONS.pu_college.pucDepts.length
+  ) * TEACHERS_PER_DEPARTMENT;
   if (dataset.students.length !== expectedStudentCount ||
-      dataset.teachers.length !== INSTITUTIONS.institute.branches.length * TEACHERS_PER_DEPARTMENT ||
-      dataset.admins.length !== 1 ||
+      dataset.teachers.length !== expectedTeacherCount ||
+      dataset.admins.length !== Object.keys(ADMIN_DEFINITIONS).length ||
       dataset.courses.length !== expectedCourseCount ||
       dataset.timetables.length !== expectedCourseCount ||
       dataset.semesters.length !== dataset.cohortSpecs.length ||
@@ -601,12 +683,16 @@ function validateDataset(dataset) {
 
   if (dataset.admins[0].institutionName !== 'MetricsEdu Demo Engineering College' ||
       dataset.students.some(student => student.profileImage || student.faceRegistered || student.faceppToken)) {
-    throw new Error('The seed must use one demo college and contain no student face images or face tokens.');
+    throw new Error('The seed must retain the demo engineering college and contain no student face images or face tokens.');
   }
 
   const teacherGroups = new Map();
   for (const teacher of dataset.teachers) {
-    const departmentKey = `${teacher.institutionType}:${teacher.branch}`;
+    const departmentKey = teacher.institutionType === 'school'
+      ? 'school:all'
+      : teacher.institutionType === 'pu_college'
+        ? `pu_college:${teacher.pucDept}`
+        : `${teacher.institutionType}:${teacher.branch}`;
     teacherGroups.set(departmentKey, (teacherGroups.get(departmentKey) || 0) + 1);
   }
   for (const count of teacherGroups.values()) {
@@ -639,14 +725,19 @@ function validateDataset(dataset) {
 
     for (const division of DIVISIONS) {
       const studentsInDivision = dataset.students.filter(student =>
-        student.branch === cohort.branch &&
-        student.semester === semester &&
-        student.division === division
+        matchesCohort(student, cohort) && student.division === division
       );
       if (studentsInDivision.length !== STUDENTS_PER_DIVISION) {
         throw new Error(`Expected ${STUDENTS_PER_DIVISION} students in ${cohortKey(cohort)} division ${division}.`);
       }
     }
+  }
+
+  const demoTeacherIds = ['TCH-101', 'TCH-DIP-DCS-01', 'TCH-SCH-01', 'TCH-PUC-SCI-01'];
+  const demoStudentIds = ['1MS22CS001', 'DIP-DCS-001', 'SCH-10-001', 'PUC-1PUC-S-001'];
+  if (demoTeacherIds.some(id => !dataset.teachers.some(teacher => teacher.teacherId === id)) ||
+      demoStudentIds.some(id => !dataset.students.some(student => student.usn === id))) {
+    throw new Error('A public demo teacher or student account is missing from the generated dataset.');
   }
 
   const placeholderPath = path.join(__dirname, '..', 'client', 'public', 'demo-classroom-placeholder.svg');
@@ -684,6 +775,91 @@ async function insertDataset(dataset) {
   await insertInBatches(StudentMark, dataset.studentMarks);
 }
 
+function makeAdditionalSectorDataset(dataset) {
+  const isAdditionalSector = document => document.institutionType !== 'institute';
+  return {
+    admins: dataset.admins.filter(isAdditionalSector),
+    teachers: dataset.teachers.filter(isAdditionalSector),
+    students: dataset.students.filter(isAdditionalSector),
+    courses: dataset.courses.filter(isAdditionalSector),
+    timetables: dataset.timetables.filter(isAdditionalSector),
+    semesters: dataset.semesters.filter(isAdditionalSector),
+    attendanceSessions: dataset.attendanceSessions.filter(isAdditionalSector),
+    studentMarks: dataset.studentMarks.filter(isAdditionalSector),
+    cohortSpecs: dataset.cohortSpecs.filter(isAdditionalSector)
+  };
+}
+
+async function assertExistingDemoCollegeBeforeAppend() {
+  const additionalTypes = ['diploma', 'school', 'pu_college'];
+  const [adminCount, teacherCount, studentCount, courseCount, timetableCount, semesterCount,
+    sessionCount, studentMarkCount, additionalTypeCounts] = await Promise.all([
+    User.countDocuments({ role: 'admin', institutionType: 'institute', adminId: 'ADM-DEMO-001' }),
+    User.countDocuments({ role: 'teacher', institutionType: 'institute' }),
+    User.countDocuments({ role: 'student', institutionType: 'institute' }),
+    Course.countDocuments({ institutionType: 'institute' }),
+    Timetable.countDocuments({ institutionType: 'institute' }),
+    Semester.countDocuments({ institutionType: 'institute' }),
+    AttendanceSession.countDocuments({ institutionType: 'institute' }),
+    StudentMark.countDocuments({ institutionType: 'institute' }),
+    Promise.all([
+      User.countDocuments({ institutionType: { $in: additionalTypes } }),
+      Course.countDocuments({ institutionType: { $in: additionalTypes } }),
+      Timetable.countDocuments({ institutionType: { $in: additionalTypes } }),
+      Semester.countDocuments({ institutionType: { $in: additionalTypes } }),
+      AttendanceSession.countDocuments({ institutionType: { $in: additionalTypes } }),
+      StudentMark.countDocuments({ institutionType: { $in: additionalTypes } })
+    ])
+  ]);
+  if (adminCount !== 1 || teacherCount !== 300 || studentCount !== 14400 ||
+      courseCount !== 1200 || timetableCount !== 1200 || semesterCount !== 80 ||
+      sessionCount !== 240 || studentMarkCount !== 72000 ||
+      additionalTypeCounts.some(count => count !== 0)) {
+    throw new Error(
+      'Add-only seed requires the original 14,400-student demo engineering college and no existing Diploma, School, or PU College records. No data was changed.'
+    );
+  }
+}
+
+async function verifyDeveloperInstitutionCounts(dataset) {
+  const tenantAdmins = await User.find({ role: 'admin', createdByAdmin: null })
+    .select('institutionType institutionName')
+    .lean();
+  if (tenantAdmins.length !== dataset.admins.length) {
+    throw new Error(`Developer page should list ${dataset.admins.length} demo institutions, found ${tenantAdmins.length}.`);
+  }
+
+  const institutions = await Promise.all(tenantAdmins.map(async admin => {
+    const [students, teachers, activeUsers] = await Promise.all([
+      User.countDocuments({ createdByAdmin: admin._id, role: 'student' }),
+      User.countDocuments({ createdByAdmin: admin._id, role: 'teacher' }),
+      User.countDocuments({ createdByAdmin: admin._id, isActive: true })
+    ]);
+    const expectedStudents = dataset.students.filter(user =>
+      user.institutionType === admin.institutionType
+    ).length;
+    const expectedTeachers = dataset.teachers.filter(user =>
+      user.institutionType === admin.institutionType
+    ).length;
+    const expectedName = dataset.admins.find(user =>
+      user.institutionType === admin.institutionType
+    )?.institutionName;
+    if (!expectedName || admin.institutionName !== expectedName ||
+        students !== expectedStudents || teachers !== expectedTeachers ||
+        activeUsers !== expectedStudents + expectedTeachers) {
+      throw new Error(`Developer page tenant counts are incorrect for ${admin.institutionName}.`);
+    }
+    return {
+      institutionName: admin.institutionName,
+      institutionType: admin.institutionType,
+      students,
+      teachers,
+      activeUsers
+    };
+  }));
+  return institutions.sort((left, right) => left.institutionType.localeCompare(right.institutionType));
+}
+
 async function verifyDataset(dataset) {
   const expectedStudentCount = dataset.cohortSpecs.length * STUDENTS_PER_COHORT;
   const [userCount, courseCount, timetableCount, semesterCount, sessionCount, studentMarkCount, studentsWithImages, studentsWithFaceRegistration] = await Promise.all([
@@ -708,35 +884,57 @@ async function verifyDataset(dataset) {
   }
 
   const divisionCounts = await User.aggregate([
-    { $match: { role: 'student', institutionType: 'institute' } },
-    { $group: { _id: { branch: '$branch', semester: '$semester', division: '$division' }, count: { $sum: 1 } } }
+    { $match: { role: 'student' } },
+    {
+      $group: {
+        _id: {
+          institutionType: '$institutionType',
+          branch: '$branch',
+          semester: '$semester',
+          standard: '$standard',
+          pucYear: '$pucYear',
+          pucDept: '$pucDept',
+          division: '$division'
+        },
+        count: { $sum: 1 }
+      }
+    }
   ]);
-  const countsByDivision = new Map(divisionCounts.map(item => [
-    `${item._id.branch}:${item._id.semester}:${item._id.division}`,
-    item.count
-  ]));
+  const countsByDivision = new Map(divisionCounts.map(item => {
+    const id = item._id;
+    return [
+      JSON.stringify([
+        id.institutionType, id.branch || '', id.semester, id.standard || '',
+        id.pucYear || '', id.pucDept || '', id.division
+      ]),
+      item.count
+    ];
+  }));
   for (const cohort of dataset.cohortSpecs) {
     for (const division of DIVISIONS) {
-      const key = `${cohort.branch}:${cohort.semester}:${division}`;
+      const key = cohortDivisionKey(cohort, division);
       if (countsByDivision.get(key) !== STUDENTS_PER_DIVISION) {
         throw new Error(`Post-seed student count was incorrect for ${cohortKey(cohort)} division ${division}.`);
       }
     }
   }
 
-  return { userCount, courseCount, timetableCount, semesterCount, sessionCount, studentMarkCount };
+  const institutions = await verifyDeveloperInstitutionCounts(dataset);
+  return { userCount, courseCount, timetableCount, semesterCount, sessionCount, studentMarkCount, institutions };
 }
 
 async function main() {
   const remoteSeed = process.argv.includes('--confirm-seed-remote');
   const remoteReset = process.argv.includes('--confirm-reset-remote');
+  const remoteAddSectors = process.argv.includes('--confirm-add-demo-sectors');
   const localReset = process.argv.includes('--confirm-reset');
   const dryRun = process.argv.includes('--dry-run');
-  if ((remoteSeed && remoteReset) || ((remoteSeed || remoteReset) && localReset)) {
+  const selectedModes = [remoteSeed, remoteReset, remoteAddSectors, localReset].filter(Boolean).length;
+  if (selectedModes > 1) {
     throw new Error('Choose exactly one reset or seed target.');
   }
 
-  const remoteMode = remoteSeed || remoteReset;
+  const remoteMode = remoteSeed || remoteReset || remoteAddSectors;
   const uri = remoteMode
     ? normalizeMongoUri(process.env.MONGO_URI || process.env.MONGODB_URI)
     : process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/metricsedu';
@@ -755,11 +953,7 @@ async function main() {
     }
   }
 
-  const demoPasswords = {
-    admin: PUBLIC_DEMO_ADMIN_PASSWORD,
-    teacher: crypto.randomBytes(24).toString('hex'),
-    student: crypto.randomBytes(24).toString('hex')
-  };
+  const demoPasswords = DEMO_PASSWORDS;
   const passwordHashes = {
     admin: await bcrypt.hash(demoPasswords.admin, 10),
     teacher: await bcrypt.hash(demoPasswords.teacher, 10),
@@ -767,20 +961,23 @@ async function main() {
   };
   const dataset = makeDataset(passwordHashes);
   validateDataset(dataset);
+  const additionalSectorDataset = makeAdditionalSectorDataset(dataset);
 
   if (dryRun) {
     console.log(remoteMode
       ? `Target: ${new URL(uri).hostname}/${DATABASE_NAME} (no connection made)`
       : `Target: loopback/${DATABASE_NAME} (no connection made)`);
-    console.log(`Students: ${dataset.students.length} (${STUDENTS_PER_DIVISION} per division; divisions ${DIVISIONS.join(', ')})`);
-    console.log(`Branches: ${INSTITUTIONS.institute.branches.length}; semesters: ${INSTITUTIONS.institute.semesters.length}`);
-    console.log(`Teachers: ${dataset.teachers.length}`);
-    console.log(`Courses: ${dataset.courses.length}`);
-    console.log(`Timetable slots: ${dataset.timetables.length}`);
-    console.log(`Semester configs: ${dataset.semesters.length}`);
-    console.log(`Attendance sessions: ${dataset.attendanceSessions.length}`);
-    console.log(`Student marks: ${dataset.studentMarks.length}`);
-    console.log(`Admins: ${dataset.admins.length}`);
+    const plannedDataset = remoteAddSectors ? additionalSectorDataset : dataset;
+    console.log(`${remoteAddSectors ? 'Students to append' : 'Students'}: ${plannedDataset.students.length} (${STUDENTS_PER_DIVISION} per division; divisions ${DIVISIONS.join(', ')})`);
+    console.log(`${remoteAddSectors ? 'Teachers to append' : 'Teachers'}: ${plannedDataset.teachers.length}`);
+    console.log(`${remoteAddSectors ? 'Courses to append' : 'Courses'}: ${plannedDataset.courses.length}`);
+    console.log(`${remoteAddSectors ? 'Timetable slots to append' : 'Timetable slots'}: ${plannedDataset.timetables.length}`);
+    console.log(`${remoteAddSectors ? 'Semester configs to append' : 'Semester configs'}: ${plannedDataset.semesters.length}`);
+    console.log(`${remoteAddSectors ? 'Attendance sessions to append' : 'Attendance sessions'}: ${plannedDataset.attendanceSessions.length}`);
+    console.log(`${remoteAddSectors ? 'Student marks to append' : 'Student marks'}: ${plannedDataset.studentMarks.length}`);
+    console.log(`${remoteAddSectors ? 'Admins to append' : 'Admins'}: ${plannedDataset.admins.length}`);
+    console.log(`Cohorts: ${plannedDataset.cohortSpecs.length}`);
+    console.log('Institution types: Institute, Diploma, School, PU College');
     console.log('No database changes made (dry run).');
     return;
   }
@@ -801,6 +998,50 @@ async function main() {
     const collectionNames = listedCollections
       .filter(collection => !collection.name.startsWith('system.'))
       .map(collection => collection.name);
+
+    if (remoteAddSectors) {
+      await assertExistingDemoCollegeBeforeAppend();
+      try {
+        await initializeModels();
+        await insertDataset(additionalSectorDataset);
+        const counts = await verifyDataset(dataset);
+        console.log('Demo Diploma, School, and PU College data appended without removing existing data.');
+        console.log(JSON.stringify({
+          database: DATABASE_NAME,
+          appended: {
+            institutions: additionalSectorDataset.admins.map(({ adminId, email, institutionType, institutionName }) =>
+              ({ adminId, email, institutionType, institutionName })),
+            users: additionalSectorDataset.admins.length +
+              additionalSectorDataset.teachers.length + additionalSectorDataset.students.length,
+            students: additionalSectorDataset.students.length,
+            teachers: additionalSectorDataset.teachers.length,
+            courses: additionalSectorDataset.courses.length,
+            timetableSlots: additionalSectorDataset.timetables.length,
+            semesters: additionalSectorDataset.semesters.length,
+            attendanceSessions: additionalSectorDataset.attendanceSessions.length,
+            studentMarks: additionalSectorDataset.studentMarks.length
+          },
+          totalDatabaseCounts: counts,
+          demoPasswords,
+          warning: 'These shared demo credentials are public. Use only with synthetic demo data; no real student photos or face templates are included.'
+        }, null, 2));
+      } catch (error) {
+        try {
+          await Promise.all([
+            deleteSeedDocuments(User, [...additionalSectorDataset.admins, ...additionalSectorDataset.teachers, ...additionalSectorDataset.students]),
+            deleteSeedDocuments(Semester, additionalSectorDataset.semesters),
+            deleteSeedDocuments(Course, additionalSectorDataset.courses),
+            deleteSeedDocuments(Timetable, additionalSectorDataset.timetables),
+            deleteSeedDocuments(AttendanceSession, additionalSectorDataset.attendanceSessions),
+            deleteSeedDocuments(StudentMark, additionalSectorDataset.studentMarks)
+          ]);
+        } catch (cleanupError) {
+          throw new Error(`Add-only seed failed (${error.message}) and cleanup also failed (${cleanupError.message}). Inspect the target database before retrying.`);
+        }
+        throw new Error(`Add-only seed failed; inserted documents were rolled back. ${error.message}`);
+      }
+      return;
+    }
 
     if (remoteReset) {
       const resetCollectionNames = listedCollections
@@ -833,7 +1074,7 @@ async function main() {
           semesters: INSTITUTIONS.institute.semesters,
           admin: { email: dataset.admins[0].email, institutionName: dataset.admins[0].institutionName },
           demoPasswords,
-          warning: 'Passwords are randomly generated for this seed. Change them immediately; student profiles contain no real photos or face templates.'
+          warning: 'Demo passwords are shared and public. Use only with synthetic demo data; student profiles contain no real photos or face templates.'
         }, null, 2));
       } catch (error) {
         throw new Error(`Production reset/seed failed after deletion began. Restore the verified backup before retrying. ${error.message}`);
@@ -878,13 +1119,13 @@ async function main() {
       admins: dataset.admins.map(({ adminId, email, institutionType, institutionName }) =>
         ({ adminId, email, institutionType, institutionName })),
       demoPasswords,
-      warning: 'Passwords are randomly generated for this seed. Change them immediately; student profiles contain no real photos or face templates.'
+      warning: 'Demo passwords are shared and public. Use only with synthetic demo data; student profiles contain no real photos or face templates.'
     }, null, 2));
     return;
   }
 
   if (!localReset) {
-    throw new Error('Pass --confirm-reset for the local metricsedu database, --confirm-seed-remote for an empty hosted database, or --confirm-reset-remote with the required safeguards for a hosted reset.');
+    throw new Error('Pass --confirm-reset for the local metricsedu database, --confirm-seed-remote for an empty hosted database, --confirm-add-demo-sectors to append the other demo institution types, or --confirm-reset-remote with the required safeguards for a hosted reset.');
   }
 
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
@@ -925,7 +1166,8 @@ async function main() {
     teachersPerDepartment: TEACHERS_PER_DEPARTMENT,
     admins: dataset.admins.map(({ adminId, email, institutionType, institutionName }) =>
       ({ adminId, email, institutionType, institutionName })),
-    demoPasswords
+    demoPasswords,
+    warning: 'Demo passwords are shared and public. Use only with synthetic demo data; student profiles contain no real photos or face templates.'
   }, null, 2));
 }
 

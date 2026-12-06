@@ -10,7 +10,7 @@
 1. **High-Definition Logo Branding**:
    - Crisp rendering of the emblem, rising graduation torch, and book icon with true logo palette (Midnight Deep Navy `#071b34`, Electric Cyan `#00a896`, Flame Green `#00C49F`).
 2. **Institution-Isolated Seed Dataset**:
-   - A demo engineering college with 60 students in each of Divisions A, B, and C for every configured branch and semester.
+   - Demo engineering, diploma, school, and PU College tenants with 60 students in each of Divisions A, B, and C for every configured cohort.
    - Courses, teachers, timetables, attendance sessions, and assessment records share the same tenant and student references.
    - Student face profiles are blank and unregistered; attendance uses a neutral classroom placeholder, not real face photos.
 3. **Admin Timetable Management (Manual & Automated)**:
@@ -38,13 +38,22 @@
 
 ## 🔑 Demo Credentials
 
-The Admin Quick Demo button is a public admin login for the synthetic dataset. Anyone who can reach the site can access the demo admin account; never use it with real institutional data. Teacher and student seed passwords are randomly generated and printed once after seeding.
+Quick Demo offers public logins for all four institution types and all three roles. Credentials are intentionally shared and visible in the client; use them only with synthetic demo data, never with real institutional records.
 
 | Institution | Role | Login Identifier | Password |
 | :--- | :--- | :--- | :--- |
-| Demo Engineering College | Admin | `ADM-DEMO-001` | Public Quick Demo button |
-| Demo Engineering College | Teacher | `TCH-101` | Generated per run |
-| Demo Engineering College | Student | `1MS22CS001` | Generated per run |
+| Demo Engineering College | Admin | `ADM-DEMO-001` | `f16a0ebd7af064ecc61bd25291c7976617d14f4748482039` |
+| Demo Engineering College | Teacher | `TCH-101` | `fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0` |
+| Demo Engineering College | Student | `1MS22CS001` | `3a759955767ccec4e5693e5cacae4d45775479232c5529c6` |
+| Demo Polytechnic | Admin | `ADM-DIP-001` | `f16a0ebd7af064ecc61bd25291c7976617d14f4748482039` |
+| Demo Polytechnic | Teacher | `TCH-DIP-DCS-01` | `fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0` |
+| Demo Polytechnic | Student | `DIP-DCS-001` | `3a759955767ccec4e5693e5cacae4d45775479232c5529c6` |
+| Demo PU College | Admin | `ADM-PUC-001` | `f16a0ebd7af064ecc61bd25291c7976617d14f4748482039` |
+| Demo PU College | Teacher | `TCH-PUC-SCI-01` | `fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0` |
+| Demo PU College | Student | `PUC-1PUC-S-001` | `3a759955767ccec4e5693e5cacae4d45775479232c5529c6` |
+| Demo School | Admin | `ADM-SCH-001` | `f16a0ebd7af064ecc61bd25291c7976617d14f4748482039` |
+| Demo School | Teacher | `TCH-SCH-01` | `fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0` |
+| Demo School | Student | `SCH-10-001` | `3a759955767ccec4e5693e5cacae4d45775479232c5529c6` |
 
 ## Deploy to Vercel
 
@@ -95,7 +104,7 @@ The seed contains synthetic attendance and assessment records for demonstration.
 
 ### Seed a new hosted MongoDB database
 
-The generator can seed an empty hosted `metricsedu` database. It refuses to overwrite a non-empty database. The app and seeder explicitly select `metricsedu`, even if the URI has no database path. The dataset includes 14,400 students (60 per division across 10 branches and 8 semesters), 300 teachers, 1 admin, courses, timetables, attendance sessions, and assessment records. No real student photos are included. From PowerShell, run:
+The generator can seed an empty hosted `metricsedu` database. It refuses to overwrite a non-empty database. The app and seeder explicitly select `metricsedu`, even if the URI has no database path. The dataset includes 23,760 students (60 per division across all configured engineering, diploma, school, and PU cohorts), 600 teachers, 4 admins, courses, timetables, attendance sessions, and assessment records. No real student photos are included. From PowerShell, run:
 
 ```powershell
 $secureUri = Read-Host "Paste the rotated Atlas connection URI" -AsSecureString
@@ -112,7 +121,28 @@ try {
 }
 ```
 
-The public demo admin password is stable across seed runs so the Quick Demo button continues to work. Teacher and student passwords are randomly generated and printed once after a successful seed. The group-photo reference is a neutral placeholder with no faces.
+The demo passwords are stable across seed runs so the Quick Demo accounts continue to work. They are public shared credentials and must only be used with synthetic data. The group-photo reference is a neutral placeholder with no faces.
+
+### Append demo Diploma, School, and PU College data
+
+To preserve an existing engineering demo college while adding the other three institution types, use the add-only mode. It verifies the expected current engineering dataset and refuses to run if another sector already has records. This mode does not delete or update existing documents:
+
+```powershell
+$secureUri = Read-Host "Paste the hosted MongoDB connection URI" -AsSecureString
+$uriPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureUri)
+try {
+  $env:MONGO_URI = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($uriPointer)
+  node server/reset_and_seed_local.js --dry-run --confirm-add-demo-sectors
+  if ($LASTEXITCODE -ne 0) { throw "Dataset validation failed; no data was written." }
+  node server/reset_and_seed_local.js --confirm-add-demo-sectors
+  if ($LASTEXITCODE -ne 0) { throw "Add-only seed failed; inspect the reported database error." }
+} finally {
+  Remove-Item Env:MONGO_URI -ErrorAction SilentlyContinue
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($uriPointer)
+}
+```
+
+After deployment, the Developer page lists each demo institution and its tenant-scoped user counts.
 
 ### Reset and seed a hosted production database
 

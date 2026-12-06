@@ -46,7 +46,7 @@ const INSTITUTION_TYPES = [
   }
 ];
 
-// Public demo access is limited to the synthetic demo college account.
+// Public demo accounts are shared and must only be used with synthetic data.
 const DEMO_ACCOUNTS = {
   institute: [
     {
@@ -55,11 +55,91 @@ const DEMO_ACCOUNTS = {
       pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
       label: 'Demo Engineering College Admin',
       desc: 'Explore the synthetic demo college data'
+    },
+    {
+      role: 'teacher',
+      id: 'TCH-101',
+      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
+      label: 'Demo Engineering College Teacher',
+      desc: 'Explore the synthetic engineering classes'
+    },
+    {
+      role: 'student',
+      id: '1MS22CS001',
+      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
+      label: 'Demo Engineering College Student',
+      desc: 'Explore the synthetic engineering student account'
     }
   ],
-  diploma: [],
-  pu_college: [],
-  school: []
+  diploma: [
+    {
+      role: 'admin',
+      id: 'ADM-DIP-001',
+      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
+      label: 'Demo Polytechnic Admin',
+      desc: 'Explore the synthetic diploma institution data'
+    },
+    {
+      role: 'teacher',
+      id: 'TCH-DIP-DCS-01',
+      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
+      label: 'Demo Polytechnic Teacher',
+      desc: 'Explore the synthetic diploma classes'
+    },
+    {
+      role: 'student',
+      id: 'DIP-DCS-001',
+      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
+      label: 'Demo Polytechnic Student',
+      desc: 'Explore the synthetic diploma student account'
+    }
+  ],
+  pu_college: [
+    {
+      role: 'admin',
+      id: 'ADM-PUC-001',
+      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
+      label: 'Demo PU College Admin',
+      desc: 'Explore the synthetic PU College data'
+    },
+    {
+      role: 'teacher',
+      id: 'TCH-PUC-SCI-01',
+      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
+      label: 'Demo PU College Teacher',
+      desc: 'Explore the synthetic PU classes'
+    },
+    {
+      role: 'student',
+      id: 'PUC-1PUC-S-001',
+      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
+      label: 'Demo PU College Student',
+      desc: 'Explore the synthetic PU student account'
+    }
+  ],
+  school: [
+    {
+      role: 'admin',
+      id: 'ADM-SCH-001',
+      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
+      label: 'Demo School Admin',
+      desc: 'Explore the synthetic school data'
+    },
+    {
+      role: 'teacher',
+      id: 'TCH-SCH-01',
+      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
+      label: 'Demo School Teacher',
+      desc: 'Explore the synthetic school classes'
+    },
+    {
+      role: 'student',
+      id: 'SCH-10-001',
+      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
+      label: 'Demo School Student',
+      desc: 'Explore the synthetic school student account'
+    }
+  ]
 };
 
 const SCHOOL_STANDARDS = ['1st Std','2nd Std','3rd Std','4th Std','5th Std',
@@ -296,9 +376,9 @@ export default function AuthView({ onAuthSuccess }) {
                 );
               })}
             </div>
-            {demoAccounts.some(acc => acc.role === 'admin') && (
+            {demoAccounts.length > 0 && (
               <p className="text-[10px] text-amber-300/80 mt-3">
-                Public demo admin access is enabled. Use only for synthetic demo data.
+                Public demo accounts are shared. Use only for synthetic demo data.
               </p>
             )}
           </div>
