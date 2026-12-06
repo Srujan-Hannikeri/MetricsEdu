@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" role="img" aria-labelledby="title description">
+  <title id="title">Demo classroom placeholder</title>
+  <desc id="description">A neutral classroom illustration with no student photographs or facial images.</desc>
+  <rect width="800" height="500" fill="#071b34"/>
+  <path d="M0 335h800v165H0z" fill="#0b2444"/>
+  <rect x="95" y="58" width="610" height="176" rx="14" fill="#102f50" stroke="#00c49f" stroke-width="4"/>
+  <rect x="120" y="82" width="560" height="126" rx="8" fill="#163a5e"/>
+  <path d="M165 177h470M220 137h360M290 98h220" stroke="#2d5675" stroke-width="8" stroke-linecap="round"/>
+  <g fill="#00a896" opacity=".8">
+    <path d="M95 374h145l-12 57H107zM327 374h145l-12 57H339zM559 374h145l-12 57H571z"/>
+  </g>
+  <g fill="#071b34">
+    <circle cx="168" cy="353" r="20"/><path d="M143 374h50l8 24h-66z"/>
+    <circle cx="400" cy="353" r="20"/><path d="M375 374h50l8 24h-66z"/>
+    <circle cx="632" cy="353" r="20"/><path d="M607 374h50l8 24h-66z"/>
+  </g>
+  <text x="400" y="468" fill="#cbd5e1" font-family="Arial, sans-serif" font-size="18" text-anchor="middle">
+    DEMO GROUP PHOTO PLACEHOLDER - NO FACE IMAGES
+  </text>
+</svg>

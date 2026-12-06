@@ -10,17 +10,16 @@
 1. **High-Definition Logo Branding**:
    - Crisp rendering of the emblem, rising graduation torch, and book icon with true logo palette (Midnight Deep Navy `#071b34`, Electric Cyan `#00a896`, Flame Green `#00C49F`).
 2. **Institution-Isolated Seed Dataset**:
-   - 200 students in every supported institute/diploma semester, school standard, and PUC year/department.
-   - 30 teachers per institute/diploma branch and PUC department, plus 30 school teachers.
-   - Separate admin accounts for institute, school, PUC, and diploma.
-   - Student portraits and classroom photos use the local assets in `server/uploads`.
+   - A demo engineering college with 60 students in each of Divisions A, B, and C for every configured branch and semester.
+   - Courses, teachers, timetables, attendance sessions, and assessment records share the same tenant and student references.
+   - Student face profiles are blank and unregistered; attendance uses a neutral classroom placeholder, not real face photos.
 3. **Admin Timetable Management (Manual & Automated)**:
    - Weekly timetable view scoped by institution and cohort.
    - **⚡ 1-Click Auto-Generate Timetable**: Builds conflict-free lecture schedules for each division.
    - **Manual Slot Entry & Editing**: Custom subject, faculty, time slot, and lecture hall assignment.
    - Subjects keep the same title and code across divisions; teacher assignments and course records are division-specific.
 4. **Student Division Allocations (Manual & Automated)**:
-   - Students are assigned to Divisions A-D, 50 students per division in the seed dataset.
+   - The demo seed assigns 60 students to each of Divisions A-C for each branch and semester.
    - **⚡ 1-Click Auto-Splitter**: Allocates students while respecting the configured class strength.
    - **Manual Edit Mode**: Re-assign individual students anytime.
 5. **Interactive Admin Deep-Linking**:
@@ -39,22 +38,13 @@
 
 ## 🔑 Demo Credentials
 
-All seed accounts use the password shown for their role.
+Each seed run generates random role passwords and prints them once at completion. Use the values from that run and change them immediately.
 
 | Institution | Role | Login Identifier | Password |
 | :--- | :--- | :--- | :--- |
-| Institute | Admin | `ADM-INST-001` | `adminpassword123` |
-| Institute | Teacher | `TCH-101` | `teacherpassword123` |
-| Institute | Student | `1MS22CS001` | `studentpassword123` |
-| School | Admin | `ADM-SCH-001` | `adminpassword123` |
-| School | Teacher | `TCH-SCH-01` | `teacherpassword123` |
-| School | Student | `SCH-10-001` | `studentpassword123` |
-| PU College | Admin | `ADM-PUC-001` | `adminpassword123` |
-| PU College | Teacher | `TCH-PUC-SCI-01` | `teacherpassword123` |
-| PU College | Student | `PUC-1PUC-S-001` | `studentpassword123` |
-| Diploma | Admin | `ADM-DIP-001` | `adminpassword123` |
-| Diploma | Teacher | `TCH-DIP-DCS-01` | `teacherpassword123` |
-| Diploma | Student | `DIP-DCS-001` | `studentpassword123` |
+| Demo Engineering College | Admin | `ADM-DEMO-001` | Generated per run |
+| Demo Engineering College | Teacher | `TCH-101` | Generated per run |
+| Demo Engineering College | Student | `1MS22CS001` | Generated per run |
 
 ## Deploy to Vercel
 
@@ -101,11 +91,11 @@ node server/reset_and_seed_local.js --dry-run
 node server/reset_and_seed_local.js --confirm-reset
 ```
 
-The seeded demo passwords, repeated local portrait images, and simulated attendance records are for local development only. Students must register their own face before biometric attendance is used; replace the demo credentials and records before any production use.
+The seed contains synthetic attendance and assessment records for demonstration. It does not contain student face photos, registered face tokens, or real attendance. Students must register their own face before biometric attendance is used.
 
 ### Seed a new hosted MongoDB database
 
-The same generator can seed the full demo dataset into a hosted database, but only when the target `metricsedu` database is empty. It never drops or overwrites remote collections. The app and seeder explicitly select the `metricsedu` database, even if the URI has no database path. First allow your computer's current IP in MongoDB Atlas Network Access, and create a database/user with a strong password. The seeder accepts the Atlas driver URI with or without the `/metricsedu` path and URL-encodes special characters in the username/password. From PowerShell, run:
+The generator can seed an empty hosted `metricsedu` database. It refuses to overwrite a non-empty database. The app and seeder explicitly select `metricsedu`, even if the URI has no database path. The dataset includes 14,400 students (60 per division across 10 branches and 8 semesters), 300 teachers, 1 admin, courses, timetables, attendance sessions, and assessment records. No real student photos are included. From PowerShell, run:
 
 ```powershell
 $secureUri = Read-Host "Paste the rotated Atlas connection URI" -AsSecureString
@@ -122,7 +112,21 @@ try {
 }
 ```
 
-The dataset includes 4 admins, 600 teachers (30 per department), 26,400 students (200 per cohort), courses, timetables, semester configurations, and demo attendance. Demo passwords are `adminpassword123`, `teacherpassword123`, and `studentpassword123`; change them immediately after seeding. The demo images point to local `/uploads` assets and are not automatically copied to Vercel Blob, so upload production images separately. Do not run `--confirm-reset` with a hosted URI.
+The passwords are randomly generated and printed once after a successful seed. Change them immediately. The group-photo reference is a neutral placeholder with no faces.
+
+### Reset and seed a hosted production database
+
+This operation irreversibly deletes documents from every non-system collection in the configured hosted `metricsedu` database before inserting the demo dataset. Use it only after confirming the target and a restorable backup. The script requires all three explicit confirmation environment variables; first run the dry-run command and inspect the target host and dataset counts:
+
+```powershell
+$env:METRICSEDU_BACKUP_VERIFIED = 'true'
+$env:METRICSEDU_PRODUCTION_TARGET_CONFIRMED = 'true'
+$env:METRICSEDU_PRODUCTION_WIPE_CONFIRM = 'WIPE ALL PRODUCTION DATA'
+node server/reset_and_seed_local.js --confirm-reset-remote --dry-run
+node server/reset_and_seed_local.js --confirm-reset-remote
+```
+
+The remote reset uses `MONGO_URI` or `MONGODB_URI` from `server/.env`, requires the hosted database name `metricsedu`, and refuses loopback hosts. If reset or insertion fails after deletion begins, restore the verified backup before retrying.
 
 ## Admin Registration
 

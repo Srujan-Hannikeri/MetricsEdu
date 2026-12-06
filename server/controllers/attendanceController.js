@@ -170,7 +170,7 @@ exports.getCourseStudents = async (req, res) => {
       _id: courseId,
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    });
+    }).select('code title section branch semester standard pucYear pucDept createdByAdmin teacher enrolledStudents').lean();
 
     if (!course) {
       return res.status(404).json({ success: false, message: 'Course not found' });
@@ -197,7 +197,7 @@ exports.getCourseStudents = async (req, res) => {
     }
 
     const students = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, division))
-      .select('name usn email department semester section faceRegistered profileImage')
+      .select('name usn email department semester section division faceRegistered profileImage')
       .sort({ usn: 1 })
       .lean();
 
@@ -240,7 +240,7 @@ exports.processClassroomAttendance = async (req, res) => {
       teacher: teacherId,
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    });
+    }).select('section branch semester standard pucYear pucDept enrolledStudents').lean();
     if (!course) {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course in your institution.' });
     }
@@ -275,7 +275,9 @@ exports.processClassroomAttendance = async (req, res) => {
 
     // Fetch enrolled students
     const scheduledDivision = windowCheck.slot?.division || course.section;
-    const enrolledStudents = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision));
+    const enrolledStudents = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision))
+      .select('name usn section division profileImage faceppToken')
+      .lean();
     if (enrolledStudents.length === 0) {
       return res.status(400).json({ success: false, message: 'This course has no students in its assigned section.' });
     }
@@ -311,10 +313,13 @@ exports.processClassroomAttendance = async (req, res) => {
         matchedStudentIds: matchedIds
       };
     } else {
-      matchedResults = await faceppService.matchClassroomPhoto(photoUrl, enrolledStudents);
+      matchedResults = await faceppService.matchClassroomPhoto(photoUrl, enrolledStudents, {
+        courseId: course._id.toString(),
+        division: scheduledDivision
+      });
     }
 
-    const matchedIdsSet = new Set(matchedResults.matchedStudentIds);
+    const matchedIdsSet = new Set(matchedResults.matchedStudentIds || []);
 
     // Build attendance records for all enrolled students
     const records = enrolledStudents.map(student => {
@@ -357,8 +362,8 @@ exports.processClassroomAttendance = async (req, res) => {
       classPhoto: photoUrl,
       teacherPhoto: teacherPhotoUrl || req.user.profileImage || '/logo.jpg',
       teacherAttendanceStatus: 'Present',
-      detectedFacesCount: clientDetections.length,
-      matchedStudentsCount: matchedResults.matchedStudentIds.length,
+      detectedFacesCount: matchedResults.detections.length,
+      matchedStudentsCount: matchedIdsSet.size,
       records,
       totalEnrolled,
       totalPresent,
@@ -371,16 +376,19 @@ exports.processClassroomAttendance = async (req, res) => {
     await newSession.save();
 
     // Check if any matched student had recognition confidence below 40%
-    for (const rec of records) {
-      if (rec.status === 'Present') {
-        const isBelow40 = rec.confidence < 40;
-        await User.findByIdAndUpdate(rec.student, {
-          $set: {
-            lastConfidenceScore: rec.confidence,
-            photoUpdateRequired: isBelow40
+    const presentRecords = records.filter(rec => rec.status === 'Present');
+    if (presentRecords.length > 0) {
+      await User.bulkWrite(presentRecords.map(rec => ({
+        updateOne: {
+          filter: { _id: rec.student },
+          update: {
+            $set: {
+              lastConfidenceScore: rec.confidence,
+              photoUpdateRequired: rec.confidence < 40
+            }
           }
-        });
-      }
+        }
+      })), { ordered: false });
     }
 
     // Increment classes held count on course
@@ -645,7 +653,7 @@ exports.analyzeClassroomFacePP = async (req, res) => {
       teacher: teacherId,
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    });
+    }).select('section branch semester standard pucYear pucDept enrolledStudents').lean();
 
     if (!course) {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });
@@ -654,7 +662,7 @@ exports.analyzeClassroomFacePP = async (req, res) => {
     const scheduledDivision = division || course.section || 'A';
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
-    ).select('name usn email department semester section division faceRegistered profileImage faceppToken faceDescriptor');
+    ).select('name usn section division profileImage faceppToken').lean();
 
     let photoToProcess = imagePreview || samplePhotoUrl;
     let uploadedBuffer = null;

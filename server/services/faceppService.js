@@ -21,6 +21,8 @@ const FACEPP_API_SERVER = process.env.FACEPP_API_SERVER || 'https://api-us.facep
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const photoTokenCache = new Map(); // Cache student profileImage -> { token, ts } for 24h
+const faceSetReady = new Set();
+const faceSetTokenCache = new Map();
 const TOKEN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 async function getCachedProfileToken(imgPath) {
@@ -210,20 +212,32 @@ async function compare(imageOrToken1, imageOrToken2) {
 async function syncCourseFaceSet(outerId, enrolledStudents) {
   const startTime = Date.now();
   const MAX_SYNC_MS = 5500; // Stay well under Vercel's 10s serverless timeout
+  let indexedTokens = faceSetTokenCache.get(outerId);
+  if (!indexedTokens) {
+    indexedTokens = new Set();
+    faceSetTokenCache.set(outerId, indexedTokens);
+  }
 
   // Create FaceSet if not existing (ignore FACESET_EXIST)
-  try {
-    await callFacePP('/facepp/v3/faceset/create', {
-      outer_id: outerId,
-      display_name: outerId
-    });
-  } catch (err) {
-    if (!err.message.includes('FACESET_EXIST')) {
-      console.warn('[Face++] faceset/create note:', err.message);
+  if (!faceSetReady.has(outerId)) {
+    try {
+      await callFacePP('/facepp/v3/faceset/create', {
+        outer_id: outerId,
+        display_name: outerId
+      });
+      faceSetReady.add(outerId);
+    } catch (err) {
+      if (err.message.includes('FACESET_EXIST')) {
+        faceSetReady.add(outerId);
+      } else {
+        console.warn('[Face++] faceset/create failed:', err.message);
+        return indexedTokens;
+      }
     }
   }
 
   const tokensToAdd = [];
+  const pendingTokens = new Set();
   const detectedImageCache = new Map();
 
   for (const student of enrolledStudents) {
@@ -259,9 +273,12 @@ async function syncCourseFaceSet(outerId, enrolledStudents) {
           // Persist faceppToken on User record so we don't re-detect next time
           await User.findByIdAndUpdate(student._id, {
             $set: { faceppToken: token, faceRegistered: true }
-          }).catch(() => {});
+          }).catch(err => console.warn('[Face++] Could not persist student face token:', err.message));
           student.faceppToken = token;
-          tokensToAdd.push(token);
+          if (!indexedTokens.has(token) && !pendingTokens.has(token)) {
+            tokensToAdd.push(token);
+            pendingTokens.add(token);
+          }
           await sleep(300); // Respect free-tier 3 QPS rate limit
         } else {
           detectedImageCache.set(student.profileImage, null);
@@ -269,8 +286,9 @@ async function syncCourseFaceSet(outerId, enrolledStudents) {
       } catch (detErr) {
         console.warn('[Face++] student profile detect error:', detErr.message);
       }
-    } else {
+    } else if (!indexedTokens.has(token) && !pendingTokens.has(token)) {
       tokensToAdd.push(token);
+      pendingTokens.add(token);
     }
   }
 
@@ -282,10 +300,17 @@ async function syncCourseFaceSet(outerId, enrolledStudents) {
         outer_id: outerId,
         face_tokens: batch
       });
+      for (const token of tokensToAdd.slice(i, i + 5)) indexedTokens.add(token);
     } catch (addErr) {
-      console.warn('[Face++] faceset/addface note:', addErr.message);
+      if (addErr.message.includes('FACESET_FACE_EXIST')) {
+        for (const token of tokensToAdd.slice(i, i + 5)) indexedTokens.add(token);
+      } else {
+        console.warn('[Face++] faceset/addface failed:', addErr.message);
+      }
     }
   }
+
+  return indexedTokens;
 }
 
 /**
@@ -299,6 +324,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       engine: 'Face++',
       requiresApiKey: true,
       detections: [],
+      matchedStudentIds: [],
       matchedCount: 0,
       totalFaces: 0,
       message: 'Face++ API credentials (FACEPP_API_KEY and FACEPP_API_SECRET) are not configured on the server.'
@@ -313,6 +339,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       success: true,
       engine: 'Face++',
       detections: [],
+      matchedStudentIds: [],
       matchedCount: 0,
       totalFaces: 0,
       message: 'No human faces detected in the uploaded photo.'
@@ -329,12 +356,8 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     uniqueImagesMap.get(s.profileImage).push(s);
   }
 
-  const useFastCompare = uniqueImagesMap.size <= 12;
   const outerId = `metricsedu_${options.courseId || 'global'}_${options.division || 'all'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-
-  if (!useFastCompare) {
-    await syncCourseFaceSet(outerId, enrolledStudents);
-  }
+  const indexedTokens = await syncCourseFaceSet(outerId, enrolledStudents);
 
   const isGroupPhoto = detectedFaces.length > 1;
   const studentById = new Map(enrolledStudents.map(s => [s._id.toString(), s]));
@@ -343,51 +366,63 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   );
   const matchedStudentIds = new Set();
   const faceAssignments = new Array(detectedFaces.length).fill(null);
+  const candidateMatches = [];
 
-  if (!useFastCompare) {
-    for (let i = 0; i < detectedFaces.length; i++) {
-      const face = detectedFaces[i];
-      try {
-        const searchRes = await callFacePP('/facepp/v3/search', {
-          face_token: face.face_token,
-          outer_id: outerId,
-          return_result_count: 1
-        });
-        const topResult = searchRes.results?.[0];
-        const threshold = isGroupPhoto
-          ? Math.max(68.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-4']) || 69.1 : 69.1)
-          : Math.max(72.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
+  for (let i = 0; i < detectedFaces.length; i++) {
+    const face = detectedFaces[i];
+    try {
+      const searchRes = await callFacePP('/facepp/v3/search', {
+        face_token: face.face_token,
+        outer_id: outerId,
+        return_result_count: 5
+      });
+      const threshold = isGroupPhoto
+        ? Math.max(68.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-4']) || 69.1 : 69.1)
+        : Math.max(72.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
 
-        if (topResult && topResult.confidence >= threshold) {
-          const candidate =
-            (topResult.user_id && studentById.get(topResult.user_id)) ||
-            (topResult.face_token && studentByToken.get(topResult.face_token));
-
-          if (candidate && !matchedStudentIds.has(candidate._id.toString())) {
-            matchedStudentIds.add(candidate._id.toString());
-            faceAssignments[i] = {
-              student: candidate,
-              confidence: Number(parseFloat(topResult.confidence).toFixed(1))
-            };
-          }
+      for (const result of searchRes.results || []) {
+        const candidate =
+          (result.user_id && studentById.get(result.user_id)) ||
+          (result.face_token && studentByToken.get(result.face_token));
+        if (candidate && Number(result.confidence) >= threshold) {
+          candidateMatches.push({
+            faceIndex: i,
+            student: candidate,
+            confidence: Number(result.confidence)
+          });
         }
-        if (i < detectedFaces.length - 1) await sleep(300);
-      } catch (searchErr) {
-        console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
       }
+      if (i < detectedFaces.length - 1) await sleep(300);
+    } catch (searchErr) {
+      console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
     }
   }
 
-  // Global Best-Match 1:1 Compare for any unassigned faces using cached profile face_tokens
+  candidateMatches.sort((a, b) => b.confidence - a.confidence);
+  const assignedFaceIndices = new Set();
+  for (const match of candidateMatches) {
+    const studentId = match.student._id.toString();
+    if (assignedFaceIndices.has(match.faceIndex) || matchedStudentIds.has(studentId)) continue;
+    assignedFaceIndices.add(match.faceIndex);
+    matchedStudentIds.add(studentId);
+    faceAssignments[match.faceIndex] = {
+      student: match.student,
+      confidence: Number(match.confidence.toFixed(1))
+    };
+  }
+
+  // Compare only profiles that could not be indexed in the course FaceSet.
   const unassignedIndices = detectedFaces
     .map((_, idx) => idx)
     .filter(idx => !faceAssignments[idx]);
 
-  if (unassignedIndices.length > 0 && uniqueImagesMap.size > 0) {
-    const uniqueEntries = Array.from(uniqueImagesMap.entries());
+  const fallbackEntries = Array.from(uniqueImagesMap.entries()).filter(([, group]) =>
+    group.some(student => !student.faceppToken || !indexedTokens.has(student.faceppToken))
+  );
+  if (unassignedIndices.length > 0 && fallbackEntries.length > 0) {
     // Pre-warm cached tokens for all unique student images (sequential to avoid free-tier concurrency limit)
     const imageTokens = new Map();
-    for (const [imgPath, group] of uniqueEntries) {
+    for (const [imgPath, group] of fallbackEntries) {
       try {
         const dbToken = group.find(s => s.faceppToken)?.faceppToken;
         if (dbToken) photoTokenCache.set(imgPath, { token: dbToken, ts: Date.now() });
@@ -400,12 +435,11 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     const allScores = [];
     for (const faceIdx of unassignedIndices) {
       const faceToken = detectedFaces[faceIdx].face_token;
-      for (const [imgPath, group] of uniqueEntries) {
+      for (const [imgPath, group] of fallbackEntries) {
         const target = imageTokens.get(imgPath) || imgPath;
         try {
           const cmp = await compare(faceToken, target);
-          const reqThresh = isGroupPhoto ? 68.0 : Math.max(72.0, cmp.threshold || 76.5);
-          if (cmp.confidence >= reqThresh) {
+          if (cmp.verified) {
             allScores.push({ faceIdx, imgPath, group, confidence: cmp.confidence, ok: true });
             if (cmp.confidence >= 90.0) break; // Definitive biometric match
           }
@@ -451,6 +485,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     success: true,
     engine: 'Face++',
     detections: detectionResults,
+    matchedStudentIds: Array.from(matchedStudentIds),
     matchedCount: matchedStudentIds.size,
     totalFaces: detectionResults.length
   };
