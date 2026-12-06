@@ -46,28 +46,20 @@ const INSTITUTION_TYPES = [
   }
 ];
 
-// ─── Demo credentials per institution ────────────────────────────────────────
+// Public demo access is limited to the synthetic demo college account.
 const DEMO_ACCOUNTS = {
   institute: [
-    { role: 'admin',   id: 'ADM-INST-001',  pw: 'adminpassword123',   label: 'Institute Admin',            desc: 'Timetable, faculty, users, and attendance' },
-    { role: 'teacher', id: 'TCH-101',        pw: 'teacherpassword123', label: 'Prof. Asha Sharma',          desc: 'My classes, attendance, session history' },
-    { role: 'student', id: '1MS22CS001',     pw: 'studentpassword123', label: 'Aarav Patel (CSE Sem 5)',    desc: 'Attendance %, timetable, face registration' }
+    {
+      role: 'admin',
+      id: 'ADM-DEMO-001',
+      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
+      label: 'Demo Engineering College Admin',
+      desc: 'Explore the synthetic demo college data'
+    }
   ],
-  diploma: [
-    { role: 'admin',   id: 'ADM-DIP-001',   pw: 'adminpassword123',   label: 'Diploma Admin',   desc: 'Timetable, faculty, users, and attendance' },
-    { role: 'teacher', id: 'TCH-DIP-DCS-01', pw: 'teacherpassword123', label: 'Diploma Lecturer', desc: 'Assigned department classes and attendance' },
-    { role: 'student', id: 'DIP-DCS-001',    pw: 'studentpassword123', label: 'Diploma Student',  desc: 'Attendance, timetable, and profile' }
-  ],
-  pu_college: [
-    { role: 'admin',   id: 'ADM-PUC-001',      pw: 'adminpassword123',   label: 'PU College Admin',    desc: 'Run Seed Demo Data first' },
-    { role: 'teacher', id: 'TCH-PUC-SCI-01',   pw: 'teacherpassword123', label: 'PUC Science Lecturer', desc: 'Assigned department classes and attendance' },
-    { role: 'student', id: 'PUC-1PUC-S-001',   pw: 'studentpassword123', label: 'PUC Science Student',  desc: 'Attendance, timetable, and profile' }
-  ],
-  school: [
-    { role: 'admin',   id: 'ADM-SCH-001', pw: 'adminpassword123',   label: 'School Principal',  desc: 'Timetable, faculty, users, and attendance' },
-    { role: 'teacher', id: 'TCH-SCH-01',  pw: 'teacherpassword123', label: 'Class Teacher',     desc: 'Assigned classes and attendance' },
-    { role: 'student', id: 'SCH-10-001',  pw: 'studentpassword123', label: '10th Std Student',  desc: 'Attendance, timetable, and profile' }
-  ]
+  diploma: [],
+  pu_college: [],
+  school: []
 };
 
 const SCHOOL_STANDARDS = ['1st Std','2nd Std','3rd Std','4th Std','5th Std',
@@ -250,7 +242,7 @@ export default function AuthView({ onAuthSuccess }) {
     finally { setForgotLoading(false); }
   };
 
-  const demoAccounts = DEMO_ACCOUNTS[institutionType] || DEMO_ACCOUNTS.institute;
+  const demoAccounts = DEMO_ACCOUNTS[institutionType] || [];
   const roleIcons = { admin: ShieldCheck, teacher: SchoolIcon, student: GraduationCap };
 
   return (
@@ -278,6 +270,9 @@ export default function AuthView({ onAuthSuccess }) {
               <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${instCfg?.color || ''}`}>{instCfg?.shortLabel}</span>
             </div>
             <div className="space-y-2">
+              {demoAccounts.length === 0 && (
+                <p className="text-xs text-slate-400 py-3">No demo accounts are seeded for this institution type.</p>
+              )}
               {demoAccounts.map((acc, i) => {
                 const Icon = roleIcons[acc.role];
                 const colors = { admin: 'text-rose-400 bg-rose-500/15 border-rose-500/30 hover:border-rose-500/60',
@@ -301,6 +296,11 @@ export default function AuthView({ onAuthSuccess }) {
                 );
               })}
             </div>
+            {demoAccounts.some(acc => acc.role === 'admin') && (
+              <p className="text-[10px] text-amber-300/80 mt-3">
+                Public demo admin access is enabled. Use only for synthetic demo data.
+              </p>
+            )}
           </div>
 
           <div className="text-[11px] text-slate-500 border-t border-[#133966] pt-3 flex items-center justify-between">

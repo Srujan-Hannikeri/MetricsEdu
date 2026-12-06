@@ -14,6 +14,7 @@ const StudentMark = require('./models/StudentMark');
 const { INSTITUTIONS } = require('./config/institutions');
 
 const DATABASE_NAME = 'metricsedu';
+const PUBLIC_DEMO_ADMIN_PASSWORD = 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039';
 const STUDENTS_PER_DIVISION = 60;
 const STUDENTS_PER_COHORT = STUDENTS_PER_DIVISION * 3;
 const TEACHERS_PER_DEPARTMENT = 30;
@@ -755,7 +756,7 @@ async function main() {
   }
 
   const demoPasswords = {
-    admin: crypto.randomBytes(24).toString('hex'),
+    admin: PUBLIC_DEMO_ADMIN_PASSWORD,
     teacher: crypto.randomBytes(24).toString('hex'),
     student: crypto.randomBytes(24).toString('hex')
   };

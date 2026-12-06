@@ -38,11 +38,11 @@
 
 ## 🔑 Demo Credentials
 
-Each seed run generates random role passwords and prints them once at completion. Use the values from that run and change them immediately.
+The Admin Quick Demo button is a public admin login for the synthetic dataset. Anyone who can reach the site can access the demo admin account; never use it with real institutional data. Teacher and student seed passwords are randomly generated and printed once after seeding.
 
 | Institution | Role | Login Identifier | Password |
 | :--- | :--- | :--- | :--- |
-| Demo Engineering College | Admin | `ADM-DEMO-001` | Generated per run |
+| Demo Engineering College | Admin | `ADM-DEMO-001` | Public Quick Demo button |
 | Demo Engineering College | Teacher | `TCH-101` | Generated per run |
 | Demo Engineering College | Student | `1MS22CS001` | Generated per run |
 
@@ -112,7 +112,7 @@ try {
 }
 ```
 
-The passwords are randomly generated and printed once after a successful seed. Change them immediately. The group-photo reference is a neutral placeholder with no faces.
+The public demo admin password is stable across seed runs so the Quick Demo button continues to work. Teacher and student passwords are randomly generated and printed once after a successful seed. The group-photo reference is a neutral placeholder with no faces.
 
 ### Reset and seed a hosted production database
 
