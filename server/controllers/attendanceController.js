@@ -2,7 +2,7 @@ const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const User = require('../models/User');
 const Timetable = require('../models/Timetable');
-const faceppService = require('../services/faceppService');
+const deepfaceService = require('../services/deepfaceService');
 const {
   getInstitutionTypeFilter,
   getTenantAdminId,
@@ -197,7 +197,7 @@ exports.getCourseStudents = async (req, res) => {
     }
 
     const students = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, division))
-      .select('name usn email department semester section division faceRegistered profileImage')
+      .select('name usn email department semester section division faceRegistered profileImage faceDescriptor')
       .sort({ usn: 1 })
       .lean();
 
@@ -313,7 +313,7 @@ exports.processClassroomAttendance = async (req, res) => {
         matchedStudentIds: matchedIds
       };
     } else {
-      matchedResults = await faceppService.matchClassroomPhoto(photoUrl, enrolledStudents, {
+      matchedResults = await deepfaceService.matchClassroomPhoto(photoUrl, enrolledStudents, {
         courseId: course._id.toString(),
         division: scheduledDivision
       });
@@ -636,10 +636,10 @@ exports.checkWindowForCourse = async (req, res) => {
   }
 };
 
-// Real-Time Face++ API Classroom Analysis
-exports.analyzeClassroomFacePP = async (req, res) => {
+// Real-Time DeepFace API Classroom Analysis
+exports.analyzeClassroomDeepFace = async (req, res) => {
   try {
-    const { courseId, classroom, division, imagePreview, samplePhotoUrl } = req.body;
+    const { courseId, division, imagePreview, samplePhotoUrl } = req.body;
     const teacherId = req.user._id;
     const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
     const tenantAdminId = getTenantAdminId(req.user);
@@ -662,7 +662,7 @@ exports.analyzeClassroomFacePP = async (req, res) => {
     const scheduledDivision = division || course.section || 'A';
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
-    ).select('name usn section division profileImage faceppToken').lean();
+    ).select('name usn section division profileImage faceDescriptor').lean();
 
     let photoToProcess = imagePreview || samplePhotoUrl;
     let uploadedBuffer = null;
@@ -681,15 +681,15 @@ exports.analyzeClassroomFacePP = async (req, res) => {
       photoToProcess = '/classroom_60_divA.jpg';
     }
 
-    const matchResult = await faceppService.matchClassroomPhoto(photoToProcess, enrolledStudents, {
+    const matchResult = await deepfaceService.matchClassroomPhoto(photoToProcess, enrolledStudents, {
       courseId: course._id.toString(),
       division: scheduledDivision
     });
 
     return res.json({
       success: matchResult.success !== false,
-      engine: 'Face++',
-      requiresApiKey: Boolean(matchResult.requiresApiKey),
+      unavailable: Boolean(matchResult.unavailable),
+      engine: 'DeepFace',
       message: matchResult.message || '',
       courseId,
       photoUrl: typeof photoToProcess === 'string' ? photoToProcess : '',
@@ -698,7 +698,7 @@ exports.analyzeClassroomFacePP = async (req, res) => {
       totalFaces: matchResult.totalFaces || 0
     });
   } catch (error) {
-    console.error('Face++ classroom analysis error:', error);
+    console.error('DeepFace classroom analysis error:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };

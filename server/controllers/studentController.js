@@ -3,9 +3,9 @@ const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const { getStudentCohortFilter } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
-const faceppService = require('../services/faceppService');
+const deepfaceService = require('../services/deepfaceService');
 
-// Register or Update Student Face Profile via Face++ API
+// Register or Update Student Face Profile (128D neural descriptor + optional DeepFace embedding)
 exports.registerFace = async (req, res) => {
   try {
     const studentId = req.user._id;
@@ -17,7 +17,7 @@ exports.registerFace = async (req, res) => {
       profileImagePath = await saveUploadedFile(req.file, 'students');
     }
 
-    // Parse descriptor if provided
+    // Parse 128D descriptor extracted on client (or provided directly)
     let parsedDescriptor = [];
     if (typeof faceDescriptor === 'string' && faceDescriptor.trim()) {
       try {
@@ -29,31 +29,20 @@ exports.registerFace = async (req, res) => {
       parsedDescriptor = faceDescriptor;
     }
 
-    // Detect face via Face++ and automatically enroll into all matching course FaceSets
-    let faceppToken = '';
-    const photoInput = req.file?.buffer || facePhotoBase64 || profileImagePath;
-    if (photoInput) {
-      const studentDoc = await User.findById(studentId).lean();
-      if (studentDoc) {
-        const division = (studentDoc.division || studentDoc.section || 'A').toUpperCase();
-        const cohortCourses = await Course.find({
-          ...getStudentCohortFilter(studentDoc),
-          createdByAdmin: studentDoc.createdByAdmin,
-          section: division
-        })
-          .select('_id')
-          .lean();
-        const courseIds = cohortCourses.map(c => c._id);
-
-        const enrolled = await faceppService.enrollStudentInFaceSets(studentDoc, photoInput, courseIds);
-        faceppToken = enrolled.faceppToken || '';
-        confidenceScore = 99;
+    // If no descriptor was sent and DeepFace Python API is online, extract 512D embedding
+    if ((!parsedDescriptor || parsedDescriptor.length === 0)) {
+      const photoInput = req.file?.buffer || facePhotoBase64 || profileImagePath;
+      if (photoInput) {
+        const reps = await deepfaceService.represent(photoInput);
+        if (reps && reps.length > 0 && reps[0].embedding?.length > 0) {
+          parsedDescriptor = reps[0].embedding;
+          confidenceScore = Math.round((reps[0].face_confidence || 0.98) * 100);
+        }
       }
     }
 
     const updateFields = {
       faceRegistered: true,
-      faceppToken,
       faceDescriptor: parsedDescriptor,
       faceRegisteredAt: new Date(),
       photoUpdateRequired: false,
@@ -72,7 +61,7 @@ exports.registerFace = async (req, res) => {
 
     return res.json({
       success: true,
-      message: 'Facial recognition profile registered and synced to class dataset!',
+      message: 'Facial recognition profile registered successfully!',
       user: updatedStudent.toSafeObject()
     });
   } catch (error) {

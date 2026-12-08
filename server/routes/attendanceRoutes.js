@@ -7,7 +7,8 @@ const { uploadClassroom } = require('../middleware/upload');
 // Teacher routes
 router.get('/courses', requireAuth, isTeacher, attendanceController.getTeacherCourses);
 router.get('/course/:courseId/students', requireAuth, isTeacher, attendanceController.getCourseStudents);
-router.post('/facepp-analyze', requireAuth, isTeacher, uploadClassroom.any(), attendanceController.analyzeClassroomFacePP);
+router.post('/deepface-analyze', requireAuth, isTeacher, uploadClassroom.any(), attendanceController.analyzeClassroomDeepFace);
+router.post('/facepp-analyze', requireAuth, isTeacher, uploadClassroom.any(), attendanceController.analyzeClassroomDeepFace);
 router.post('/process-photo', requireAuth, isTeacher, uploadClassroom.any(), attendanceController.processClassroomAttendance);
 router.get('/sessions', requireAuth, isTeacher, attendanceController.getTeacherSessions);
 router.get('/session/:sessionId', requireAuth, attendanceController.getSessionById);

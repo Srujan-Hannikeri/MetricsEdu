@@ -96,7 +96,17 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     setFaceErrorMsg('');
 
     try {
+      // Extract real 128D face descriptor in the browser before uploading
+      const { detectStudentFace } = await import('../utils/faceUtils');
+      const det = await detectStudentFace(facePreview);
+      if (!det || !det.descriptor) {
+        setFaceErrorMsg('No human face detected in your photo. Please upload a clear front-facing portrait.');
+        setRegisteringFace(false);
+        return;
+      }
+
       const formData = new FormData();
+      formData.append('faceDescriptor', JSON.stringify(det.descriptor));
       if (selectedFaceFile) {
         const profileImageUrl = await api.uploadBlob(selectedFaceFile, 'students');
         if (profileImageUrl) formData.append('profileImageUrl', profileImageUrl);

@@ -1,0 +1,204 @@
+const fs = require('fs');
+const path = require('path');
+
+/**
+ * MetricsEdu DeepFace Service (https://github.com/serengil/deepface)
+ * Calls the DeepFace Python REST API when DEEPFACE_API_URL is reachable.
+ * Never fabricates synthetic faces or fake matches when offline.
+ */
+
+const DEEPFACE_API_URL = process.env.DEEPFACE_API_URL || 'http://127.0.0.1:5005';
+const DEFAULT_MODEL = process.env.DEEPFACE_MODEL || 'Facenet512';
+const DEFAULT_DETECTOR = process.env.DEEPFACE_DETECTOR || 'opencv';
+
+function cosineDistance(vec1, vec2) {
+  if (!vec1 || !vec2 || vec1.length === 0 || vec2.length === 0) return 1.0;
+  const len = Math.min(vec1.length, vec2.length);
+  let dot = 0;
+  let norm1 = 0;
+  let norm2 = 0;
+  for (let i = 0; i < len; i++) {
+    dot += vec1[i] * vec2[i];
+    norm1 += vec1[i] * vec1[i];
+    norm2 += vec2[i] * vec2[i];
+  }
+  if (norm1 === 0 || norm2 === 0) return 1.0;
+  return 1.0 - dot / (Math.sqrt(norm1) * Math.sqrt(norm2));
+}
+
+function toBase64Image(imageInput) {
+  if (!imageInput) return null;
+  if (Buffer.isBuffer(imageInput)) {
+    return `data:image/jpeg;base64,${imageInput.toString('base64')}`;
+  }
+  if (typeof imageInput === 'string') {
+    if (imageInput.startsWith('data:image/')) return imageInput;
+    if (imageInput.startsWith('http://') || imageInput.startsWith('https://')) return imageInput;
+    const clean = imageInput.replace(/^\//, '');
+    const candidates = [
+      imageInput,
+      path.join(__dirname, '..', clean),
+      path.join(process.cwd(), 'server', clean),
+      path.join(__dirname, '..', '..', 'client', 'public', clean)
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        return `data:image/jpeg;base64,${fs.readFileSync(p).toString('base64')}`;
+      }
+    }
+  }
+  return null;
+}
+
+async function isDeepFaceApiAvailable() {
+  if (!DEEPFACE_API_URL) return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    const res = await fetch(`${DEEPFACE_API_URL}/`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => ({}));
+    return Boolean(data.deepface_installed);
+  } catch {
+    return false;
+  }
+}
+
+async function represent(imageInput, options = {}) {
+  const available = await isDeepFaceApiAvailable();
+  if (!available) return null;
+
+  const base64Img = toBase64Image(imageInput);
+  if (!base64Img) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(`${DEEPFACE_API_URL}/represent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        img: base64Img,
+        model_name: options.model_name || DEFAULT_MODEL,
+        detector_backend: options.detector_backend || DEFAULT_DETECTOR,
+        enforce_detection: false
+      })
+    });
+    clearTimeout(timer);
+    if (!response.ok) return null;
+    const data = await response.json();
+    const results = Array.isArray(data) ? data : (data.results || []);
+    return results.map(item => ({
+      embedding: item.embedding || [],
+      facial_area: {
+        x: item.facial_area?.x ?? item.facial_area?.left ?? 0,
+        y: item.facial_area?.y ?? item.facial_area?.top ?? 0,
+        w: item.facial_area?.w ?? item.facial_area?.width ?? 60,
+        h: item.facial_area?.h ?? item.facial_area?.height ?? 60
+      },
+      face_confidence: item.face_confidence ?? 0.98
+    }));
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = {}) {
+  const detectedFaces = await represent(photoInput, options);
+  if (detectedFaces === null) {
+    return {
+      success: false,
+      unavailable: true,
+      engine: 'DeepFace',
+      detections: [],
+      matchedStudentIds: [],
+      matchedCount: 0,
+      totalFaces: 0,
+      message: 'DeepFace Python API server is not reachable; using browser neural vision.'
+    };
+  }
+
+  if (detectedFaces.length === 0) {
+    return {
+      success: true,
+      engine: 'DeepFace',
+      detections: [],
+      matchedStudentIds: [],
+      matchedCount: 0,
+      totalFaces: 0,
+      message: 'No human faces detected in the photo.'
+    };
+  }
+
+  const threshold = options.threshold || 0.32; // Strict Facenet512 cosine distance
+  const allPairs = [];
+
+  for (let i = 0; i < detectedFaces.length; i++) {
+    const face = detectedFaces[i];
+    for (const student of enrolledStudents) {
+      if (!student.faceDescriptor || student.faceDescriptor.length !== face.embedding.length) continue;
+      const dist = cosineDistance(face.embedding, student.faceDescriptor);
+      if (dist <= threshold) {
+        allPairs.push({ faceIndex: i, student, dist });
+      }
+    }
+  }
+
+  allPairs.sort((a, b) => a.dist - b.dist);
+  const assignedFaces = new Set();
+  const matchedStudentIds = new Set();
+  const assignments = new Array(detectedFaces.length).fill(null);
+
+  for (const pair of allPairs) {
+    const sid = pair.student._id.toString();
+    if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
+    assignedFaces.add(pair.faceIndex);
+    matchedStudentIds.add(sid);
+    assignments[pair.faceIndex] = {
+      student: pair.student,
+      confidence: Math.min(99.5, Math.max(75, Math.round((1 - pair.dist / (threshold * 1.5)) * 100)))
+    };
+  }
+
+  const detections = detectedFaces.map((face, i) => {
+    const hit = assignments[i];
+    const isMatch = Boolean(hit);
+    return {
+      faceIndex: i,
+      box: {
+        x: face.facial_area.x,
+        y: face.facial_area.y,
+        width: face.facial_area.w,
+        height: face.facial_area.h
+      },
+      descriptor: [],
+      isMatch,
+      student: isMatch ? {
+        _id: hit.student._id,
+        name: hit.student.name,
+        usn: hit.student.usn,
+        division: hit.student.division || hit.student.section || 'A'
+      } : null,
+      confidence: isMatch ? hit.confidence : 0
+    };
+  });
+
+  return {
+    success: true,
+    engine: 'DeepFace',
+    detections,
+    matchedStudentIds: Array.from(matchedStudentIds),
+    matchedCount: matchedStudentIds.size,
+    totalFaces: detections.length
+  };
+}
+
+module.exports = {
+  DEEPFACE_API_URL,
+  isDeepFaceApiAvailable,
+  represent,
+  matchClassroomPhoto
+};
