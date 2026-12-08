@@ -44,9 +44,10 @@ export default function StudentDashboard({ user, onUserUpdated }) {
   }, [activeTab, user?.role]);
 
   useEffect(() => {
-    loadDashboard();
-    loadStudentTimetable();
-  }, []);
+    if (activeTab === 'attendance') {
+      loadDashboard();
+    }
+  }, [activeTab]);
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -73,6 +74,12 @@ export default function StudentDashboard({ user, onUserUpdated }) {
       setLoadingTimetable(false);
     }
   };
+
+  useEffect(() => {
+    if (activeTab === 'timetable') {
+      loadStudentTimetable();
+    }
+  }, [activeTab]);
 
   const handleFaceFileChange = (e) => {
     const file = e.target.files[0];
@@ -143,8 +150,9 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     );
   }
 
-  const overall = metrics?.overallPercentage ?? 85;
-  const isBelow75 = overall < 75;
+  const hasRecordedClasses = Number(metrics?.totalClasses || 0) > 0;
+  const overall = hasRecordedClasses ? metrics.overallPercentage : null;
+  const isBelow75 = hasRecordedClasses && overall < 75;
   const isPhotoPresent = !!(user?.faceRegistered && user?.profileImage);
   const confidenceScore = metrics?.lastConfidenceScore ?? 95;
   const isConfidenceBelow40 = confidenceScore < 40 || metrics?.photoUpdateRequired;
@@ -306,21 +314,29 @@ export default function StudentDashboard({ user, onUserUpdated }) {
           <span className="text-slate-300 text-xs uppercase font-bold tracking-wider block">
             Overall Attendance
           </span>
-          <div className="flex items-baseline gap-2 mt-2">
-            <span className={`text-4xl font-black font-mono ${overall >= 75 ? 'text-[#00C49F]' : 'text-rose-400'}`}>
-              {overall}%
-            </span>
-            <span className="text-xs text-slate-400 font-medium">/ 100%</span>
-          </div>
-          <div className="w-full bg-[#040d1a] h-2.5 rounded-full mt-3 overflow-hidden border border-[#133966]">
-            <div
-              className={`h-full transition-all ${overall >= 75 ? 'bg-gradient-to-r from-[#00a896] to-[#00C49F]' : 'bg-rose-500'}`}
-              style={{ width: `${overall}%` }}
-            />
-          </div>
-          <span className={`inline-block mt-2.5 text-[10px] font-bold ${overall >= 75 ? 'text-[#00C49F]' : 'text-rose-400'}`}>
-            {overall >= 75 ? '✓ Exam Eligible (>= 75%)' : '⚠ Below Eligibility'}
-          </span>
+          {hasRecordedClasses ? (
+            <>
+              <div className="flex items-baseline gap-2 mt-2">
+                <span className={`text-4xl font-black font-mono ${overall >= 75 ? 'text-[#00C49F]' : 'text-rose-400'}`}>
+                  {overall}%
+                </span>
+                <span className="text-xs text-slate-400 font-medium">/ 100%</span>
+              </div>
+              <div className="w-full bg-[#040d1a] h-2.5 rounded-full mt-3 overflow-hidden border border-[#133966]">
+                <div
+                  className={`h-full transition-all ${overall >= 75 ? 'bg-gradient-to-r from-[#00a896] to-[#00C49F]' : 'bg-rose-500'}`}
+                  style={{ width: `${overall}%` }}
+                />
+              </div>
+              <span className={`inline-block mt-2.5 text-[10px] font-bold ${overall >= 75 ? 'text-[#00C49F]' : 'text-rose-400'}`}>
+                {overall >= 75 ? '✓ Exam Eligible (>= 75%)' : '⚠ Below Eligibility'}
+              </span>
+            </>
+          ) : (
+            <p className="mt-4 text-sm font-semibold text-slate-300">
+              {metrics ? 'No classes have been recorded yet.' : 'Attendance data is unavailable.'}
+            </p>
+          )}
         </div>
 
         {/* Total Classes */}
@@ -510,20 +526,28 @@ export default function StudentDashboard({ user, onUserUpdated }) {
                       {sub.totalAttended}
                     </td>
                     <td className="py-3 px-3.5">
-                      <div className="flex items-center gap-2">
-                        <div className="w-16 sm:w-20 bg-[#040d1a] h-2 rounded-full overflow-hidden border border-[#133966]">
-                          <div
-                            className={`h-full ${sub.percentage >= 75 ? 'bg-[#00C49F]' : 'bg-rose-500'}`}
-                            style={{ width: `${sub.percentage}%` }}
-                          />
+                      {sub.totalHeld > 0 ? (
+                        <div className="flex items-center gap-2">
+                          <div className="w-16 sm:w-20 bg-[#040d1a] h-2 rounded-full overflow-hidden border border-[#133966]">
+                            <div
+                              className={`h-full ${sub.percentage >= 75 ? 'bg-[#00C49F]' : 'bg-rose-500'}`}
+                              style={{ width: `${sub.percentage}%` }}
+                            />
+                          </div>
+                          <span className={`font-mono font-bold ${sub.percentage >= 75 ? 'text-white' : 'text-rose-400'}`}>
+                            {sub.percentage}%
+                          </span>
                         </div>
-                        <span className={`font-mono font-bold ${sub.percentage >= 75 ? 'text-white' : 'text-rose-400'}`}>
-                          {sub.percentage}%
-                        </span>
-                      </div>
+                      ) : (
+                        <span className="text-slate-400">No classes held</span>
+                      )}
                     </td>
                     <td className="py-3 px-3.5 text-center">
-                      {sub.percentage >= 75 ? (
+                      {sub.totalHeld === 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-400 border border-slate-500/30 uppercase font-mono">
+                          Pending
+                        </span>
+                      ) : sub.percentage >= 75 ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#00a896]/20 text-[#00C49F] border border-[#00a896]/40 uppercase font-mono">
                           Eligible
                         </span>
@@ -540,7 +564,9 @@ export default function StudentDashboard({ user, onUserUpdated }) {
           </div>
         ) : (
           <div className="py-8 text-center text-xs text-slate-400">
-            No subject records registered yet.
+            {metrics?.totalClasses === 0
+              ? 'No classes have been recorded yet. Your attendance will appear after your first class.'
+              : 'No subject records registered yet.'}
           </div>
         )}
       </div>

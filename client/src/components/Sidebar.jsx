@@ -21,9 +21,9 @@ export default function Sidebar({
     switch (user.role) {
       case 'teacher':
         return [
-          { id: 'online-class', label: 'Online Class', desc: 'Interactive video & 80% attendance', icon: Video },
           { id: 'my-classes', label: 'My Assigned Classes', desc: 'Daily schedule & attendance', icon: BookOpen },
           { id: 'take-attendance', label: 'Take Attendance', desc: 'Face vision photo scanner', icon: Camera },
+          { id: 'online-class', label: 'Online Class', desc: 'Interactive video & 80% attendance', icon: Video },
           { id: 'marks-entry', label: 'Exam Marks Entry', desc: 'Internal & exam assessments', icon: Award },
           { id: 'marks-overview', label: 'Student Marks & Standings', desc: 'Class performance metrics', icon: TrendingUp },
           { id: 'timetable', label: 'Weekly Timetable', desc: 'Department & division matrix', icon: Calendar },
@@ -35,9 +35,9 @@ export default function Sidebar({
 
       case 'student':
         return [
-          { id: 'online-class', label: 'Online Class', desc: 'Video lectures & 80% tracker', icon: Video },
           { id: 'attendance', label: 'My Attendance & Subjects', desc: 'Subject percentages & overview', icon: BookOpen },
           { id: 'timetable', label: 'Class Timetable', desc: 'Weekly lecture schedule', icon: Calendar },
+          { id: 'online-class', label: 'Online Class', desc: 'Video lectures & 80% tracker', icon: Video },
           { id: 'marks', label: 'Marks & Analytics', desc: 'Assessment scores & rank', icon: Award },
           { id: 'calendar', label: 'Academic Calendar', desc: 'Events & term dates', icon: Calendar },
           { id: 'announcements', label: 'Announcements', desc: 'Department bulletins', icon: Megaphone },

@@ -19,6 +19,17 @@ const TIME_SLOTS = [
   '11:45 AM - 12:40 PM', '01:30 PM - 03:30 PM'
 ];
 
+function getLocalAttendanceDate() {
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
 export default function TeacherDashboard({ user }) {
   const [activeTab, setActiveTab] = useState(() => getSavedTab(user?.role, 'my-classes'));
   const [liveOnlineRoom, setLiveOnlineRoom] = useState(null);
@@ -44,7 +55,6 @@ export default function TeacherDashboard({ user }) {
   const [courses, setCourses] = useState([]);
   const [selectedCourseId, setSelectedCourseId] = useState('');
   const [classroomName, setClassroomName] = useState('');
-  const [sessionDate, setSessionDate] = useState(new Date().toISOString().slice(0, 10));
   const [timeSlot, setTimeSlot] = useState(TIME_SLOTS[0]);
   const [students, setStudents] = useState([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
@@ -186,11 +196,32 @@ export default function TeacherDashboard({ user }) {
 
   // ── Check attendance window whenever course changes ──────────────────────
   useEffect(() => {
-    if (!selectedCourseId) return;
-    api.checkAttendanceWindow(selectedCourseId)
-      .then(d => setWindowStatus({ allowed: d.allowed, reason: d.reason, todaySlots: d.todaySlots || [] }))
-      .catch(() => setWindowStatus({ allowed: false, reason: 'Could not verify window.', todaySlots: [] }));
-  }, [selectedCourseId]);
+    if (!selectedCourseId) {
+      setWindowStatus({ allowed: false, reason: 'Select a course to check its schedule.', todaySlots: [] });
+      return;
+    }
+
+    let active = true;
+    const division = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
+    const refreshWindowStatus = () => {
+      api.checkAttendanceWindow(selectedCourseId, division, timeSlot)
+        .then(d => {
+          if (active) setWindowStatus({ allowed: d.allowed, reason: d.reason, todaySlots: d.todaySlots || [] });
+        })
+        .catch(() => {
+          if (active) setWindowStatus({ allowed: false, reason: 'Could not verify the class schedule.', todaySlots: [] });
+        });
+    };
+
+    refreshWindowStatus();
+    const intervalId = setInterval(refreshWindowStatus, 30000);
+    window.addEventListener('focus', refreshWindowStatus);
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+      window.removeEventListener('focus', refreshWindowStatus);
+    };
+  }, [selectedCourseId, selectedSlot, timeSlot]);
 
   useEffect(() => {
     if (!selectedCourseId) return;
@@ -228,6 +259,7 @@ export default function TeacherDashboard({ user }) {
 
   // Photo handlers
   const handlePhotoUpload = (e) => {
+    if (!isWindowOpen) return;
     const file = e.target.files[0];
     if (!file) return;
     setImageFile(file); setIsSamplePhoto(false);
@@ -237,12 +269,13 @@ export default function TeacherDashboard({ user }) {
   };
 
   const handleUseSampleClassroom = (path = '/classroom_60_divA.jpg') => {
+    if (!isWindowOpen) return;
     setImageFile(null); setIsSamplePhoto(true);
     setImagePreview(path); setDetectionResults(null);
   };
 
   const handleAnalyzePhoto = async () => {
-    if (!imagePreview) return;
+    if (!isWindowOpen || !imagePreview) return;
     setIsAnalyzing(true); setSuccessBanner('');
     try {
       const img = new Image();
@@ -252,7 +285,7 @@ export default function TeacherDashboard({ user }) {
       const { detectClassroomFaces, drawClassroomCanvas } = await import('../utils/faceUtils');
       const targetDivision = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
       const photoPayload = imageFile || imagePreview;
-      const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img);
+      const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
       const updated = {};
       students.forEach(s => { updated[s._id] = 'Absent'; });
       if (result.detections?.length > 0) {
@@ -288,13 +321,16 @@ export default function TeacherDashboard({ user }) {
 
   const handleSaveAttendance = async () => {
     if (!selectedCourseId) { alert('Please select a course.'); return; }
+    if (!isWindowOpen) { alert(windowStatus.reason); return; }
     setSavingAttendance(true); setSuccessBanner('');
     try {
       const formData = new FormData();
       formData.append('courseId', selectedCourseId);
       formData.append('classroom', classroomName);
       formData.append('timeSlot', timeSlot);
-      formData.append('sessionDate', sessionDate);
+      if (selectedSlot?.course?._id === selectedCourseId) {
+        formData.append('division', selectedSlot.division);
+      }
       if (teacherSelfieFile) {
         const teacherPhotoUrl = await api.uploadBlob(teacherSelfieFile, 'classroom');
         if (teacherPhotoUrl) formData.append('teacherPhotoUrl', teacherPhotoUrl);
@@ -545,9 +581,9 @@ export default function TeacherDashboard({ user }) {
                   placeholder="e.g. AS-11" className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896] font-mono" />
               </div>
               <div className="md:col-span-4">
-                <label className="text-xs font-semibold text-slate-300 mb-1.5 block">Class Date</label>
-                <input type="date" value={sessionDate} onChange={e => setSessionDate(e.target.value)}
-                  className="w-full sm:w-64 bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896] font-mono" />
+                <label className="text-xs font-semibold text-slate-300 mb-1.5 block">Attendance Date</label>
+                <input type="date" value={getLocalAttendanceDate()} disabled
+                  className="w-full sm:w-64 bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-slate-400 font-mono disabled:opacity-70" />
               </div>
             </div>
 
@@ -647,19 +683,19 @@ export default function TeacherDashboard({ user }) {
                 <h2 className="text-sm font-bold uppercase tracking-wider text-cyan-200">3. Classroom Photo (Face Recognition)</h2>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button onClick={() => handleUseSampleClassroom('/classroom_60_divA.jpg')}
-                  className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#00C49F] text-xs font-bold border border-[#00a896]/40 flex items-center gap-1.5">
+                <button onClick={() => handleUseSampleClassroom('/classroom_60_divA.jpg')} disabled={!isWindowOpen}
+                  className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#00C49F] text-xs font-bold border border-[#00a896]/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Sparkles className="w-3.5 h-3.5" /> Sample (Div A)
                 </button>
-                <button onClick={() => handleUseSampleClassroom('/classroom_60_divB.jpg')}
-                  className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#38bdf8] text-xs font-bold border border-cyan-500/40 flex items-center gap-1.5">
+                <button onClick={() => handleUseSampleClassroom('/classroom_60_divB.jpg')} disabled={!isWindowOpen}
+                  className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#38bdf8] text-xs font-bold border border-cyan-500/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Sparkles className="w-3.5 h-3.5" /> Sample (Div B)
                 </button>
-                <button onClick={() => fileInputRef.current?.click()}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-extrabold shadow-md flex items-center gap-1.5">
+                <button onClick={() => fileInputRef.current?.click()} disabled={!isWindowOpen}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-extrabold shadow-md flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Upload className="w-3.5 h-3.5" /> Upload Photo
                 </button>
-                <input type="file" ref={fileInputRef} onChange={handlePhotoUpload} accept=".jpg,.jpeg,.png,.webp" className="hidden" />
+                <input type="file" ref={fileInputRef} onChange={handlePhotoUpload} accept=".jpg,.jpeg,.png,.webp" disabled={!isWindowOpen} className="hidden" />
               </div>
             </div>
 
@@ -700,7 +736,7 @@ export default function TeacherDashboard({ user }) {
                       </>
                     )}
                   </div>
-                  <button onClick={handleAnalyzePhoto} disabled={isAnalyzing}
+                  <button onClick={handleAnalyzePhoto} disabled={isAnalyzing || !isWindowOpen}
                     className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black uppercase shadow-lg flex items-center gap-2 disabled:opacity-50">
                     <Sparkles className="w-4 h-4" />
                     {detectionResults ? 'Re-Analyze' : 'Scan & Recognize'}
@@ -708,12 +744,12 @@ export default function TeacherDashboard({ user }) {
                 </div>
               </div>
             ) : (
-              <div onClick={() => fileInputRef.current?.click()}
-                className="border-2 border-dashed border-[#133966] hover:border-[#00C49F] rounded-3xl p-12 text-center bg-[#040d1a]/60 hover:bg-[#040d1a] transition-all cursor-pointer group">
+              <div onClick={() => isWindowOpen && fileInputRef.current?.click()}
+                className={`border-2 border-dashed border-[#133966] rounded-3xl p-12 text-center bg-[#040d1a]/60 transition-all group ${isWindowOpen ? 'hover:border-[#00C49F] hover:bg-[#040d1a] cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                 <div className="w-16 h-16 rounded-2xl bg-[#00a896]/15 border border-[#00a896]/30 text-[#00C49F] flex items-center justify-center mx-auto mb-4 group-hover:scale-110 transition-transform">
                   <Camera className="w-8 h-8" />
                 </div>
-                <h3 className="text-base font-bold text-white mb-1">Upload classroom photo or use a sample</h3>
+                <h3 className="text-base font-bold text-white mb-1">{isWindowOpen ? 'Upload classroom photo or use a sample' : 'Classroom photo upload is locked'}</h3>
                 <p className="text-xs text-slate-300 max-w-md mx-auto">Smart AI Vision automatically scans and recognizes each face against enrolled student profiles in real-time.</p>
               </div>
             )}
@@ -748,7 +784,7 @@ export default function TeacherDashboard({ user }) {
               {!isWindowOpen && (
                 <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
                   <Lock className="w-4 h-4 shrink-0" />
-                  <span>Attendance is locked. {windowStatus.reason} Enable "Testing Mode" above to override during development.</span>
+                  <span>Attendance is locked. {windowStatus.reason} Photo upload and attendance submission unlock only during the scheduled class and for 2 hours afterward.</span>
                 </div>
               )}
 

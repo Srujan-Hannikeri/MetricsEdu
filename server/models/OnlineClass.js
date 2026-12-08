@@ -100,4 +100,7 @@ const onlineClassSchema = new mongoose.Schema({
   }
 });
 
+onlineClassSchema.index({ course: 1, division: 1, status: 1, startedAt: -1 });
+onlineClassSchema.index({ teacher: 1, status: 1, startedAt: -1 });
+
 module.exports = mongoose.model('OnlineClass', onlineClassSchema);

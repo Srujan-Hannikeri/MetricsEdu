@@ -74,7 +74,7 @@ exports.registerFace = async (req, res) => {
 exports.getStudentDashboard = async (req, res) => {
   try {
     const studentId = req.user._id;
-    const student = await User.findById(studentId);
+    const student = await User.findById(studentId).select('-password -faceDescriptor -faceppToken');
 
     if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
     if (!student.createdByAdmin) {
@@ -87,7 +87,7 @@ exports.getStudentDashboard = async (req, res) => {
       section: (student.section || student.division || 'A').toUpperCase()
     };
     const courses = await Course.find(courseFilter)
-      .select('-enrolledStudents')
+      .select('code title teacher')
       .populate('teacher', 'name teacherId email')
       .lean();
     const courseIds = courses.map(course => course._id);
@@ -97,7 +97,13 @@ exports.getStudentDashboard = async (req, res) => {
       'records.student': studentId,
       course: { $in: courseIds }
     })
-      .select('course teacher sessionDate classroom records')
+      .select({
+        course: 1,
+        teacher: 1,
+        sessionDate: 1,
+        classroom: 1,
+        'records.$': 1
+      })
       .populate('course', 'code title')
       .populate('teacher', 'name')
       .sort({ sessionDate: -1 })
@@ -118,7 +124,7 @@ exports.getStudentDashboard = async (req, res) => {
         }
       });
 
-      const percentage = totalHeld > 0 ? Math.round((totalAttended / totalHeld) * 100) : 100;
+      const percentage = totalHeld > 0 ? Math.round((totalAttended / totalHeld) * 100) : null;
 
       return {
         courseId: course._id,
@@ -129,7 +135,7 @@ exports.getStudentDashboard = async (req, res) => {
         totalAttended,
         totalAbsent: totalHeld - totalAttended,
         percentage,
-        isLowAttendance: percentage < 75
+        isLowAttendance: totalHeld > 0 && percentage < 75
       };
     });
 
@@ -141,7 +147,9 @@ exports.getStudentDashboard = async (req, res) => {
       attendedClasses += sub.totalAttended;
     });
 
-    const overallPercentage = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 100;
+    const overallPercentage = totalClasses > 0
+      ? Math.round((attendedClasses / totalClasses) * 100)
+      : null;
 
     // Detailed recent logs
     const recentLogs = sessions.slice(0, 15).map(s => {

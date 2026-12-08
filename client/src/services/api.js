@@ -206,7 +206,13 @@ export const api = {
   updateStudentRecord: (sessionId, studentId, status) =>
     request(`/attendance/session/${sessionId}/student/${studentId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   getExportCsvUrl: (sessionId) => `${API_BASE}/attendance/session/${sessionId}/export-csv`,
-  checkAttendanceWindow: (courseId) => request(`/attendance/window-check/${courseId}`),
+  checkAttendanceWindow: (courseId, division, timeSlot) => {
+    const params = new URLSearchParams();
+    if (division) params.append('division', division);
+    if (timeSlot) params.append('timeSlot', timeSlot);
+    const query = params.toString();
+    return request(`/attendance/window-check/${courseId}${query ? `?${query}` : ''}`);
+  },
 
   // ─── Teacher timetable ─────────────────────────────────────────────────────
   getTeacherTimetable: (teacherId, includeDepartment = false) =>

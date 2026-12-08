@@ -27,6 +27,21 @@ function parseTimeToMinutes(t) {
   return h * 60 + m;
 }
 
+function getAttendanceClock(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return {
+    day: values.weekday,
+    minutes: Number(values.hour) * 60 + Number(values.minute)
+  };
+}
+
 function getCourseRosterFilter(course, tenantAdminId, institutionType, division) {
   const filter = {
     role: 'student',
@@ -52,49 +67,81 @@ function getCourseRosterFilter(course, tenantAdminId, institutionType, division)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Check if a teacher is allowed to take attendance RIGHT NOW
-// Rule: attendance can only be submitted if the timetable has a matching slot
-//       for today's day, and the current time is within [slotStart, slotEnd + 30min].
+// Rule: attendance is available during the scheduled slot and for two hours after it ends.
 // Returns { allowed: bool, slot: TimetableDoc | null, reason: string }
 // ─────────────────────────────────────────────────────────────────────────────
-async function checkAttendanceWindow(teacherId, courseId, timeSlotOverride) {
-  const now = new Date();
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const todayName = dayNames[now.getDay()];
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+async function checkAttendanceWindow(teacherId, courseId, timeSlotOverride, divisionOverride, institutionType) {
+  const { day: todayName, minutes: nowMinutes } = getAttendanceClock();
 
   // Find ALL timetable slots for this teacher + course + today
   const todaySlots = await Timetable.find({
     teacher: teacherId,
     course: courseId,
-    day: todayName
+    day: todayName,
+    ...(institutionType ? { institutionType: getInstitutionTypeFilter(institutionType) } : {})
   }).populate('course', 'code title');
 
   if (todaySlots.length === 0) {
-    // No scheduled class for this teacher+course today — locked
     return {
       allowed: false,
       slot: null,
-      reason: `No timetable slot found for this subject on ${todayName}. Attendance can only be taken during scheduled class periods.`
+      todaySlots: [],
+      reason: `No class is scheduled for this subject on ${todayName}.`
     };
   }
 
-  // Check if current time falls in any of today's slots (+ 30 min grace)
-  for (const slot of todaySlots) {
-    const startMin = slot.startMinutes || parseTimeToMinutes(slot.timeSlot.split(/[-–]/)[0]);
-    const endMin = slot.endMinutes || parseTimeToMinutes((slot.timeSlot.split(/[-–]/)[1] || ''));
-    const graceEndMin = endMin + 30;
+  const requestedDivision = String(divisionOverride || '').trim().toUpperCase();
+  const requestedTimeSlot = String(timeSlotOverride || '').trim();
+  const matchingSlots = todaySlots.filter(slot =>
+    (!requestedDivision || String(slot.division || '').trim().toUpperCase() === requestedDivision) &&
+    (!requestedTimeSlot || String(slot.timeSlot || '').trim() === requestedTimeSlot)
+  );
 
-    if (nowMinutes >= startMin && nowMinutes <= graceEndMin) {
-      return { allowed: true, slot, reason: 'Within scheduled window.' };
+  if (matchingSlots.length === 0) {
+    return {
+      allowed: false,
+      slot: null,
+      todaySlots,
+      reason: requestedTimeSlot
+        ? `No class is scheduled for ${requestedDivision ? `Division ${requestedDivision} ` : ''}at ${requestedTimeSlot} today.`
+        : `No class is scheduled${requestedDivision ? ` for Division ${requestedDivision}` : ''} today.`
+    };
+  }
+
+  for (const slot of matchingSlots) {
+    const timeParts = String(slot.timeSlot || '').split(/[-–]/);
+    const startMin = Number.isFinite(slot.startMinutes)
+      ? slot.startMinutes
+      : parseTimeToMinutes(timeParts[0] || '');
+    const endMin = Number.isFinite(slot.endMinutes)
+      ? slot.endMinutes
+      : parseTimeToMinutes(timeParts[1] || '');
+    const attendanceClosesAt = endMin + 120;
+
+    if (nowMinutes >= startMin && nowMinutes <= attendanceClosesAt) {
+      return {
+        allowed: true,
+        slot,
+        todaySlots,
+        reason: `Attendance is open during class and for 2 hours after it ends (${slot.timeSlot}).`
+      };
     }
   }
 
-  // Time is outside all slots
-  const slotTimes = todaySlots.map(s => s.timeSlot).join(', ');
+  const nextSlot = matchingSlots.find(slot => {
+    const timeParts = String(slot.timeSlot || '').split(/[-–]/);
+    const startMin = Number.isFinite(slot.startMinutes)
+      ? slot.startMinutes
+      : parseTimeToMinutes(timeParts[0] || '');
+    return nowMinutes < startMin;
+  });
   return {
     allowed: false,
     slot: null,
-    reason: `Current time is outside the scheduled class window(s) for ${todayName}: ${slotTimes}. Attendance window closes 30 minutes after the slot ends.`
+    todaySlots,
+    reason: nextSlot
+      ? `Attendance opens at the scheduled class time (${nextSlot.timeSlot}).`
+      : 'The attendance window closed 2 hours after the scheduled class ended.'
   };
 }
 
@@ -218,7 +265,7 @@ exports.processClassroomAttendance = async (req, res) => {
     }
 
     const teacherId = req.user._id;
-    const { courseId, classroom, sessionDate, notes, timeSlot, teacherPhoto } = req.body;
+    const { courseId, classroom, notes, timeSlot, division, teacherPhoto } = req.body;
 
     if (!courseId) {
       return res.status(400).json({ success: false, message: 'Course ID is required' });
@@ -240,7 +287,7 @@ exports.processClassroomAttendance = async (req, res) => {
     }
 
     // ── Timetable-based attendance window enforcement ─────────────────────────
-    const windowCheck = await checkAttendanceWindow(teacherId, courseId, timeSlot);
+    const windowCheck = await checkAttendanceWindow(teacherId, courseId, timeSlot, division, actorType);
     if (!windowCheck.allowed) {
       return res.status(403).json({
         success: false,
@@ -268,7 +315,7 @@ exports.processClassroomAttendance = async (req, res) => {
     }
 
     // Fetch enrolled students
-    const scheduledDivision = windowCheck.slot?.division || course.section;
+    const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision))
       .select('name usn section division profileImage faceppToken')
       .lean();
@@ -351,8 +398,8 @@ exports.processClassroomAttendance = async (req, res) => {
       institutionType: actorType,
       division: scheduledDivision || '',
       classroom: classroom || 'Class Room: AS-11',
-      sessionDate: sessionDate ? new Date(sessionDate) : new Date(),
-      timeSlot: timeSlot || '08:30 AM - 09:25 AM',
+      sessionDate: new Date(),
+      timeSlot: windowCheck.slot.timeSlot,
       classPhoto: photoUrl,
       teacherPhoto: teacherPhotoUrl || req.user.profileImage || '/logo.jpg',
       teacherAttendanceStatus: 'Present',
@@ -570,60 +617,28 @@ exports.checkWindowForCourse = async (req, res) => {
     const teacherId = req.user._id;
     const { courseId } = req.params;
     const tenantAdminId = getTenantAdminId(req.user);
-    if (!tenantAdminId || !(await Course.exists({
+    const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
+    const course = await Course.findOne({
       _id: courseId,
       teacher: teacherId,
-      createdByAdmin: tenantAdminId
-    }))) {
+      createdByAdmin: tenantAdminId,
+      institutionType: getInstitutionTypeFilter(actorType)
+    }).select('_id').lean();
+    if (!tenantAdminId || !course) {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });
     }
 
-    const now = new Date();
-    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayName = dayNames[now.getDay()];
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-
-    const todaySlots = await Timetable.find({
-      teacher: teacherId,
-      course: courseId,
-      day: todayName
-    }).populate('course', 'code title');
-
-    if (todaySlots.length === 0) {
-      return res.json({
-        success: true,
-        allowed: false,
-        reason: `No class scheduled for this subject on ${todayName}.`,
-        todaySlots: []
-      });
-    }
-
-    let activeSlot = null;
-    for (const slot of todaySlots) {
-      const startMin = slot.startMinutes || parseTimeToMinutes(slot.timeSlot.split(/[-–]/)[0]);
-      const endMin = slot.endMinutes || parseTimeToMinutes((slot.timeSlot.split(/[-–]/)[1] || ''));
-      const graceEnd = endMin + 30;
-      if (nowMinutes >= startMin && nowMinutes <= graceEnd) {
-        activeSlot = slot;
-        break;
-      }
-    }
-
-    if (activeSlot) {
-      return res.json({
-        success: true,
-        allowed: true,
-        reason: `Class is live: ${activeSlot.timeSlot} in ${activeSlot.classroom}.`,
-        activeSlot,
-        todaySlots
-      });
-    }
-
+    const windowCheck = await checkAttendanceWindow(
+      teacherId,
+      courseId,
+      req.query.timeSlot,
+      req.query.division,
+      actorType
+    );
     return res.json({
       success: true,
-      allowed: false,
-      reason: `Outside class window on ${todayName}. Scheduled: ${todaySlots.map(s => s.timeSlot).join(', ')}.`,
-      todaySlots
+      ...windowCheck,
+      activeSlot: windowCheck.slot
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -633,7 +648,7 @@ exports.checkWindowForCourse = async (req, res) => {
 // Real-Time DeepFace API Classroom Analysis
 exports.analyzeClassroomDeepFace = async (req, res) => {
   try {
-    const { courseId, division, imagePreview, samplePhotoUrl } = req.body;
+    const { courseId, division, timeSlot, imagePreview, samplePhotoUrl } = req.body;
     const teacherId = req.user._id;
     const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
     const tenantAdminId = getTenantAdminId(req.user);
@@ -653,7 +668,16 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });
     }
 
-    const scheduledDivision = division || course.section || 'A';
+    const windowCheck = await checkAttendanceWindow(teacherId, courseId, timeSlot, division, actorType);
+    if (!windowCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: windowCheck.reason,
+        locked: true
+      });
+    }
+
+    const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
     ).select('name usn section division profileImage faceDescriptor').lean();

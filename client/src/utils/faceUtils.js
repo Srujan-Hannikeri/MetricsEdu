@@ -193,12 +193,13 @@ async function getRefinedFaceDescriptor(targetImg, det) {
 /**
  * Detect all faces in a portrait or group classroom photo and match against enrolled students
  */
-export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null) {
+export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null, timeSlot = null) {
   // 1. Try DeepFace Python REST API if configured & online
   try {
     const formData = new FormData();
     if (courseId) formData.append('courseId', courseId);
     if (division) formData.append('division', division);
+    if (timeSlot) formData.append('timeSlot', timeSlot);
 
     if (photoParam instanceof File) {
       formData.append('classroomPhoto', photoParam);
@@ -223,6 +224,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       };
     }
   } catch (err) {
+    if (err.status === 403 && err.data?.locked) throw err;
     console.warn('[DeepFace] Server API unavailable, running real-time neural vision:', err.message);
   }
 

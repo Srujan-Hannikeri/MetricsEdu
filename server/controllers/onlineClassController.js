@@ -2,12 +2,59 @@ const OnlineClass = require('../models/OnlineClass');
 const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const User = require('../models/User');
+const {
+  getStudentCohortFilter,
+  getTenantAdminId,
+  normalizeInstitutionType
+} = require('../config/institutions');
 
 // In-memory signaling cache for WebRTC offers, answers, and ice candidates
 // Format: classId -> [ { id, seq, from, to, type, data, timestamp } ]
 const signalQueues = new Map();
 const MAX_QUEUE_AGE_MS = 60 * 1000; // 1 minute signal retention
 let signalSequenceCounter = 1;
+
+function getStudentCourseFilter(user) {
+  const institutionType = normalizeInstitutionType(user.institutionType);
+  const tenantAdminId = getTenantAdminId(user);
+  const division = String(user.division || user.section || '').trim().toUpperCase();
+  if (!tenantAdminId || !division || !institutionType) return null;
+
+  if (institutionType === 'school' && !user.standard) return null;
+  if (institutionType === 'pu_college' && (!user.pucYear || !user.pucDept)) return null;
+  if ((institutionType === 'institute' || institutionType === 'diploma') &&
+      (!(user.branch || user.department) || !Number.isFinite(Number(user.semester)) || Number(user.semester) < 1)) {
+    return null;
+  }
+
+  return {
+    ...getStudentCohortFilter(user),
+    createdByAdmin: tenantAdminId
+  };
+}
+
+async function getStudentOnlineClassFilter(user) {
+  const courseFilter = getStudentCourseFilter(user);
+  if (!courseFilter) return null;
+
+  const courseIds = await Course.find(courseFilter).distinct('_id');
+  return {
+    course: { $in: courseIds },
+    division: String(user.division || user.section).trim().toUpperCase()
+  };
+}
+
+async function studentCanAccessOnlineClass(user, onlineClass) {
+  if (user.role !== 'student') return true;
+
+  const courseFilter = getStudentCourseFilter(user);
+  const studentDivision = String(user.division || user.section || '').trim().toUpperCase();
+  const classDivision = String(onlineClass.division || '').trim().toUpperCase();
+  if (!courseFilter || !studentDivision || classDivision !== studentDivision) return false;
+
+  const courseId = onlineClass.course?._id || onlineClass.course;
+  return Boolean(await Course.exists({ _id: courseId, ...courseFilter }));
+}
 
 // Periodic cleanup of stale signals
 setInterval(() => {
@@ -109,19 +156,17 @@ exports.getActiveClasses = async (req, res) => {
     const filter = { status: { $in: ['live', 'active'] } };
 
     if (user.role === 'student') {
-      const requestedDiv = req.query.division ? req.query.division.trim().toUpperCase() : null;
-      const userDiv = (user.division || user.section || '').trim().toUpperCase();
-      const divToMatch = requestedDiv || userDiv;
-
-      if (divToMatch) {
-        // Case-insensitive regex match for division (e.g. 'A', 'B', 'C')
-        filter.division = { $regex: new RegExp(`^${divToMatch}$`, 'i') };
+      const studentFilter = await getStudentOnlineClassFilter(user);
+      if (!studentFilter) {
+        return res.json({ success: true, classes: [], sessions: [], session: null });
       }
+      Object.assign(filter, studentFilter);
     } else if (user.role === 'teacher') {
       filter.teacher = user._id;
     }
 
     const liveClasses = await OnlineClass.find(filter)
+      .select('-chatMessages -raisedHands')
       .populate('course', 'code title department semester standard pucYear')
       .populate('teacher', 'name teacherId email profileImage')
       .sort({ startedAt: -1 })
@@ -154,6 +199,9 @@ exports.getClassDetails = async (req, res) => {
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
+    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+      return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
 
     return res.json({ success: true, onlineClass, session: onlineClass });
   } catch (err) {
@@ -173,6 +221,9 @@ exports.joinClass = async (req, res) => {
     const onlineClass = await OnlineClass.findById(classId);
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
+    if (!(await studentCanAccessOnlineClass(user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
     }
 
     if (onlineClass.status === 'ended') {
@@ -223,6 +274,15 @@ exports.sendSignal = async (req, res) => {
     const { to, type, payload } = req.body;
     const from = req.user._id.toString();
     const fromName = req.user.name;
+    const onlineClass = await OnlineClass.findById(classId)
+      .select('course division')
+      .lean();
+    if (!onlineClass) {
+      return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
+    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
+    }
 
     if (!signalQueues.has(classId)) {
       signalQueues.set(classId, []);
@@ -263,6 +323,15 @@ exports.getSignals = async (req, res) => {
     const userId = req.user._id.toString();
     const sinceSeq = parseInt(req.query.sinceSeq || '0', 10);
     const since = parseInt(req.query.since || '0', 10);
+    const onlineClass = await OnlineClass.findById(classId)
+      .select('course division')
+      .lean();
+    if (!onlineClass) {
+      return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
+    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
+    }
 
     const queue = signalQueues.get(classId) || [];
     // Deliver signals targeted to this user or to 'all', excluding self
@@ -299,6 +368,9 @@ exports.heartbeat = async (req, res) => {
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
+    if (!(await studentCanAccessOnlineClass(user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
+    }
 
     if (onlineClass.status === 'ended') {
       return res.json({
@@ -309,7 +381,7 @@ exports.heartbeat = async (req, res) => {
     }
 
     const now = new Date();
-    const classElapsedSeconds = Math.max(1, Math.round((now - new Date(onlineClass.startedAt)) / 1000));
+    const classElapsedSeconds = Math.max(0.001, (now - new Date(onlineClass.startedAt)) / 1000);
 
     let studentStats = null;
 
@@ -325,22 +397,23 @@ exports.heartbeat = async (req, res) => {
           usn: user.usn || user.rollNo || user.email,
           firstJoinedAt: now,
           lastSeenAt: now,
-          totalSecondsAttended: 10,
+          totalSecondsAttended: 0,
           attendancePercentage: 0,
           attendedEightyPercent: false
         });
         p = onlineClass.participants[onlineClass.participants.length - 1];
       } else {
         const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
-        const deltaSeconds = Math.min(15, Math.max(1, Math.round((now - lastSeen) / 1000)));
+        const deltaSeconds = Math.min(15, Math.max(0, (now - lastSeen) / 1000));
         p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
         p.lastSeenAt = now;
       }
 
       // Calculate live attendance percentage
-      const percentage = Math.min(100, Math.round((p.totalSecondsAttended / classElapsedSeconds) * 100));
+      const attendanceRatio = p.totalSecondsAttended / classElapsedSeconds;
+      const percentage = Math.min(100, Math.floor(attendanceRatio * 100));
       p.attendancePercentage = percentage;
-      p.attendedEightyPercent = percentage >= 80;
+      p.attendedEightyPercent = attendanceRatio >= 0.8;
 
       studentStats = {
         totalSecondsAttended: p.totalSecondsAttended,
@@ -381,6 +454,9 @@ exports.sendChatMessage = async (req, res) => {
     const onlineClass = await OnlineClass.findById(classId);
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
+    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
     }
 
     const chatMsg = {
@@ -430,6 +506,9 @@ exports.toggleRaiseHand = async (req, res) => {
     const onlineClass = await OnlineClass.findById(classId);
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
+    if (!(await studentCanAccessOnlineClass(user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
     }
 
     if (!onlineClass.raisedHands) {
@@ -492,6 +571,9 @@ exports.lowerHand = async (req, res) => {
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
+    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+      return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
+    }
 
     if (!onlineClass.raisedHands) {
       onlineClass.raisedHands = [];
@@ -543,7 +625,7 @@ exports.endClass = async (req, res) => {
     }
 
     const endedAt = new Date();
-    const totalDurationSeconds = Math.max(60, Math.round((endedAt - new Date(onlineClass.startedAt)) / 1000));
+    const totalDurationSeconds = Math.max(0.001, (endedAt - new Date(onlineClass.startedAt)) / 1000);
     const totalDurationMinutes = Math.round(totalDurationSeconds / 60);
 
     onlineClass.status = 'ended';
@@ -601,7 +683,7 @@ exports.endClass = async (req, res) => {
       const secondsAttended = participant ? (participant.totalSecondsAttended || 0) : 0;
       // Core 80% Rule: student must attain >= 80% of total class duration
       const attendedRatio = secondsAttended / totalDurationSeconds;
-      const attendancePercent = Math.min(100, Math.round(attendedRatio * 100));
+      const attendancePercent = Math.min(100, Math.floor(attendedRatio * 100));
       const isPresent = attendedRatio >= 0.8;
 
       if (participant) {
@@ -628,7 +710,7 @@ exports.endClass = async (req, res) => {
       if (!evaluatedIds.has(pId)) {
         const secondsAttended = p.totalSecondsAttended || 0;
         const attendedRatio = secondsAttended / totalDurationSeconds;
-        const attendancePercent = Math.min(100, Math.round(attendedRatio * 100));
+        const attendancePercent = Math.min(100, Math.floor(attendedRatio * 100));
         const isPresent = attendedRatio >= 0.8;
 
         p.attendancePercentage = attendancePercent;
@@ -722,12 +804,15 @@ exports.getPastClasses = async (req, res) => {
     if (user.role === 'teacher') {
       filter.teacher = user._id;
     } else if (user.role === 'student') {
-      const studentDiv = (user.division || user.section || 'A').toUpperCase().trim();
-      filter.division = studentDiv;
-      if (user.institutionType) filter.institutionType = user.institutionType;
+      const studentFilter = await getStudentOnlineClassFilter(user);
+      if (!studentFilter) {
+        return res.json({ success: true, classes: [], sessions: [] });
+      }
+      Object.assign(filter, studentFilter);
     }
 
     const pastClasses = await OnlineClass.find(filter)
+      .select('-chatMessages -raisedHands')
       .populate('course', 'code title')
       .populate('teacher', 'name teacherId')
       .sort({ startedAt: -1 })
