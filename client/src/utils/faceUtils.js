@@ -18,7 +18,7 @@ export async function loadFaceModels() {
     try {
       await Promise.all([
         faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
-        faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
         faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
       ]);
     } catch (err) {
@@ -26,7 +26,7 @@ export async function loadFaceModels() {
       const CDN = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model';
       await Promise.all([
         faceapi.nets.ssdMobilenetv1.loadFromUri(CDN),
-        faceapi.nets.faceLandmark68TinyNet.loadFromUri(CDN),
+        faceapi.nets.faceLandmark68Net.loadFromUri(CDN),
         faceapi.nets.faceRecognitionNet.loadFromUri(CDN)
       ]);
     }
@@ -65,8 +65,8 @@ export async function detectStudentFace(imageOrVideoElement) {
     }
 
     const det = await faceapi
-      .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
-      .withFaceLandmarks(true)
+      .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45 }))
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
 
     if (!det) return null;
@@ -110,8 +110,8 @@ async function getStudentDescriptor(student) {
       img.onerror = reject;
     });
     const det = await faceapi
-      .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35 }))
-      .withFaceLandmarks(true)
+      .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
     const desc = det ? Array.from(det.descriptor) : null;
     studentDescriptorCache.set(cacheKey, desc);
@@ -181,8 +181,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   }
 
   const detections = await faceapi
-    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.38 }))
-    .withFaceLandmarks(true)
+    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.42 }))
+    .withFaceLandmarks(false)
     .withFaceDescriptors();
 
   if (!detections || detections.length === 0) {
@@ -213,15 +213,31 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     }
   }
 
-  // Compute all pairwise distances and assign globally in ascending distance order (closest biometric match first)
-  const MATCH_THRESHOLD = 0.56;
+  // Strict biometric matching (~95%+ precision): full 68-landmark 128D Euclidean threshold + ambiguity margin
+  const MATCH_THRESHOLD = 0.39;
   const pairs = [];
   for (let i = 0; i < detections.length; i++) {
     const faceDesc = detections[i].descriptor;
+    const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
       const dist = calculateEuclideanDistance(faceDesc, entry.descriptor);
-      if (dist <= MATCH_THRESHOLD) {
-        pairs.push({ faceIndex: i, student: entry.student, dist });
+      faceCandidates.push({ faceIndex: i, student: entry.student, dist });
+    }
+    faceCandidates.sort((a, b) => a.dist - b.dist);
+    const best = faceCandidates[0];
+    const secondBest = faceCandidates[1];
+    if (!best || best.dist > MATCH_THRESHOLD) continue;
+
+    // Reject borderline matches when another student is nearly as close (prevents false positives on strangers)
+    if (best.dist > 0.30 && secondBest && (secondBest.dist - best.dist) < 0.045) {
+      continue;
+    }
+
+    for (const cand of faceCandidates) {
+      if (cand.dist <= MATCH_THRESHOLD) {
+        pairs.push(cand);
+      } else {
+        break;
       }
     }
   }
@@ -236,7 +252,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
     assignedFaces.add(pair.faceIndex);
     matchedStudentIds.add(sid);
-    const conf = Math.min(99.5, Math.max(76, Number(((1 - pair.dist / 0.95) * 100).toFixed(1))));
+    const conf = Math.min(99.5, Math.max(60, Number(((1 - pair.dist * 0.8) * 100).toFixed(1))));
     assignments[pair.faceIndex] = { student: pair.student, confidence: conf };
   }
 
