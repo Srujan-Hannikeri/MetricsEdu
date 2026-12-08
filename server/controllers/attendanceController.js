@@ -45,13 +45,7 @@ function getCourseRosterFilter(course, tenantAdminId, institutionType, division)
 
   const section = (division || course.section || '').toUpperCase();
   if (section) {
-    filter.section = section;
     filter.division = section;
-  }
-  if (course.enrolledStudents?.length) {
-    filter._id = {
-      $in: course.enrolledStudents.map(student => student._id || student)
-    };
   }
   return filter;
 }
@@ -170,7 +164,7 @@ exports.getCourseStudents = async (req, res) => {
       _id: courseId,
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    }).select('code title section branch semester standard pucYear pucDept createdByAdmin teacher enrolledStudents').lean();
+    }).select('code title section branch semester standard pucYear pucDept createdByAdmin teacher').lean();
 
     if (!course) {
       return res.status(404).json({ success: false, message: 'Course not found' });
@@ -240,7 +234,7 @@ exports.processClassroomAttendance = async (req, res) => {
       teacher: teacherId,
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    }).select('section branch semester standard pucYear pucDept enrolledStudents').lean();
+    }).select('section branch semester standard pucYear pucDept').lean();
     if (!course) {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course in your institution.' });
     }
@@ -653,7 +647,7 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
       teacher: teacherId,
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
-    }).select('section branch semester standard pucYear pucDept enrolledStudents').lean();
+    }).select('section branch semester standard pucYear pucDept').lean();
 
     if (!course) {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });

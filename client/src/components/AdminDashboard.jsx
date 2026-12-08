@@ -439,17 +439,18 @@ export default function AdminDashboard({ user }) {
   const handleAddSubject = async (e) => {
     e.preventDefault();
     if (!activeSemConfig) { showBanner('Create a semester configuration first.', 'error'); return; }
+    if (selectedDivisions.length === 0) { showBanner('Select at least one division for this subject.', 'error'); return; }
     if (!subjectForm.code || !subjectForm.title) { showBanner('Subject code and title are required.', 'error'); return; }
     setSavingSubject(true);
     try {
-      const d = await api.addSubjectsToSemester(activeSemConfig._id, [{
+      await api.addSubjectsToSemester(activeSemConfig._id, selectedDivisions.map(division => ({
         code: subjectForm.code,
         title: subjectForm.title,
         semesterHours: Number(subjectForm.semesterHours) || 60,
-        division: selectedSubjectDivision,
-        teacherId: subjectForm.teacherId || null
-      }]);
-      showBanner(`Subject "${subjectForm.title}" added.`);
+        division,
+        teacherId: division === selectedSubjectDivision ? subjectForm.teacherId || null : null
+      })));
+      showBanner(`Subject "${subjectForm.title}" added to Divisions ${selectedDivisions.join(', ')}.`);
       setSubjectForm({ code: '', title: '', semesterHours: 60, teacherId: '' });
       loadSemesterConfigs();
     } catch (e) { showBanner(e.message, 'error'); }
@@ -1125,7 +1126,7 @@ export default function AdminDashboard({ user }) {
               )}
             </div>
             <p className="text-xs text-slate-400">
-              Subjects and course codes are semester-wide and shared by the selected divisions; do not add a division to the subject name or code. Enter total teaching hours for the semester. The timetable spreads them across Mon–Sat using 1-hour classes (up to 2 hours when needed).
+              Add each subject once to apply the same code, title, and semester hours to every selected division. Assign teachers separately for each division. The timetable spreads hours across Mon–Sat using 1-hour classes (up to 2 hours when needed).
             </p>
 
             <div className="rounded-2xl bg-[#040d1a] border border-[#133966] p-4">
@@ -1133,9 +1134,13 @@ export default function AdminDashboard({ user }) {
               <div className="flex flex-wrap gap-2">
                 {DIVISIONS.map(div => (
                   <button key={div} type="button" onClick={() => {
-                    setSelectedDivisions(prev =>
-                      prev.includes(div) ? prev.filter(value => value !== div) : [...prev, div]
-                    );
+                    const nextDivisions = selectedDivisions.includes(div)
+                      ? selectedDivisions.filter(value => value !== div)
+                      : [...selectedDivisions, div];
+                    setSelectedDivisions(nextDivisions);
+                    if (nextDivisions.length > 0 && !nextDivisions.includes(selectedSubjectDivision)) {
+                      setSelectedSubjectDivision(nextDivisions[0]);
+                    }
                   }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${selectedDivisions.includes(div)
                       ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]'
@@ -1145,14 +1150,14 @@ export default function AdminDashboard({ user }) {
                 ))}
               </div>
               <label className="block mt-4 max-w-xs">
-                <span className="text-xs font-semibold text-slate-300 mb-1 block">Configure subjects and teachers for division</span>
+                <span className="text-xs font-semibold text-slate-300 mb-1 block">Configure teacher for division</span>
                 <select value={selectedSubjectDivision} onChange={event => setSelectedSubjectDivision(event.target.value)}
                   className="w-full bg-[#071b34] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]">
                   {DIVISIONS.map(div => <option key={div} value={div}>Division {div}</option>)}
                 </select>
               </label>
               <div className="text-[10px] text-slate-400 mt-2">
-                Teacher assignments are saved only for Division {selectedSubjectDivision}; the subject code and name stay the same across divisions.
+                Subjects and hours apply to all selected divisions. Teacher assignments apply only to Division {selectedSubjectDivision}.
               </div>
             </div>
 
@@ -1178,7 +1183,7 @@ export default function AdminDashboard({ user }) {
                   className="w-full bg-[#071b34] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]" />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-300 mb-1 block">Assign Teacher</label>
+                <label className="text-xs font-semibold text-slate-300 mb-1 block">Teacher for Division {selectedSubjectDivision}</label>
                 <select value={subjectForm.teacherId} onChange={e => setSubjectForm(p => ({ ...p, teacherId: e.target.value }))}
                   className="w-full bg-[#071b34] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]">
                   <option value="">— Select —</option>
@@ -1189,7 +1194,7 @@ export default function AdminDashboard({ user }) {
               <div className="sm:col-span-2 lg:col-span-5 flex gap-2">
                 <button type="submit" disabled={savingSubject}
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black disabled:opacity-50 flex items-center justify-center gap-1.5">
-                  <Plus className="w-3.5 h-3.5" /> {savingSubject ? 'Adding...' : 'Add Subject'}
+                  <Plus className="w-3.5 h-3.5" /> {savingSubject ? 'Adding...' : `Add to ${selectedDivisions.length} division${selectedDivisions.length === 1 ? '' : 's'}`}
                 </button>
               </div>
             </form>
