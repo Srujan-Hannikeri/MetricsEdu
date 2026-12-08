@@ -89,8 +89,29 @@ exports.getStudentDashboard = async (req, res) => {
     const courses = await Course.find(courseFilter)
       .select('code title teacher')
       .populate('teacher', 'name teacherId email')
+      .sort({ createdAt: 1, _id: 1 })
       .lean();
     const courseIds = courses.map(course => course._id);
+    const subjectsByIdentity = new Map();
+    for (const course of courses) {
+      const code = String(course.code || '').trim().toUpperCase();
+      const title = String(course.title || '').trim().replace(/\s+/g, ' ');
+      const identity = `${code}|${title.toLowerCase()}`;
+      let subject = subjectsByIdentity.get(identity);
+      if (!subject) {
+        subject = {
+          courseId: course._id,
+          code,
+          title,
+          teacher: course.teacher,
+          courseIds: []
+        };
+        subjectsByIdentity.set(identity, subject);
+      } else if (!subject.teacher && course.teacher) {
+        subject.teacher = course.teacher;
+      }
+      subject.courseIds.push(course._id.toString());
+    }
 
     // Find all attendance sessions containing this student
     const sessions = await AttendanceSession.find({
@@ -110,10 +131,17 @@ exports.getStudentDashboard = async (req, res) => {
       .lean();
 
     // Compute subject-wise attendance breakdown
-    const subjectBreakdown = courses.map(course => {
-      const courseSessions = sessions.filter(
-        s => s.course && s.course._id.toString() === course._id.toString()
-      );
+    const sessionsByCourse = new Map();
+    for (const session of sessions) {
+      const courseId = session.course?._id.toString();
+      if (!courseId) continue;
+      const courseSessions = sessionsByCourse.get(courseId) || [];
+      courseSessions.push(session);
+      sessionsByCourse.set(courseId, courseSessions);
+    }
+
+    const subjectBreakdown = Array.from(subjectsByIdentity.values()).map(subject => {
+      const courseSessions = subject.courseIds.flatMap(courseId => sessionsByCourse.get(courseId) || []);
       const totalHeld = courseSessions.length;
       let totalAttended = 0;
 
@@ -127,10 +155,10 @@ exports.getStudentDashboard = async (req, res) => {
       const percentage = totalHeld > 0 ? Math.round((totalAttended / totalHeld) * 100) : null;
 
       return {
-        courseId: course._id,
-        code: course.code,
-        title: course.title,
-        teacher: course.teacher ? course.teacher.name : 'Faculty Member',
+        courseId: subject.courseId,
+        code: subject.code,
+        title: subject.title,
+        teacher: subject.teacher ? subject.teacher.name : 'Faculty Member',
         totalHeld,
         totalAttended,
         totalAbsent: totalHeld - totalAttended,
