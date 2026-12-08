@@ -24,6 +24,7 @@ export default function DeveloperPortal({ onExit }) {
   // ID Generator state
   const [genIdType, setGenIdType] = useState('student');
   const [genInstCode, setGenInstCode] = useState('MS');
+  const [selectedInstId, setSelectedInstId] = useState('');
   const [genDeptCode, setGenDeptCode] = useState('CS');
   const [genYear, setGenYear] = useState('25');
   const [genStartNum, setGenStartNum] = useState(1);
@@ -555,7 +556,7 @@ export default function DeveloperPortal({ onExit }) {
                   <UserCheck className="h-4 w-4 text-emerald-400" />
                 </div>
                 <p className="mt-2 text-2xl font-black text-white">{metricsData.totals?.activeUsers ?? '—'}</p>
-                <p className="mt-0.5 text-[10px] text-emerald-400/70">Users in active status</p>
+                <p className="mt-0.5 text-[10px] text-emerald-400/70">Active in last 15 min</p>
               </div>
             </div>
 
@@ -729,27 +730,38 @@ export default function DeveloperPortal({ onExit }) {
                   <input
                     type="text"
                     value={genInstCode}
-                    onChange={e => setGenInstCode(e.target.value.toUpperCase().slice(0, 2))}
+                    onChange={e => {
+                      setSelectedInstId('');
+                      setGenInstCode(e.target.value.toUpperCase().slice(0, 2));
+                    }}
                     placeholder="e.g. MS"
                     maxLength={2}
                     className="w-24 font-mono font-bold uppercase rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white text-center focus:border-[#00a896] focus:outline-none"
                   />
                   <select
-                    value={genInstCode}
+                    value={selectedInstId}
                     onChange={e => {
-                      if (e.target.value === '__ADD_NEW__') {
+                      const val = e.target.value;
+                      if (val === '__ADD_NEW__') {
                         setShowAddInstModal(true);
                         return;
                       }
-                      setGenInstCode(e.target.value);
+                      setSelectedInstId(val);
+                      const chosen = metricsData.institutions?.find(inst => String(inst.id) === String(val));
+                      if (chosen) {
+                        const hasAdCode = /^AD[A-Z]{2}\d+/i.test(chosen.adminId || '');
+                        const code = (hasAdCode ? chosen.adminId.slice(2, 4) : handleAutoCode(chosen.institutionName)).toUpperCase();
+                        setGenInstCode(code);
+                      }
                     }}
                     className="flex-1 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-slate-300 focus:outline-none"
                   >
                     <option value="">Quick select from registered campus...</option>
                     {metricsData.institutions?.map(inst => {
-                      const code = (inst.adminId?.slice(2, 4) || handleAutoCode(inst.institutionName)).toUpperCase();
+                      const hasAdCode = /^AD[A-Z]{2}\d+/i.test(inst.adminId || '');
+                      const code = (hasAdCode ? inst.adminId.slice(2, 4) : handleAutoCode(inst.institutionName)).toUpperCase();
                       return (
-                        <option key={inst.id} value={code}>
+                        <option key={inst.id} value={inst.id}>
                           {inst.institutionName} ({code})
                         </option>
                       );

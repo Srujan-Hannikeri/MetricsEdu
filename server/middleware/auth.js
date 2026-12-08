@@ -49,8 +49,8 @@ const requireAuth = async (req, res, next) => {
       });
     }
 
-    // Refresh lastActiveAt at most once per hour to avoid extra DB writes
-    if (!user.lastActiveAt || now - lastActiveMs > 60 * 60 * 1000) {
+    // Refresh lastActiveAt at most once per minute for accurate active-user tracking
+    if (!user.lastActiveAt || now - lastActiveMs > 60 * 1000) {
       User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date(now) } }).catch(() => {});
     }
 

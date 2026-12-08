@@ -3,7 +3,7 @@ import {
   ShieldCheck, Users, School, GraduationCap, BookOpen,
   BarChart3, CheckCircle2, XCircle, Plus, Sparkles, RefreshCw, Eye,
   Calendar, Clock, LayoutGrid, UserPlus, Lock, Unlock, ArrowRight, Trash2, Edit3,
-  FileText, FileSpreadsheet, Download, Camera, UserCheck, ChevronRight, Settings,
+  FileText, FileSpreadsheet, Download, Camera, UserCheck, ChevronRight,
   Building2, Layers, Tag, AlertTriangle, Megaphone, Award
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
@@ -79,7 +79,13 @@ function getSemesterSubjectGroups(subjects) {
 }
 
 export default function AdminDashboard({ user }) {
-  const [activePage, setActivePage] = useState(() => getSavedTab(user?.role, 'overview'));
+  const [activePage, setActivePage] = useState(() => {
+    const savedTab = getSavedTab(user?.role, 'overview');
+    return savedTab === 'schedule-setup' ? 'timetable' : savedTab;
+  });
+  const [editingTimetableSetup, setEditingTimetableSetup] = useState(
+    () => getSavedTab(user?.role, 'overview') === 'schedule-setup'
+  );
   const [stats, setStats] = useState(null);
   const [loadingStats, setLoadingStats] = useState(true);
   const [banner, setBanner] = useState({ type: '', msg: '' });
@@ -136,6 +142,7 @@ export default function AdminDashboard({ user }) {
 
   // ── Timetable state ───────────────────────────────────────────────────────
   const [timetables, setTimetables] = useState([]);
+  const [cohortHasTimetable, setCohortHasTimetable] = useState(null);
   const [loadingTimetable, setLoadingTimetable] = useState(false);
   const [generatingTimetable, setGeneratingTimetable] = useState(false);
   const [showTimetableModal, setShowTimetableModal] = useState(false);
@@ -268,7 +275,13 @@ export default function AdminDashboard({ user }) {
   useEffect(() => {
     const handleNav = (e) => {
       if (e.detail?.tab) {
-        setActivePage(e.detail.tab);
+        const nextTab = e.detail.tab;
+        if (nextTab === 'schedule-setup') {
+          setEditingTimetableSetup(true);
+          setActivePage('timetable');
+        } else {
+          setActivePage(nextTab);
+        }
         setBanner({ type: '', msg: '' });
       }
     };
@@ -282,7 +295,7 @@ export default function AdminDashboard({ user }) {
   }, [activePage, user?.role]);
 
   useEffect(() => {
-    if (activePage === 'timetable' || activePage === 'schedule-setup') {
+    if (activePage === 'timetable') {
       loadSemesterConfigs();
       loadTimetable(selectedTimetableDiv);
     }
@@ -290,19 +303,24 @@ export default function AdminDashboard({ user }) {
 
   const loadTimetable = async (div) => {
     setLoadingTimetable(true);
+    setCohortHasTimetable(null);
     try {
-      // Always pass semester + branch so query is scoped correctly
       const semParam   = hasBranchSem ? selectedSemester : null;
       const branchParam = hasBranchSem ? selectedBranch : null;
       const stdParam   = isSchool ? selectedStandard : null;
 
       const d = await api.getTimetables(
-        div, semParam, null, branchParam, stdParam, institutionMode,
+        null, semParam, null, branchParam, stdParam, institutionMode,
         isPUC ? selectedPucYear : null,
         isPUC ? selectedPucDept : null
       );
-      setTimetables(d.slots || []);
-    } catch (e) { console.error('loadTimetable error:', e); }
+      const cohortSlots = d.slots || [];
+      setTimetables(cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === div));
+      setCohortHasTimetable(cohortSlots.length > 0);
+    } catch (e) {
+      console.error('loadTimetable error:', e);
+      setCohortHasTimetable(null);
+    }
     finally { setLoadingTimetable(false); }
   };
 
@@ -482,7 +500,15 @@ export default function AdminDashboard({ user }) {
         res.warnings?.length ? `${res.message} ${res.warnings.join(' ')}` : res.message,
         res.warnings?.length ? 'error' : 'success'
       );
-      loadTimetable(selectedTimetableDiv);
+      if (res.slots?.length > 0) {
+        const firstGeneratedDivision = selectedDivisions[0];
+        setSelectedTimetableDiv(firstGeneratedDivision);
+        setCohortHasTimetable(true);
+        setEditingTimetableSetup(false);
+        await loadTimetable(firstGeneratedDivision);
+      } else {
+        await loadTimetable(selectedTimetableDiv);
+      }
       loadStats();
     } catch (e) { showBanner(e.message, 'error'); }
     finally { setGeneratingTimetable(false); }
@@ -710,7 +736,7 @@ export default function AdminDashboard({ user }) {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-6">
             {[
-              { page: 'schedule-setup', icon: Settings, color: 'text-[#00C49F]', title: 'Schedule Setup Wizard', desc: 'Step 1: Set semester dates → Step 2: Add subjects → Step 3: Auto-generate timetable for all divisions.' },
+              { page: 'timetable', icon: Calendar, color: 'text-[#00C49F]', title: 'Timetable Setup & Viewer', desc: 'Set semester dates and subjects, generate schedules, and manage your timetable in one place.' },
               { page: 'divisions', icon: Users, color: 'text-[#38bdf8]', title: 'Student Division Allocator', desc: 'Auto-split students into Div A, B, C by class strength. Manual overrides anytime.' },
               { page: 'faculty-tracker', icon: School, color: 'text-amber-400', title: 'Faculty Location Tracker', desc: 'See every teacher in real time — whether in class or in cabin, which subject, division, branch and semester.' }
             ].map(c => {
@@ -757,11 +783,23 @@ export default function AdminDashboard({ user }) {
       )}
 
       {/* ====================================================================
-          PAGE: SCHEDULE SETUP WIZARD
+          PAGE: TIMETABLE SETUP
           Hierarchy: Branch → Sem → Date config → Add Subjects → Generate
       ==================================================================== */}
-      {activePage === 'schedule-setup' && (
+      {activePage === 'timetable' && (editingTimetableSetup || cohortHasTimetable === false) && (
         <div className="space-y-6">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">Timetable Setup</h2>
+              <p className="text-xs text-slate-400 mt-1">Configure dates and subjects, then generate the timetable.</p>
+            </div>
+            {editingTimetableSetup && cohortHasTimetable && (
+              <button onClick={() => setEditingTimetableSetup(false)}
+                className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-slate-300 text-xs font-bold border border-[#133966] hover:border-[#00C49F] hover:text-white">
+                Back to Timetable
+              </button>
+            )}
+          </div>
 
           {/* Step 0: Hierarchy selector */}
           <div className="bg-[#071b34]/95 border border-[#133966] rounded-3xl p-6 shadow-xl space-y-4">
@@ -1217,7 +1255,7 @@ export default function AdminDashboard({ user }) {
             </button>
 
             <p className="text-[11px] text-slate-500 text-center">
-              After generation, view the result in the <strong className="text-slate-300">Timetable</strong> tab.
+              After generation, the setup closes and your timetable appears here.
             </p>
           </div>
         </div>
@@ -1226,7 +1264,7 @@ export default function AdminDashboard({ user }) {
       {/* ====================================================================
           PAGE: TIMETABLE VIEWER
       ==================================================================== */}
-      {activePage === 'timetable' && (
+      {activePage === 'timetable' && !editingTimetableSetup && cohortHasTimetable !== false && (
         <div className="bg-[#071b34]/95 border border-[#133966] rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-xl space-y-4 sm:space-y-6">
 
           {/* Selectors — institution-aware */}
@@ -1307,9 +1345,9 @@ export default function AdminDashboard({ user }) {
                 className="flex-1 sm:flex-none justify-center px-3 py-2 rounded-xl bg-[#0b2444] hover:bg-[#133966] text-[#00C49F] border border-[#00a896]/30 text-xs font-bold flex items-center gap-1">
                 <Plus className="w-4 h-4" /> Add Slot
               </button>
-              <button onClick={() => setActivePage('schedule-setup')}
+              <button onClick={() => setEditingTimetableSetup(true)}
                 className="flex-1 sm:flex-none justify-center px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-xs flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" /> Auto-Generate
+                <Edit3 className="w-3.5 h-3.5" /> Edit Setup
               </button>
             </div>
           </div>
@@ -1328,9 +1366,9 @@ export default function AdminDashboard({ user }) {
                 No schedule exists for{hasBranchSem ? ` ${selectedBranch} — Semester ${selectedSemester}` : isSchool ? ` ${selectedStandard}` : ''}, Division {selectedTimetableDiv}.
               </div>
               <div className="flex items-center justify-center gap-3 pt-2">
-                <button onClick={() => setActivePage('schedule-setup')}
+                <button onClick={() => setEditingTimetableSetup(true)}
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" /> Go to Schedule Setup
+                  <Edit3 className="w-3.5 h-3.5" /> Edit Setup
                 </button>
                 <button onClick={() => loadTimetable(selectedTimetableDiv)}
                   className="px-4 py-2 rounded-xl bg-[#0b2444] text-slate-300 text-xs font-bold border border-[#133966] flex items-center gap-1.5">

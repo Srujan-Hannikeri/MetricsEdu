@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Video, BookOpen, Camera, Award, TrendingUp, Calendar,
-  Megaphone, Clock, ShieldCheck, Layers, Users, School,
+  Megaphone, Clock, ShieldCheck, Users, School,
   UserCheck, LogOut, Bug, ChevronRight, X
 } from 'lucide-react';
 
@@ -49,7 +49,6 @@ export default function Sidebar({
           { id: 'overview', label: 'Executive Overview', desc: 'Institutional KPIs & metrics', icon: ShieldCheck },
           { id: 'online-class', label: 'Online Class', desc: 'Virtual classroom tracking', icon: Video },
           { id: 'timetable', label: 'Timetable Master', desc: 'Matrix allocation & periods', icon: Calendar },
-          { id: 'schedule-setup', label: 'Schedule Setup', desc: 'Semesters, branches & subjects', icon: Layers },
           { id: 'divisions', label: 'Division Allocator', desc: 'Student batch allocation', icon: Users },
           { id: 'faculty-tracker', label: 'Faculty Tracker', desc: 'Live teacher status & periods', icon: School },
           { id: 'courses', label: 'Courses Directory', desc: 'Curriculum & subject codes', icon: BookOpen },

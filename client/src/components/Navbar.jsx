@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { 
   ShieldCheck, GraduationCap, School, LogOut, Sparkles, UserCheck, 
   X, Mail, User, BookOpen, CheckCircle2, ChevronRight, Clock, Bug,
-  Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Layers, Users
+  Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Users
 } from 'lucide-react';
 
 // Live clock hook
@@ -100,7 +100,6 @@ export default function Navbar({ user, onLogout, onOpenFeedback, onToggleMobileM
         { id: 'overview', label: 'Institutional Overview', desc: 'Analytics & attendance rates', icon: ShieldCheck, color: 'text-rose-400 bg-rose-500/15 border-rose-500/30' },
         { id: 'online-class', label: 'Online Classes Monitor', desc: 'Active virtual lectures & stats', icon: Video, color: 'text-purple-400 bg-purple-500/15 border-purple-500/30' },
         { id: 'timetable', label: 'Timetable Matrix', desc: 'Edit & allocate classes', icon: Calendar, color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30' },
-        { id: 'schedule-setup', label: 'Schedule Setup', desc: 'Semesters, branches & dates', icon: Layers, color: 'text-blue-400 bg-blue-500/15 border-blue-500/30' },
         { id: 'divisions', label: 'Divisions Allocator', desc: 'Manage section division lists', icon: Users, color: 'text-teal-400 bg-teal-500/15 border-teal-500/30' },
         { id: 'faculty-tracker', label: 'Faculty Tracker', desc: 'Lecturer live locations & gaps', icon: School, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
         { id: 'courses', label: 'Department Courses', desc: 'Curriculum & subject codes', icon: BookOpen, color: 'text-amber-400 bg-amber-500/15 border-amber-500/30' },

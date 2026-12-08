@@ -91,8 +91,15 @@ exports.requireDevAuth = async (req, res, next) => {
 exports.getPlatformMetrics = async (req, res) => {
   try {
     // 1. Find all tenant admins (institution owners)
+    const activeWindowCutoff = new Date(Date.now() - 15 * 60 * 1000);
+    const activeFilter = {
+      isActive: true,
+      currentSessionId: { $ne: null },
+      lastActiveAt: { $gte: activeWindowCutoff }
+    };
+
     const adminOwners = await User.find({ role: 'admin', createdByAdmin: null })
-      .select('name email adminId institutionType institutionName createdAt isActive')
+      .select('name email adminId institutionType institutionName createdAt isActive currentSessionId lastActiveAt')
       .sort({ createdAt: -1 })
       .lean();
 
@@ -102,8 +109,14 @@ exports.getPlatformMetrics = async (req, res) => {
         const [students, teachers, activeCount] = await Promise.all([
           User.countDocuments({ createdByAdmin: admin._id, role: 'student' }),
           User.countDocuments({ createdByAdmin: admin._id, role: 'teacher' }),
-          User.countDocuments({ createdByAdmin: admin._id, isActive: true })
+          User.countDocuments({ createdByAdmin: admin._id, ...activeFilter })
         ]);
+        const adminOnline = Boolean(
+          admin.isActive &&
+          admin.currentSessionId &&
+          admin.lastActiveAt &&
+          new Date(admin.lastActiveAt) >= activeWindowCutoff
+        );
 
         return {
           id: admin._id,
@@ -116,7 +129,7 @@ exports.getPlatformMetrics = async (req, res) => {
           isActive: admin.isActive,
           studentCount: students,
           teacherCount: teachers,
-          activeCount: activeCount + (admin.isActive ? 1 : 0),
+          activeCount: activeCount + (adminOnline ? 1 : 0),
           totalUsers: students + teachers + 1
         };
       })
@@ -127,7 +140,7 @@ exports.getPlatformMetrics = async (req, res) => {
       User.countDocuments(),
       User.countDocuments({ role: 'student' }),
       User.countDocuments({ role: 'teacher' }),
-      User.countDocuments({ isActive: true })
+      User.countDocuments(activeFilter)
     ]);
 
     return res.json({
