@@ -176,7 +176,9 @@ async function getRefinedFaceDescriptor(targetImg, det) {
     const ctx = cropCanvas.getContext('2d');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
+    ctx.filter = 'contrast(1.12) brightness(1.03)';
     ctx.drawImage(targetImg, sx, sy, sw, sh, 0, 0, 224, 224);
+    ctx.filter = 'none';
 
     const refined = await faceapi
       .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
@@ -246,10 +248,17 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     }
   }
 
-  const detections = await faceapi
-    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.55 }))
+  const rawDetections = await faceapi
+    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45 }))
     .withFaceLandmarks(false)
     .withFaceDescriptors();
+
+  // Filter out non-face false positives (e.g. tiny artifacts or extreme aspect ratios)
+  const detections = (rawDetections || []).filter(det => {
+    const b = det.detection.box;
+    const ratio = b.width / Math.max(1, b.height);
+    return b.width >= 20 && b.height >= 20 && ratio >= 0.5 && ratio <= 1.5;
+  });
 
   if (!detections || detections.length === 0) {
     return {
@@ -284,11 +293,14 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     detections.map(det => getRefinedFaceDescriptor(targetImg, det))
   );
 
-  // Balanced biometric matching: full 68-landmark 128D + multi-view min-distance + borderline margin guard
-  const MATCH_THRESHOLD = 0.49;
+  // Adaptive biometric matching: strict on large clear portraits (0.45), tolerant on small/blurred group faces (0.53)
   const pairs = [];
   for (let i = 0; i < detections.length; i++) {
     const faceDesc = refinedDescriptors[i];
+    const box = detections[i].detection.box;
+    const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
+    const faceThreshold = isSmallOrBlurred ? 0.53 : 0.45;
+
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
       let bestStudentDist = Infinity;
@@ -296,20 +308,21 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         const dist = calculateEuclideanDistance(faceDesc, refDesc);
         if (dist < bestStudentDist) bestStudentDist = dist;
       }
-      faceCandidates.push({ faceIndex: i, student: entry.student, dist: bestStudentDist });
+      faceCandidates.push({ faceIndex: i, student: entry.student, dist: bestStudentDist, threshold: faceThreshold });
     }
     faceCandidates.sort((a, b) => a.dist - b.dist);
     const best = faceCandidates[0];
     const secondBest = faceCandidates[1];
-    if (!best || best.dist > MATCH_THRESHOLD) continue;
+    if (!best || best.dist > faceThreshold) continue;
 
     // Reject weak borderline matches when another student is nearly as close (prevents false positives on strangers)
-    if (best.dist > 0.42 && secondBest && (secondBest.dist - best.dist) < 0.025) {
+    const marginGate = isSmallOrBlurred ? 0.46 : 0.40;
+    if (best.dist > marginGate && secondBest && (secondBest.dist - best.dist) < 0.02) {
       continue;
     }
 
     for (const cand of faceCandidates) {
-      if (cand.dist <= MATCH_THRESHOLD) {
+      if (cand.dist <= faceThreshold) {
         pairs.push(cand);
       } else {
         break;
@@ -327,7 +340,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
     assignedFaces.add(pair.faceIndex);
     matchedStudentIds.add(sid);
-    const conf = Math.min(99.5, Math.max(78, Number((100 - (pair.dist / MATCH_THRESHOLD) * 22).toFixed(1))));
+    const conf = Math.min(99.5, Math.max(78, Number((100 - (pair.dist / pair.threshold) * 22).toFixed(1))));
     assignments[pair.faceIndex] = { student: pair.student, confidence: conf };
   }
 
