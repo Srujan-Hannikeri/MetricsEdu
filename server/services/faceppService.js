@@ -528,6 +528,82 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   };
 }
 
+/**
+ * Automatically detect a student's face, bind their user_id, and add them to all
+ * matching course FaceSets in Face++ whenever they register or update their photo.
+ */
+async function enrollStudentInFaceSets(student, photoInput, courseIds = []) {
+  if (!hasApiCredentials() || !photoInput) {
+    return { faceppToken: '', enrolledCourseCount: 0 };
+  }
+
+  const faces = await detect(photoInput);
+  if (!faces || faces.length === 0) {
+    throw new Error('No human face detected in the photo. Please upload a clear front-facing portrait.');
+  }
+
+  const faceToken = faces[0].face_token;
+  const studentIdStr = student._id.toString();
+
+  // Bind student._id as user_id on the face_token
+  await callFacePP('/facepp/v3/face/setuserid', {
+    face_token: faceToken,
+    user_id: studentIdStr
+  });
+
+  const division = (student.division || student.section || 'A').toUpperCase();
+  let enrolledCourseCount = 0;
+
+  for (const cid of courseIds) {
+    const outerId = `metricsedu_${cid.toString()}_${division}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    try {
+      if (!faceSetReady.has(outerId)) {
+        try {
+          await callFacePP('/facepp/v3/faceset/create', {
+            outer_id: outerId,
+            display_name: outerId
+          });
+          faceSetReady.add(outerId);
+        } catch (createErr) {
+          if (createErr.message.includes('FACESET_EXIST')) {
+            faceSetReady.add(outerId);
+          } else {
+            throw createErr;
+          }
+        }
+      }
+
+      // Remove old token from FaceSet if the student is updating their photo
+      if (student.faceppToken && student.faceppToken !== faceToken) {
+        await callFacePP('/facepp/v3/faceset/removeface', {
+          outer_id: outerId,
+          face_tokens: student.faceppToken
+        }).catch(() => {});
+        const cachedSet = faceSetTokenCache.get(outerId);
+        if (cachedSet) cachedSet.delete(student.faceppToken);
+      }
+
+      await callFacePP('/facepp/v3/faceset/addface', {
+        outer_id: outerId,
+        face_tokens: faceToken
+      });
+
+      let cachedSet = faceSetTokenCache.get(outerId);
+      if (!cachedSet) {
+        cachedSet = new Set();
+        faceSetTokenCache.set(outerId, cachedSet);
+      }
+      cachedSet.add(faceToken);
+      enrolledCourseCount++;
+      await sleep(200);
+    } catch (err) {
+      console.warn(`[Face++] Failed adding student to FaceSet ${outerId}:`, err.message);
+    }
+  }
+
+  return { faceppToken: faceToken, enrolledCourseCount };
+}
+
 module.exports = {
   FACEPP_API_KEY,
   FACEPP_API_SECRET,
@@ -535,5 +611,6 @@ module.exports = {
   hasApiCredentials,
   detect,
   compare,
+  enrollStudentInFaceSets,
   matchClassroomPhoto
 };

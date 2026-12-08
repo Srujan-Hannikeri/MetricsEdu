@@ -29,13 +29,24 @@ exports.registerFace = async (req, res) => {
       parsedDescriptor = faceDescriptor;
     }
 
-    // Verify face presence using Face++ API
+    // Detect face via Face++ and automatically enroll into all matching course FaceSets
     let faceppToken = '';
-    const photoInput = req.file ? profileImagePath : (facePhotoBase64 || profileImagePath);
+    const photoInput = req.file?.buffer || facePhotoBase64 || profileImagePath;
     if (photoInput) {
-      const faces = await faceppService.detect(photoInput);
-      if (faces && faces.length > 0) {
-        faceppToken = faces[0].face_token || '';
+      const studentDoc = await User.findById(studentId).lean();
+      if (studentDoc) {
+        const division = (studentDoc.division || studentDoc.section || 'A').toUpperCase();
+        const cohortCourses = await Course.find({
+          ...getStudentCohortFilter(studentDoc),
+          createdByAdmin: studentDoc.createdByAdmin,
+          section: division
+        })
+          .select('_id')
+          .lean();
+        const courseIds = cohortCourses.map(c => c._id);
+
+        const enrolled = await faceppService.enrollStudentInFaceSets(studentDoc, photoInput, courseIds);
+        faceppToken = enrolled.faceppToken || '';
         confidenceScore = 99;
       }
     }
@@ -61,8 +72,7 @@ exports.registerFace = async (req, res) => {
 
     return res.json({
       success: true,
-      engine: 'Face++',
-      message: 'Facial recognition profile registered successfully with Face++ API!',
+      message: 'Facial recognition profile registered and synced to class dataset!',
       user: updatedStudent.toSafeObject()
     });
   } catch (error) {
