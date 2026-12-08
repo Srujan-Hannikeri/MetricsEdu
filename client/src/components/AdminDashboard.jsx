@@ -145,6 +145,7 @@ export default function AdminDashboard({ user }) {
   const [cohortHasTimetable, setCohortHasTimetable] = useState(null);
   const [loadingTimetable, setLoadingTimetable] = useState(false);
   const [generatingTimetable, setGeneratingTimetable] = useState(false);
+  const timetableRequestId = useRef(0);
   const [showTimetableModal, setShowTimetableModal] = useState(false);
   const [ttDay, setTtDay] = useState('Monday');
   const [ttSlot, setTtSlot] = useState(TIME_SLOTS[0]);
@@ -302,6 +303,7 @@ export default function AdminDashboard({ user }) {
   }, [activePage, selectedBranch, selectedSemester, selectedStandard, selectedPucYear, selectedPucDept, institutionMode]);
 
   const loadTimetable = async (div) => {
+    const requestId = ++timetableRequestId.current;
     setLoadingTimetable(true);
     setCohortHasTimetable(null);
     try {
@@ -314,14 +316,20 @@ export default function AdminDashboard({ user }) {
         isPUC ? selectedPucYear : null,
         isPUC ? selectedPucDept : null
       );
+      if (requestId !== timetableRequestId.current) return [];
       const cohortSlots = d.slots || [];
       setTimetables(cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === div));
       setCohortHasTimetable(cohortSlots.length > 0);
+      return cohortSlots;
     } catch (e) {
+      if (requestId !== timetableRequestId.current) return [];
       console.error('loadTimetable error:', e);
       setCohortHasTimetable(null);
+      return [];
     }
-    finally { setLoadingTimetable(false); }
+    finally {
+      if (requestId === timetableRequestId.current) setLoadingTimetable(false);
+    }
   };
 
   useEffect(() => {
@@ -500,14 +508,31 @@ export default function AdminDashboard({ user }) {
         res.warnings?.length ? `${res.message} ${res.warnings.join(' ')}` : res.message,
         res.warnings?.length ? 'error' : 'success'
       );
-      if (res.slots?.length > 0) {
-        const firstGeneratedDivision = selectedDivisions[0];
+      const generatedSlots = res.slots || [];
+      if (generatedSlots.length > 0) {
+        const firstGeneratedDivision = selectedDivisions.find(div =>
+          generatedSlots.some(slot => String(slot.division || 'A').toUpperCase() === div)
+        ) || selectedDivisions[0];
+        timetableRequestId.current += 1;
+        setLoadingTimetable(false);
         setSelectedTimetableDiv(firstGeneratedDivision);
+        setTimetables(generatedSlots.filter(slot =>
+          String(slot.division || 'A').toUpperCase() === firstGeneratedDivision
+        ));
         setCohortHasTimetable(true);
         setEditingTimetableSetup(false);
-        await loadTimetable(firstGeneratedDivision);
       } else {
-        await loadTimetable(selectedTimetableDiv);
+        const cohortSlots = await loadTimetable(selectedTimetableDiv);
+        if (cohortSlots.length > 0) {
+          const visibleDivision = selectedDivisions.find(div =>
+            cohortSlots.some(slot => String(slot.division || 'A').toUpperCase() === div)
+          ) || String(cohortSlots[0].division || selectedTimetableDiv).toUpperCase();
+          setSelectedTimetableDiv(visibleDivision);
+          setTimetables(cohortSlots.filter(slot =>
+            String(slot.division || 'A').toUpperCase() === visibleDivision
+          ));
+          setEditingTimetableSetup(false);
+        }
       }
       loadStats();
     } catch (e) { showBanner(e.message, 'error'); }
