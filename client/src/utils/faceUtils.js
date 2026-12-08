@@ -181,7 +181,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   }
 
   const detections = await faceapi
-    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.42 }))
+    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.55 }))
     .withFaceLandmarks(false)
     .withFaceDescriptors();
 
@@ -213,8 +213,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     }
   }
 
-  // Strict biometric matching (~95%+ precision): full 68-landmark 128D Euclidean threshold + ambiguity margin
-  const MATCH_THRESHOLD = 0.39;
+  // Balanced biometric matching: full 68-landmark 128D Euclidean threshold + borderline margin guard
+  const MATCH_THRESHOLD = 0.48;
   const pairs = [];
   for (let i = 0; i < detections.length; i++) {
     const faceDesc = detections[i].descriptor;
@@ -228,8 +228,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const secondBest = faceCandidates[1];
     if (!best || best.dist > MATCH_THRESHOLD) continue;
 
-    // Reject borderline matches when another student is nearly as close (prevents false positives on strangers)
-    if (best.dist > 0.30 && secondBest && (secondBest.dist - best.dist) < 0.045) {
+    // Reject weak borderline matches when another student is nearly as close (prevents false positives on strangers)
+    if (best.dist > 0.42 && secondBest && (secondBest.dist - best.dist) < 0.025) {
       continue;
     }
 
