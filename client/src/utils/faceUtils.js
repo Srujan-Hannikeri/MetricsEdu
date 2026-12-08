@@ -89,9 +89,44 @@ export async function detectStudentFace(imageOrVideoElement) {
   }
 }
 
-async function getStudentDescriptor(student) {
+async function extractMultiViewDescriptors(img) {
+  const descriptors = [];
+  const det = await faceapi
+    .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
+    .withFaceLandmarks(false)
+    .withFaceDescriptor();
+  if (det) {
+    descriptors.push(Array.from(det.descriptor));
+  }
+
+  // Horizontal flip augmentation (improves accuracy for slight head turns)
+  try {
+    const w = img.naturalWidth || img.width || 224;
+    const h = img.naturalHeight || img.height || 224;
+    const flipCanvas = document.createElement('canvas');
+    flipCanvas.width = w;
+    flipCanvas.height = h;
+    const fctx = flipCanvas.getContext('2d');
+    fctx.translate(w, 0);
+    fctx.scale(-1, 1);
+    fctx.drawImage(img, 0, 0, w, h);
+    const flipDet = await faceapi
+      .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
+      .withFaceLandmarks(false)
+      .withFaceDescriptor();
+    if (flipDet) {
+      descriptors.push(Array.from(flipDet.descriptor));
+    }
+  } catch {
+    // Ignore flip augmentation errors
+  }
+
+  return descriptors;
+}
+
+async function getStudentDescriptors(student) {
   if (Array.isArray(student.faceDescriptor) && student.faceDescriptor.length === 128) {
-    return student.faceDescriptor;
+    return [student.faceDescriptor];
   }
   const sid = student._id?.toString() || student.usn;
   const cacheKey = `${sid}:${student.profileImage || ''}`;
@@ -109,16 +144,47 @@ async function getStudentDescriptor(student) {
       img.onload = resolve;
       img.onerror = reject;
     });
-    const det = await faceapi
-      .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
-      .withFaceLandmarks(false)
-      .withFaceDescriptor();
-    const desc = det ? Array.from(det.descriptor) : null;
-    studentDescriptorCache.set(cacheKey, desc);
-    return desc;
+    const descs = await extractMultiViewDescriptors(img);
+    const result = descs.length > 0 ? descs : null;
+    studentDescriptorCache.set(cacheKey, result);
+    return result;
   } catch {
     studentDescriptorCache.set(cacheKey, null);
     return null;
+  }
+}
+
+async function getRefinedFaceDescriptor(targetImg, det) {
+  const box = det.detection.box;
+  // Upscale small faces (< 140px) onto a 224x224 padded crop for sharper 68-point landmark alignment
+  if (box.width >= 140 && box.height >= 140) {
+    return det.descriptor;
+  }
+  try {
+    const imgW = targetImg.naturalWidth || targetImg.width;
+    const imgH = targetImg.naturalHeight || targetImg.height;
+    const padX = box.width * 0.45;
+    const padY = box.height * 0.45;
+    const sx = Math.max(0, Math.floor(box.x - padX));
+    const sy = Math.max(0, Math.floor(box.y - padY));
+    const sw = Math.min(imgW - sx, Math.ceil(box.width + padX * 2));
+    const sh = Math.min(imgH - sy, Math.ceil(box.height + padY * 2));
+
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = 224;
+    cropCanvas.height = 224;
+    const ctx = cropCanvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(targetImg, sx, sy, sw, sh, 0, 0, 224, 224);
+
+    const refined = await faceapi
+      .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
+      .withFaceLandmarks(false)
+      .withFaceDescriptor();
+    return refined ? refined.descriptor : det.descriptor;
+  } catch {
+    return det.descriptor;
   }
 }
 
@@ -197,15 +263,15 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     };
   }
 
-  // Extract/resolve 128D descriptors for all enrolled students with registered photos
+  // Extract/resolve multi-view 128D descriptors for all enrolled students with registered photos
   const studentsWithDescriptors = [];
   const batchSize = 5;
   for (let i = 0; i < enrolledStudents.length; i += batchSize) {
     const batch = enrolledStudents.slice(i, i + batchSize);
     const resolved = await Promise.all(
       batch.map(async stu => {
-        const desc = await getStudentDescriptor(stu);
-        return desc ? { student: stu, descriptor: desc } : null;
+        const descs = await getStudentDescriptors(stu);
+        return descs ? { student: stu, descriptors: descs } : null;
       })
     );
     for (const item of resolved) {
@@ -213,15 +279,24 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     }
   }
 
-  // Balanced biometric matching: full 68-landmark 128D Euclidean threshold + borderline margin guard
-  const MATCH_THRESHOLD = 0.48;
+  // Refine descriptors for small faces in group/classroom photos via 224x224 high-res crop
+  const refinedDescriptors = await Promise.all(
+    detections.map(det => getRefinedFaceDescriptor(targetImg, det))
+  );
+
+  // Balanced biometric matching: full 68-landmark 128D + multi-view min-distance + borderline margin guard
+  const MATCH_THRESHOLD = 0.49;
   const pairs = [];
   for (let i = 0; i < detections.length; i++) {
-    const faceDesc = detections[i].descriptor;
+    const faceDesc = refinedDescriptors[i];
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
-      const dist = calculateEuclideanDistance(faceDesc, entry.descriptor);
-      faceCandidates.push({ faceIndex: i, student: entry.student, dist });
+      let bestStudentDist = Infinity;
+      for (const refDesc of entry.descriptors) {
+        const dist = calculateEuclideanDistance(faceDesc, refDesc);
+        if (dist < bestStudentDist) bestStudentDist = dist;
+      }
+      faceCandidates.push({ faceIndex: i, student: entry.student, dist: bestStudentDist });
     }
     faceCandidates.sort((a, b) => a.dist - b.dist);
     const best = faceCandidates[0];
@@ -252,7 +327,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
     assignedFaces.add(pair.faceIndex);
     matchedStudentIds.add(sid);
-    const conf = Math.min(99.5, Math.max(60, Number(((1 - pair.dist * 0.8) * 100).toFixed(1))));
+    const conf = Math.min(99.5, Math.max(78, Number((100 - (pair.dist / MATCH_THRESHOLD) * 22).toFixed(1))));
     assignments[pair.faceIndex] = { student: pair.student, confidence: conf };
   }
 
