@@ -191,17 +191,17 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (division) formData.append('division', division);
 
     if (photoParam instanceof File) {
-      // Face++ has a 2MB file size limit; compress oversized images on canvas first
-      if (photoParam.size > 1400000 && imageElement) {
+      // Face++ has a 2MB file size limit; compress oversized images while preserving high-res facial detail
+      if (photoParam.size > 1500000 && imageElement) {
         const tmpCanvas = document.createElement('canvas');
-        const maxDim = 1400;
-        const w = imageElement.naturalWidth || imageElement.width || 1200;
-        const h = imageElement.naturalHeight || imageElement.height || 900;
+        const maxDim = 2048;
+        const w = imageElement.naturalWidth || imageElement.width || 1600;
+        const h = imageElement.naturalHeight || imageElement.height || 1200;
         const scale = Math.min(1, maxDim / Math.max(w, h));
         tmpCanvas.width = Math.round(w * scale);
         tmpCanvas.height = Math.round(h * scale);
         tmpCanvas.getContext('2d').drawImage(imageElement, 0, 0, tmpCanvas.width, tmpCanvas.height);
-        formData.append('imagePreview', tmpCanvas.toDataURL('image/jpeg', 0.88));
+        formData.append('imagePreview', tmpCanvas.toDataURL('image/jpeg', 0.90));
       } else {
         formData.append('classroomPhoto', photoParam);
       }

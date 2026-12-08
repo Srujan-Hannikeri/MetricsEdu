@@ -194,7 +194,7 @@ async function compare(imageOrToken1, imageOrToken2) {
   try {
     const data = await callFacePP('/facepp/v3/compare', params);
     const confidence = parseFloat(data.confidence) || 0;
-    const threshold = Math.max(75.0, data.thresholds ? parseFloat(data.thresholds['1e-5']) || 76.5 : 76.5);
+    const threshold = Math.max(77.0, data.thresholds ? parseFloat(data.thresholds['1e-5']) || 76.5 : 76.5);
     return {
       verified: confidence >= threshold,
       confidence,
@@ -202,7 +202,7 @@ async function compare(imageOrToken1, imageOrToken2) {
     };
   } catch (apiErr) {
     console.warn('[Face++] Compare API call failed:', apiErr.message);
-    return { verified: false, confidence: 0, threshold: 70 };
+    return { verified: false, confidence: 0, threshold: 77.0, error: apiErr.message };
   }
 }
 
@@ -356,10 +356,10 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     uniqueImagesMap.get(s.profileImage).push(s);
   }
 
+  const useFastCompare = uniqueImagesMap.size <= 12;
   const outerId = `metricsedu_${options.courseId || 'global'}_${options.division || 'all'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const indexedTokens = await syncCourseFaceSet(outerId, enrolledStudents);
+  const indexedTokens = useFastCompare ? new Set() : await syncCourseFaceSet(outerId, enrolledStudents);
 
-  const isGroupPhoto = detectedFaces.length > 1;
   const studentById = new Map(enrolledStudents.map(s => [s._id.toString(), s]));
   const studentByToken = new Map(
     enrolledStudents.filter(s => s.faceppToken).map(s => [s.faceppToken, s])
@@ -368,33 +368,33 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   const faceAssignments = new Array(detectedFaces.length).fill(null);
   const candidateMatches = [];
 
-  for (let i = 0; i < detectedFaces.length; i++) {
-    const face = detectedFaces[i];
-    try {
-      const searchRes = await callFacePP('/facepp/v3/search', {
-        face_token: face.face_token,
-        outer_id: outerId,
-        return_result_count: 5
-      });
-      const threshold = isGroupPhoto
-        ? Math.max(68.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-4']) || 69.1 : 69.1)
-        : Math.max(72.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
+  if (!useFastCompare && indexedTokens.size > 0) {
+    for (let i = 0; i < detectedFaces.length; i++) {
+      const face = detectedFaces[i];
+      try {
+        const searchRes = await callFacePP('/facepp/v3/search', {
+          face_token: face.face_token,
+          outer_id: outerId,
+          return_result_count: 5
+        });
+        const threshold = Math.max(77.0, searchRes.thresholds ? parseFloat(searchRes.thresholds['1e-5']) || 76.5 : 76.5);
 
-      for (const result of searchRes.results || []) {
-        const candidate =
-          (result.user_id && studentById.get(result.user_id)) ||
-          (result.face_token && studentByToken.get(result.face_token));
-        if (candidate && Number(result.confidence) >= threshold) {
-          candidateMatches.push({
-            faceIndex: i,
-            student: candidate,
-            confidence: Number(result.confidence)
-          });
+        for (const result of searchRes.results || []) {
+          const candidate =
+            (result.user_id && studentById.get(result.user_id)) ||
+            (result.face_token && studentByToken.get(result.face_token));
+          if (candidate && Number(result.confidence) >= threshold) {
+            candidateMatches.push({
+              faceIndex: i,
+              student: candidate,
+              confidence: Number(result.confidence)
+            });
+          }
         }
+        if (i < detectedFaces.length - 1) await sleep(300);
+      } catch (searchErr) {
+        console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
       }
-      if (i < detectedFaces.length - 1) await sleep(300);
-    } catch (searchErr) {
-      console.warn(`[Face++] search error for face #${i}:`, searchErr.message);
     }
   }
 
@@ -412,40 +412,77 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   }
 
   // Compare only profiles that could not be indexed in the course FaceSet.
+  // Prioritize largest/clearest faces first and stay within 7.5s serverless budget.
   const unassignedIndices = detectedFaces
     .map((_, idx) => idx)
-    .filter(idx => !faceAssignments[idx]);
+    .filter(idx => !faceAssignments[idx])
+    .sort((a, b) => {
+      const areaA = (detectedFaces[a].box?.width || 0) * (detectedFaces[a].box?.height || 0);
+      const areaB = (detectedFaces[b].box?.width || 0) * (detectedFaces[b].box?.height || 0);
+      return areaB - areaA;
+    });
 
   const fallbackEntries = Array.from(uniqueImagesMap.entries()).filter(([, group]) =>
-    group.some(student => !student.faceppToken || !indexedTokens.has(student.faceppToken))
+    group.some(student => !matchedStudentIds.has(student._id.toString()))
   );
   if (unassignedIndices.length > 0 && fallbackEntries.length > 0) {
-    // Pre-warm cached tokens for all unique student images (sequential to avoid free-tier concurrency limit)
+    const matchDeadline = Date.now() + 8500;
+    // Use already-cached or DB tokens when available; avoid spending the time budget pre-detecting every photo
     const imageTokens = new Map();
     for (const [imgPath, group] of fallbackEntries) {
-      try {
+      const cached = photoTokenCache.get(imgPath);
+      if (cached && Date.now() - cached.ts < TOKEN_CACHE_TTL_MS) {
+        imageTokens.set(imgPath, cached.token);
+      } else {
         const dbToken = group.find(s => s.faceppToken)?.faceppToken;
-        if (dbToken) photoTokenCache.set(imgPath, { token: dbToken, ts: Date.now() });
-        const tok = await getCachedProfileToken(imgPath);
-        if (tok) imageTokens.set(imgPath, tok);
-      } catch {}
+        if (dbToken) {
+          photoTokenCache.set(imgPath, { token: dbToken, ts: Date.now() });
+          imageTokens.set(imgPath, dbToken);
+        }
+      }
     }
 
     // Score (faceIndex, imgPath) pairs sequentially to respect free-tier concurrency, with early-accept at >= 90%
     const allScores = [];
+    let quotaError = '';
     for (const faceIdx of unassignedIndices) {
+      if (Date.now() > matchDeadline || quotaError) break;
       const faceToken = detectedFaces[faceIdx].face_token;
       for (const [imgPath, group] of fallbackEntries) {
+        if (Date.now() > matchDeadline || quotaError) break;
         const target = imageTokens.get(imgPath) || imgPath;
         try {
-          const cmp = await compare(faceToken, target);
+          let cmp = await compare(faceToken, target);
+          if (cmp.error && cmp.error.includes('INVALID_FACE_TOKEN') && target !== imgPath) {
+            photoTokenCache.delete(imgPath);
+            imageTokens.delete(imgPath);
+            cmp = await compare(faceToken, imgPath);
+          }
+          if (cmp.error && (cmp.error.includes('FREE_CALL_COUNT_LIMIT') || cmp.error.includes('AUTHENTICATION_ERROR'))) {
+            quotaError = cmp.error;
+            break;
+          }
           if (cmp.verified) {
             allScores.push({ faceIdx, imgPath, group, confidence: cmp.confidence, ok: true });
             if (cmp.confidence >= 90.0) break; // Definitive biometric match
           }
         } catch {}
-        await sleep(120);
+        await sleep(100);
       }
+    }
+
+    if (quotaError) {
+      return {
+        success: false,
+        engine: 'Face++',
+        detections: [],
+        matchedStudentIds: [],
+        matchedCount: 0,
+        totalFaces: 0,
+        message: quotaError.includes('FREE_CALL_COUNT_LIMIT')
+          ? 'Face++ free API call limit reached for today. Please wait for the daily reset or use a new Face++ key.'
+          : `Face++ authentication error: ${quotaError}`
+      };
     }
 
     allScores.sort((a, b) => b.confidence - a.confidence);
