@@ -77,17 +77,27 @@ export const getSavedTab = (role, fallback) => {
   if (typeof window === 'undefined') return fallback;
   const hashMatch = window.location.hash.match(/^#tab=([^&]+)/);
   if (hashMatch?.[1]) return decodeURIComponent(hashMatch[1]);
-  const stored = sessionStorage.getItem(`metricsedu_tab_${role || 'user'}`);
+  const storageKey = `metricsedu_tab_${role || 'user'}`;
+  const stored = localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey);
   return stored || fallback;
 };
 
 export const saveActiveTab = (role, tab) => {
   if (typeof window === 'undefined' || !tab) return;
-  sessionStorage.setItem(`metricsedu_tab_${role || 'user'}`, tab);
+  const storageKey = `metricsedu_tab_${role || 'user'}`;
+  localStorage.setItem(storageKey, tab);
+  sessionStorage.setItem(storageKey, tab);
   const nextHash = `#tab=${encodeURIComponent(tab)}`;
   if (window.location.hash !== nextHash) {
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${nextHash}`);
   }
+};
+
+export const clearSavedTab = (role) => {
+  if (typeof window === 'undefined' || !role) return;
+  const storageKey = `metricsedu_tab_${role}`;
+  localStorage.removeItem(storageKey);
+  sessionStorage.removeItem(storageKey);
 };
 
 export async function uploadBlob(file, category) {

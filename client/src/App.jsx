@@ -9,14 +9,14 @@ const StudentDashboard = lazy(() => import('./components/StudentDashboard'));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const DeveloperPortal = lazy(() => import('./components/DeveloperPortal'));
 
-import { api, getToken, removeToken, getSavedTab, saveActiveTab, getCachedUser, setCachedUser } from './services/api';
+import { api, getToken, removeToken, getSavedTab, saveActiveTab, clearSavedTab, getCachedUser, setCachedUser } from './services/api';
 
 export default function App() {
   const [user, setUser] = useState(() => (getToken() ? getCachedUser() : null));
   const [loading, setLoading] = useState(() => Boolean(getToken() && !getCachedUser()));
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [currentActiveTab, setCurrentActiveTab] = useState(() => getSavedTab(null, 'overview'));
   const [concurrentLogoutNotice, setConcurrentLogoutNotice] = useState(null);
 
@@ -133,7 +133,7 @@ export default function App() {
     try {
       await api.logout();
     } catch (_) {}
-    if (user?.role) sessionStorage.removeItem(`metricsedu_tab_${user.role}`);
+    if (user?.role) clearSavedTab(user.role);
     if (window.location.hash.startsWith('#tab=')) {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }
