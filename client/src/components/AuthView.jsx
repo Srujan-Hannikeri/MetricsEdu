@@ -67,8 +67,22 @@ const DEMO_ACCOUNTS = {
       role: 'student',
       id: '1MS22CS001',
       pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Demo Engineering College Student',
-      desc: 'Explore the synthetic engineering student account'
+      label: 'Rohit Sharma (1MS22CS001)',
+      desc: 'Men\'s Cricket Team · Register face & view attendance'
+    },
+    {
+      role: 'student',
+      id: '1MS22CS002',
+      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
+      label: 'Virat Kohli (1MS22CS002)',
+      desc: 'Men\'s Cricket Team · Register face & view attendance'
+    },
+    {
+      role: 'student',
+      id: '1MS22CS017',
+      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
+      label: 'Smriti Mandhana (1MS22CS017)',
+      desc: 'Women\'s Cricket Team · Register face & view attendance'
     }
   ],
   diploma: [
