@@ -148,48 +148,21 @@ async function checkAttendanceWindow(teacherId, courseId, timeSlotOverride, divi
 // Get list of courses assigned to the logged-in teacher (from timetable) — scoped to teacher's institution type
 exports.getTeacherCourses = async (req, res) => {
   try {
-    const teacherUser = await User.findById(req.user._id);
     const teacherId = req.user._id;
-    const instType = teacherUser?.institutionType || 'institute';
-    const tenantAdminId = getTenantAdminId(teacherUser);
+    const instType = req.user.institutionType || 'institute';
+    const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) {
       return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
     }
     const typeFilter = getInstitutionTypeFilter(instType);
 
-    const assignedCourseIds = await Course.find({
+    const courses = await Course.find({
       teacher: teacherId,
-      createdByAdmin: tenantAdminId
-    }).distinct('_id');
-    let courses = await Course.find({
-      _id: { $in: assignedCourseIds },
+      createdByAdmin: tenantAdminId,
       institutionType: typeFilter
     })
       .select('-enrolledStudents')
       .lean();
-
-    // Also get courses from timetable slots for this teacher
-    const timetableSlotCourseIds = await Timetable.find({
-      teacher: teacherId,
-      course: { $in: assignedCourseIds }
-    }).distinct('course');
-    if (timetableSlotCourseIds.length > 0) {
-      const timetableCourses = await Course.find({
-        _id: { $in: timetableSlotCourseIds },
-        institutionType: typeFilter,
-        createdByAdmin: tenantAdminId
-      })
-        .select('-enrolledStudents')
-        .lean();
-
-      const courseIds = new Set(courses.map(c => c._id.toString()));
-      for (const tc of timetableCourses) {
-        if (!courseIds.has(tc._id.toString())) {
-          courses.push(tc);
-          courseIds.add(tc._id.toString());
-        }
-      }
-    }
 
     // No fallback to all courses — if teacher has nothing assigned, return empty
     return res.json({ success: true, courses });

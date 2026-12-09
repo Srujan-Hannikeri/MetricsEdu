@@ -53,8 +53,7 @@ const ADMIN_STATS_CACHE_TTL_MS = 20000;
 // ─── System-wide statistics — scoped to admin's own institution ──────────────
 exports.getAdminStats = async (req, res) => {
   try {
-    const adminUser = await User.findById(req.user._id).select('institutionType').lean();
-    const instType = adminUser?.institutionType || 'institute';
+    const instType = req.user.institutionType || 'institute';
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
 
@@ -1323,8 +1322,7 @@ exports.assignTeacherToCourse = async (req, res) => {
 exports.getUsers = async (req, res) => {
   try {
     // Always scope to logged-in admin's institution type — never mix types
-    const adminUser = await User.findById(req.user._id);
-    const adminInstType = adminUser?.institutionType || 'institute';
+    const adminInstType = req.user.institutionType || 'institute';
     const typeFilter = adminInstType === 'institute' || adminInstType === 'college'
       ? { $in: ['institute', 'college'] }
       : adminInstType;
@@ -1535,12 +1533,14 @@ exports.getTeacherTimetable = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You can only view your own timetable.' });
     }
 
-    const teacher = await User.findOne({
-      _id: teacherId,
-      role: 'teacher',
-      createdByAdmin: tenantAdminId,
-      institutionType: getInstitutionTypeFilter(actorType)
-    }).select('branch department pucDept standard').lean();
+    const teacher = req.user.role === 'teacher'
+      ? req.user
+      : await User.findOne({
+          _id: teacherId,
+          role: 'teacher',
+          createdByAdmin: tenantAdminId,
+          institutionType: getInstitutionTypeFilter(actorType)
+        }).select('branch department pucDept standard').lean();
     if (!teacher) return res.status(404).json({ success: false, message: 'Teacher not found in your institution.' });
 
     const includeDepartment = req.query.includeDepartment === 'true';
@@ -1660,8 +1660,7 @@ exports.getTeacherActiveSlot = async (req, res) => {
 //   • "In Cabin"  – if no active slot right now
 exports.getFacultyTracker = async (req, res) => {
   try {
-    const adminUser = await User.findById(req.user._id);
-    const adminInstType = adminUser?.institutionType || 'institute';
+    const adminInstType = req.user.institutionType || 'institute';
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) {
       return res.status(403).json({ success: false, message: 'Institution ownership is required.' });

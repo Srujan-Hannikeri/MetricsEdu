@@ -102,9 +102,7 @@ exports.registerFace = async (req, res) => {
 exports.getStudentDashboard = async (req, res) => {
   try {
     const studentId = req.user._id;
-    const student = await User.findById(studentId).select('-password -faceDescriptor -faceppToken -profileImage');
-
-    if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
+    const student = req.user;
     if (!student.createdByAdmin) {
       return res.status(403).json({ success: false, message: 'Student is not assigned to an institution.' });
     }
@@ -116,7 +114,7 @@ exports.getStudentDashboard = async (req, res) => {
     };
     const courses = await Course.find(courseFilter)
       .select('code title teacher')
-      .populate('teacher', 'name teacherId email')
+      .populate('teacher', 'name')
       .sort({ createdAt: 1, _id: 1 })
       .lean();
     const courseIds = courses.map(course => course._id);
@@ -141,44 +139,56 @@ exports.getStudentDashboard = async (req, res) => {
       subject.courseIds.push(course._id.toString());
     }
 
-    // Find all attendance sessions containing this student
-    const sessions = await AttendanceSession.find({
+    const attendanceFilter = {
       'records.student': studentId,
       course: { $in: courseIds }
-    })
-      .select({
-        course: 1,
-        teacher: 1,
-        sessionDate: 1,
-        classroom: 1,
-        'records.$': 1
-      })
-      .populate('course', 'code title')
-      .populate('teacher', 'name')
-      .sort({ sessionDate: -1 })
-      .lean();
+    };
+    const [attendanceByCourse, recentSessions] = await Promise.all([
+      AttendanceSession.aggregate([
+        { $match: attendanceFilter },
+        { $unwind: '$records' },
+        { $match: { 'records.student': studentId } },
+        {
+          $group: {
+            _id: { course: '$course', session: '$_id' },
+            status: { $first: '$records.status' }
+          }
+        },
+        {
+          $group: {
+            _id: '$_id.course',
+            totalHeld: { $sum: 1 },
+            totalAttended: {
+              $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] }
+            }
+          }
+        }
+      ]),
+      AttendanceSession.find(attendanceFilter)
+        .select({
+          course: 1,
+          teacher: 1,
+          sessionDate: 1,
+          classroom: 1,
+          'records.$': 1
+        })
+        .populate('course', 'code title')
+        .populate('teacher', 'name')
+        .sort({ sessionDate: -1 })
+        .limit(15)
+        .lean()
+    ]);
 
-    // Compute subject-wise attendance breakdown
-    const sessionsByCourse = new Map();
-    for (const session of sessions) {
-      const courseId = session.course?._id.toString();
-      if (!courseId) continue;
-      const courseSessions = sessionsByCourse.get(courseId) || [];
-      courseSessions.push(session);
-      sessionsByCourse.set(courseId, courseSessions);
-    }
+    const attendanceByCourseId = new Map(
+      attendanceByCourse.map(item => [item._id.toString(), item])
+    );
 
     const subjectBreakdown = Array.from(subjectsByIdentity.values()).map(subject => {
-      const courseSessions = subject.courseIds.flatMap(courseId => sessionsByCourse.get(courseId) || []);
-      const totalHeld = courseSessions.length;
-      let totalAttended = 0;
-
-      courseSessions.forEach(s => {
-        const rec = s.records.find(r => r.student.toString() === studentId.toString());
-        if (rec && rec.status === 'Present') {
-          totalAttended += 1;
-        }
-      });
+      const courseStats = subject.courseIds
+        .map(courseId => attendanceByCourseId.get(courseId))
+        .filter(Boolean);
+      const totalHeld = courseStats.reduce((total, item) => total + item.totalHeld, 0);
+      const totalAttended = courseStats.reduce((total, item) => total + item.totalAttended, 0);
 
       const percentage = totalHeld > 0 ? Math.round((totalAttended / totalHeld) * 100) : null;
 
@@ -208,7 +218,7 @@ exports.getStudentDashboard = async (req, res) => {
       : null;
 
     // Detailed recent logs
-    const recentLogs = sessions.slice(0, 15).map(s => {
+    const recentLogs = recentSessions.map(s => {
       const rec = s.records.find(r => r.student.toString() === studentId.toString());
       return {
         sessionId: s._id,

@@ -161,19 +161,23 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         setEvents(newEvents);
         setSemesterDates(newSemesters);
       } else {
-        const postResponse = await api.getLearningPosts();
-        setPosts(postResponse.posts || []);
-      }
-      if (isTeacher && (isMaterialsPage || isAnnouncementPage)) {
-        const courseResponse = await api.getTeacherCourses();
-        setCourses(courseResponse.courses || []);
-        setPostForm(previous => ({
-          ...previous,
-          type: isMaterialsPage ? (previous.type === 'quiz' ? 'quiz' : 'material') : 'announcement',
-          courseId: courseResponse.courses?.some(course => course._id === previous.courseId)
-            ? previous.courseId
-            : courseResponse.courses?.[0]?._id || ''
-        }));
+        const needsTeacherCourses = isTeacher && (isMaterialsPage || isAnnouncementPage);
+        const postPromise = api.getLearningPosts().then(response => {
+          setPosts(response.posts || []);
+          return response;
+        });
+        const coursesPromise = needsTeacherCourses ? api.getTeacherCourses() : Promise.resolve(null);
+        const [, courseResponse] = await Promise.all([postPromise, coursesPromise]);
+        if (courseResponse) {
+          setCourses(courseResponse.courses || []);
+          setPostForm(previous => ({
+            ...previous,
+            type: isMaterialsPage ? (previous.type === 'quiz' ? 'quiz' : 'material') : 'announcement',
+            courseId: courseResponse.courses?.some(course => course._id === previous.courseId)
+              ? previous.courseId
+              : courseResponse.courses?.[0]?._id || ''
+          }));
+        }
       }
     } catch (loadError) {
       setError(loadError.message);

@@ -152,12 +152,15 @@ exports.getPosts = async (req, res) => {
     } else if (req.user.role === 'teacher') {
       filter = { ...base, $or: [{ authorRole: 'admin' }, { author: req.user._id }] };
     } else if (req.user.role === 'student') {
-      const student = await User.findById(req.user._id);
-      if (!student) return res.status(404).json({ success: false, message: 'Student account not found.' });
-      const courses = await Course.find(cohortCourseFilter(student, adminId)).select('_id enrolledStudents');
-      const courseIds = courses.filter(course =>
-        !course.enrolledStudents.length || course.enrolledStudents.some(id => id.toString() === student._id.toString())
-      ).map(course => course._id);
+      const courses = await Course.find({
+        ...cohortCourseFilter(req.user, adminId),
+        $or: [
+          { enrolledStudents: req.user._id },
+          { enrolledStudents: { $size: 0 } },
+          { enrolledStudents: { $exists: false } }
+        ]
+      }).select('_id').lean();
+      const courseIds = courses.map(course => course._id);
       filter = { ...base, $or: [{ authorRole: 'admin', course: null }, { course: { $in: courseIds } }] };
     } else {
       return res.status(403).json({ success: false, message: 'Posts are not available for this role.' });

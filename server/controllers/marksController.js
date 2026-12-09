@@ -137,16 +137,40 @@ exports.getTeacherCourses = async (req, res) => {
       .sort({ code: 1, title: 1 })
       .lean();
 
-    // Enrich courses with unique divisions and past assessment names
-    const enriched = await Promise.all(courses.map(async (c) => {
-      const rosterFilter = getCourseRosterFilter(c, tenantAdminId);
-      const [rosterSummary, assessmentNames] = await Promise.all([
-        User.aggregate([
-          { $match: rosterFilter },
-          { $group: { _id: '$division', count: { $sum: 1 } } }
-        ]),
-        StudentMark.distinct('assessmentName', { course: c._id })
-      ]);
+    if (courses.length === 0) return res.json({ success: true, courses: [] });
+
+    const rosterFilters = courses.map(course => getCourseRosterFilter(course, tenantAdminId));
+    const rosterFacets = {};
+    for (const course of courses) {
+      rosterFacets[course._id.toString()] = [
+        { $match: getCourseRosterFilter(course, tenantAdminId) },
+        { $group: { _id: '$division', count: { $sum: 1 } } }
+      ];
+    }
+    const courseIds = courses.map(course => course._id);
+    const [rosterFacetResults, assessmentGroups] = await Promise.all([
+      User.aggregate([
+        { $match: { $or: rosterFilters } },
+        { $facet: rosterFacets }
+      ]),
+      StudentMark.aggregate([
+        { $match: { course: { $in: courseIds } } },
+        { $group: { _id: { course: '$course', assessmentName: '$assessmentName' } } }
+      ])
+    ]);
+
+    const rosterByCourse = rosterFacetResults[0] || {};
+    const assessmentsByCourse = new Map();
+    for (const group of assessmentGroups) {
+      const courseId = group._id.course.toString();
+      const names = assessmentsByCourse.get(courseId) || [];
+      names.push(group._id.assessmentName);
+      assessmentsByCourse.set(courseId, names);
+    }
+
+    // Enrich courses with cohort counts and past assessment names.
+    const enriched = courses.map(c => {
+      const rosterSummary = rosterByCourse[c._id.toString()] || [];
       const enrolledCount = rosterSummary.reduce((total, group) => total + group.count, 0);
       const divisions = Array.from(new Set(rosterSummary.map(group =>
         String(group._id || 'A').trim().toUpperCase()
@@ -165,9 +189,9 @@ exports.getTeacherCourses = async (req, res) => {
         teacher: c.teacher,
         enrolledCount,
         divisions: divisions.length > 0 ? divisions : [c.section || 'A'],
-        pastAssessments: assessmentNames
+        pastAssessments: assessmentsByCourse.get(c._id.toString()) || []
       };
-    }));
+    });
 
     return res.json({ success: true, courses: enriched });
   } catch (error) {
