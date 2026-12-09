@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   GraduationCap, Camera, CheckCircle2, AlertTriangle, Clock, 
-  BookOpen, ShieldCheck, Upload, RefreshCw, UserCheck, AlertCircle, ChevronDown, ChevronUp, Calendar, Megaphone,
+  BookOpen, ShieldCheck, ChevronDown, ChevronUp, Calendar, Megaphone,
   Award, Video
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
@@ -11,23 +11,15 @@ const StudentMarksAnalyticsModal = React.lazy(() => import('./StudentMarksAnalyt
 const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
 const OnlineClassRoom = React.lazy(() => import('./OnlineClassRoom'));
 
-export default function StudentDashboard({ user, onUserUpdated }) {
+export default function StudentDashboard({ user }) {
   const [activeTab, setActiveTab] = useState(() => getSavedTab(user?.role, 'attendance')); // 'attendance' | 'timetable'
   const [liveOnlineRoom, setLiveOnlineRoom] = useState(null);
   const [loading, setLoading] = useState(true);
   const [metrics, setMetrics] = useState(null);
-  const [registeringFace, setRegisteringFace] = useState(false);
-  const [faceSuccessMsg, setFaceSuccessMsg] = useState('');
-  const [faceErrorMsg, setFaceErrorMsg] = useState('');
-  const [selectedFaceFile, setSelectedFaceFile] = useState(null);
-  const [facePreview, setFacePreview] = useState(null);
-  const [showManualUploader, setShowManualUploader] = useState(false);
 
   // Timetable state
   const [timetableSlots, setTimetableSlots] = useState([]);
   const [loadingTimetable, setLoadingTimetable] = useState(false);
-
-  const fileInputRef = useRef(null);
 
   // Listen for mobile hamburger menu tab navigation events
   useEffect(() => {
@@ -81,66 +73,6 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     }
   }, [activeTab]);
 
-  const handleFaceFileChange = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    setSelectedFaceFile(file);
-    const reader = new FileReader();
-    reader.onload = (loadEvent) => {
-      setFacePreview(loadEvent.target.result);
-    };
-    reader.readAsDataURL(file);
-    setFaceSuccessMsg('');
-    setFaceErrorMsg('');
-  };
-
-  // Face Registration via Face++ API
-  const handleRegisterFace = async () => {
-    if (!facePreview) return;
-    setRegisteringFace(true);
-    setFaceSuccessMsg('');
-    setFaceErrorMsg('');
-
-    try {
-      // Extract real 128D face descriptor in the browser before uploading
-      const { detectStudentFace } = await import('../utils/faceUtils');
-      const det = await detectStudentFace(facePreview);
-      if (!det || !det.descriptor) {
-        setFaceErrorMsg('No human face detected in your photo. Please upload a clear front-facing portrait.');
-        setRegisteringFace(false);
-        return;
-      }
-
-      const formData = new FormData();
-      formData.append('faceDescriptor', JSON.stringify(det.descriptor));
-      if (selectedFaceFile) {
-        const profileImageUrl = await api.uploadBlob(selectedFaceFile, 'students');
-        if (profileImageUrl) formData.append('profileImageUrl', profileImageUrl);
-        formData.append('facePhoto', selectedFaceFile);
-      }
-      if (facePreview && facePreview.startsWith('data:image/')) {
-        formData.append('facePhotoBase64', facePreview);
-      }
-
-      const res = await api.registerStudentFace(formData);
-      setFaceSuccessMsg('Face profile registered! You will now be automatically recognized in classroom attendance photos.');
-      setShowManualUploader(false);
-      setFacePreview(null);
-      setSelectedFaceFile(null);
-      
-      if (onUserUpdated && res.user) {
-        onUserUpdated(res.user);
-      }
-      loadDashboard();
-    } catch (err) {
-      console.error('Face registration failed:', err);
-      setFaceErrorMsg(err.message || 'Face detection failed. Ensure face is clearly visible.');
-    } finally {
-      setRegisteringFace(false);
-    }
-  };
-
   if (loading) {
     return (
       <div className="max-w-7xl mx-auto px-4 py-20 text-center text-xs text-slate-400">
@@ -153,20 +85,11 @@ export default function StudentDashboard({ user, onUserUpdated }) {
   const hasRecordedClasses = Number(metrics?.totalClasses || 0) > 0;
   const overall = hasRecordedClasses ? metrics.overallPercentage : null;
   const isBelow75 = hasRecordedClasses && overall < 75;
-  const isPhotoPresent = !!(user?.faceRegistered && user?.profileImage);
-  const confidenceScore = metrics?.lastConfidenceScore ?? 95;
-  const isConfidenceBelow40 = confidenceScore < 40 || metrics?.photoUpdateRequired;
   const studentCohortLabel = user?.institutionType === 'school'
     ? user?.standard || 'School'
     : user?.institutionType === 'pu_college'
       ? user?.pucYear || 'PUC'
       : `Semester ${user?.semester || '—'}`;
-
-  // The upload box only appears if:
-  // 1. Photo is NOT registered yet OR
-  // 2. AI recognition confidence fell below 40% (< 40% update photo) OR
-  // 3. Student explicitly opened manual uploader
-  const shouldShowUploader = !isPhotoPresent || isConfidenceBelow40 || showManualUploader;
 
   if (liveOnlineRoom) {
     return (
@@ -213,10 +136,19 @@ export default function StudentDashboard({ user, onUserUpdated }) {
                 )}
               </div>
               {user?.faceRegistered && (
-                <span className="absolute -bottom-1 -right-1 p-0.5 sm:p-1 bg-[#00C49F] text-[#040d1a] rounded-full shadow-md" title="Face Profile Active">
+                <span className="absolute -top-1 -right-1 p-0.5 sm:p-1 bg-[#00C49F] text-[#040d1a] rounded-full shadow-md" title="Face Profile Active">
                   <CheckCircle2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('metricsedu:edit-profile-image'))}
+                aria-label="Edit profile photo"
+                title="Edit profile photo"
+                className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#071b34] bg-[#00a896] text-[#040d1a] shadow-lg transition-colors hover:bg-[#00C49F]"
+              >
+                <Camera className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             <div className="min-w-0">
@@ -253,20 +185,15 @@ export default function StudentDashboard({ user, onUserUpdated }) {
           <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 border-[#133966] pt-3 sm:pt-0">
             <div className="text-xs text-slate-300 font-medium">Biometric Recognition</div>
             <div className="mt-1 flex items-center gap-2">
-              {isConfidenceBelow40 ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs font-bold animate-pulse">
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  Update Required (&lt; 40%)
-                </span>
-              ) : isPhotoPresent ? (
+              {user?.faceRegistered ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#00a896]/20 text-[#00C49F] border border-[#00a896]/40 text-xs font-bold">
                   <CheckCircle2 className="w-4 h-4 text-[#00C49F]" />
-                  Active ({confidenceScore}%)
+                  Registered
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs font-bold">
                   <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  Pending Registration
+                  Photo needed for attendance
                 </span>
               )}
             </div>
@@ -277,20 +204,6 @@ export default function StudentDashboard({ user, onUserUpdated }) {
       {/* TAB 1: ATTENDANCE & SUBJECT DETAILS */}
       {activeTab === 'attendance' && (
         <div className="space-y-8">
-      {isConfidenceBelow40 && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs sm:text-sm flex items-start gap-3 shadow-lg">
-          <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <div className="font-extrabold text-white text-sm">
-              Biometric Update Required: AI Recognition Confidence Low ({confidenceScore}%)
-            </div>
-            <p className="mt-0.5 text-amber-200/90 leading-relaxed">
-              In recent classroom photo scans, the AI recognition confidence dropped below the required 40% accuracy threshold. To prevent accidental absences during daily roll calls, please upload an updated clear, front-facing portrait photo below.
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* Warning Alert if < 75% */}
       {isBelow75 && (
         <div className="p-4 sm:p-5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs sm:text-sm flex items-start gap-3 shadow-lg">
@@ -379,113 +292,6 @@ export default function StudentDashboard({ user, onUserUpdated }) {
         </div>
 
       </div>
-
-      {/* Biometric Uploader Box:
-          PER REQUIREMENT: Removed once photo is there.
-          ONLY appears if photo is missing OR when AI is not recognizing properly (< 40% confidence). */}
-      {shouldShowUploader && (
-        <div className={`border rounded-3xl p-6 shadow-xl backdrop-blur-sm ${
-          isConfidenceBelow40 
-            ? 'bg-amber-950/40 border-amber-500/50' 
-            : 'bg-[#071b34]/95 border-[#133966]'
-        }`}>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
-            <div>
-              <div className="flex items-center gap-2">
-                {isConfidenceBelow40 ? (
-                  <AlertTriangle className="w-5 h-5 text-amber-400" />
-                ) : (
-                  <Camera className="w-5 h-5 text-[#00C49F]" />
-                )}
-                <h2 className="text-base font-bold text-white">
-                  {isConfidenceBelow40 
-                    ? '⚠️ Low AI Face Match Confidence (< 40%) — Update Portrait Photo' 
-                    : 'Biometric Facial Recognition Profile Registration'}
-                </h2>
-              </div>
-              <p className="text-xs text-slate-300 mt-1">
-                {isConfidenceBelow40 
-                  ? 'Your current classroom face match rating has fallen below 40%. Please upload a fresh, high-clarity portrait photo so the vision neural model can re-enroll your facial embedding.'
-                  : 'Upload your official clear portrait photo. The client extracts a 128-dimensional biometric embedding vector for automatic classroom attendance recognition.'}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-1.5 rounded-xl bg-[#0b2444] hover:bg-[#133966] text-[#00C49F] text-xs font-semibold border border-[#00a896]/30 transition-all flex items-center gap-1.5"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {facePreview ? 'Change Photo' : 'Select Face Photo'}
-              </button>
-              {isPhotoPresent && !isConfidenceBelow40 && (
-                <button
-                  type="button"
-                  onClick={() => setShowManualUploader(false)}
-                  className="px-3 py-1.5 text-xs text-slate-400 hover:text-white"
-                >
-                  Cancel
-                </button>
-              )}
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleFaceFileChange}
-                accept=".jpg,.jpeg,.png,.webp"
-                className="hidden"
-              />
-            </div>
-          </div>
-
-          {faceSuccessMsg && (
-            <div className="mb-4 p-3 rounded-xl bg-[#00a896]/15 border border-[#00a896]/40 text-[#67e8f9] text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#00C49F]" />
-              <span>{faceSuccessMsg}</span>
-            </div>
-          )}
-
-          {faceErrorMsg && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
-              <span>{faceErrorMsg}</span>
-            </div>
-          )}
-
-          {/* Preview & Submit */}
-          {facePreview && (
-            <div className="flex flex-col sm:flex-row items-center gap-6 p-4 rounded-2xl bg-[#040d1a] border border-[#133966] mt-4">
-              <div className="w-24 h-24 rounded-2xl overflow-hidden border-2 border-[#00C49F] shadow-md">
-                <img src={facePreview} alt="Face Preview" className="w-full h-full object-cover" />
-              </div>
-              <div className="text-center sm:text-left flex-1">
-                <div className="text-xs font-bold text-white">Portrait Ready for Biometric Extraction</div>
-                <div className="text-[11px] text-cyan-200 mt-0.5 font-mono">
-                  Smart AI vision will detect your face and register your biometric profile.
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={registeringFace}
-                onClick={handleRegisterFace}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black uppercase tracking-wider shadow-md transition-all flex items-center gap-2 disabled:opacity-50"
-              >
-                {registeringFace ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Extracting...
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Save & Enroll Biometrics
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Subject-wise Attendance Breakdown */}
       <div className="bg-[#071b34]/95 border border-[#133966] rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-xl backdrop-blur-sm">

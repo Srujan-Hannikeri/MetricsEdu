@@ -772,7 +772,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         </section>
       </section>}
 
-      {!isCalendarPage && (isTeacher || user?.role === 'student' || (isAdmin && isAnnouncementPage)) && <section className="rounded-2xl sm:rounded-3xl border border-[#133966] bg-[#071b34]/95 p-4 sm:p-6 shadow-xl space-y-4 sm:space-y-5">
+      {!isCalendarPage && (isTeacher || user?.role === 'student' || (isAdmin && isAnnouncementPage)) && <section className="min-w-0 w-full rounded-2xl sm:rounded-3xl border border-[#133966] bg-[#071b34]/95 p-4 sm:p-6 shadow-xl space-y-4 sm:space-y-5">
         <div>
           <h2 className="flex items-center gap-2 text-lg font-extrabold text-white">
             {isAnnouncementPage ? <Megaphone className="h-5 w-5 text-[#00C49F]" /> : <BookOpen className="h-5 w-5 text-[#00C49F]" />}
@@ -796,17 +796,17 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
           </label>
         )}
         {(isTeacher || (isAdmin && isAnnouncementPage)) && (
-          <form onSubmit={submitPost} className="grid gap-3 rounded-xl sm:rounded-2xl border border-[#133966] bg-[#040d1a] p-3.5 sm:p-4 md:grid-cols-2">
-            <input required maxLength={160} value={postForm.title} onChange={e => setPostForm({ ...postForm, title: e.target.value })} placeholder="Title" className="rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
-            <select value={isAnnouncementPage ? 'announcement' : postForm.type} onChange={e => setPostForm({ ...postForm, type: e.target.value })} disabled={isAdmin || isAnnouncementPage} className="rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white disabled:opacity-70">
+          <form onSubmit={submitPost} className="grid min-w-0 w-full grid-cols-1 gap-3 overflow-hidden rounded-xl sm:rounded-2xl border border-[#133966] bg-[#040d1a] p-3.5 sm:p-4 md:grid-cols-2">
+            <input required maxLength={160} value={postForm.title} onChange={e => setPostForm({ ...postForm, title: e.target.value })} placeholder="Title" className="w-full min-w-0 max-w-full rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
+            <select value={isAnnouncementPage ? 'announcement' : postForm.type} onChange={e => setPostForm({ ...postForm, type: e.target.value })} disabled={isAdmin || isAnnouncementPage} className="w-full min-w-0 max-w-full rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white disabled:opacity-70">
               {isAnnouncementPage
                 ? <option value="announcement">{isAdmin ? 'Institution announcement' : 'Class announcement'}</option>
                 : <><option value="material">Study material / notes</option><option value="quiz">Quiz</option></>}
             </select>
-            {isTeacher && <select required value={postForm.courseId} onChange={e => setPostForm({ ...postForm, courseId: e.target.value })} className="rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white">
+            {isTeacher && <select required value={postForm.courseId} onChange={e => setPostForm({ ...postForm, courseId: e.target.value })} className="w-full min-w-0 max-w-full rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white">
               <option value="">Select assigned course</option>{courses.map(course => <option key={course._id} value={course._id}>{course.code} — {course.title} (Div {course.section || '—'})</option>)}
             </select>}
-            <textarea value={postForm.body} onChange={e => setPostForm({ ...postForm, body: e.target.value })} rows={3} placeholder="Announcement or material details" className="md:col-span-2 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
+            <textarea value={postForm.body} onChange={e => setPostForm({ ...postForm, body: e.target.value })} rows={3} placeholder="Announcement or material details" className="w-full min-w-0 max-w-full md:col-span-2 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
             {isTeacher && isMaterialsPage && postForm.type === 'quiz' && (
               <div className="md:col-span-2 space-y-4">
                 {postForm.questions.map((question, questionIndex) => (
@@ -936,7 +936,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 )}
               </div>
             )}
-            <button disabled={saving || (isTeacher && (!courses.length || !postForm.courseId))} className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] px-4 py-2 text-xs font-black text-[#040d1a] disabled:opacity-50"><Plus className="h-4 w-4" /> Publish</button>
+            <button disabled={saving || (isTeacher && (!courses.length || !postForm.courseId))} className="w-full min-w-0 md:col-span-2 flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] px-4 py-2 text-xs font-black text-[#040d1a] disabled:opacity-50"><Plus className="h-4 w-4" /> Publish</button>
           </form>
         )}
         {isAnnouncementPage && (

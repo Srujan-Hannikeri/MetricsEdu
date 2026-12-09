@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { api } from '../services/api';
 import { 
   ShieldCheck, GraduationCap, School, LogOut, Sparkles, UserCheck, 
   X, Mail, User, BookOpen, CheckCircle2, ChevronRight, Clock, Bug,
-  Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Users
+  Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Users, Pencil, LoaderCircle
 } from 'lucide-react';
 
 // Live clock hook
@@ -16,9 +17,13 @@ function useLiveClock() {
   return time;
 }
 
-export default function Navbar({ user, onLogout, onOpenFeedback, onToggleMobileMenu, isMobileMenuOpen }) {
+export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, onToggleMobileMenu, isMobileMenuOpen }) {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [savingProfileImage, setSavingProfileImage] = useState(false);
+  const [profileImageNotice, setProfileImageNotice] = useState('');
+  const profileImageInputRef = useRef(null);
+  const noticeTimerRef = useRef(null);
   const now = useLiveClock();
 
   const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
@@ -28,6 +33,62 @@ export default function Navbar({ user, onLogout, onOpenFeedback, onToggleMobileM
   const handleMobileNav = (tabId) => {
     setShowMobileMenu(false);
     window.dispatchEvent(new CustomEvent('metricsedu:navigate-tab', { detail: { tab: tabId } }));
+  };
+
+  useEffect(() => {
+    const handleEditProfileImage = () => profileImageInputRef.current?.click();
+    window.addEventListener('metricsedu:edit-profile-image', handleEditProfileImage);
+    return () => {
+      window.removeEventListener('metricsedu:edit-profile-image', handleEditProfileImage);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  const showProfileImageNotice = (message) => {
+    setProfileImageNotice(message);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setProfileImageNotice(''), 5000);
+  };
+
+  const handleProfileImageChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setSavingProfileImage(true);
+    setProfileImageNotice('');
+    try {
+      const formData = new FormData();
+      let response;
+      if (user?.role === 'student') {
+        const preview = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Could not read the selected photo.'));
+          reader.readAsDataURL(file);
+        });
+        const { detectStudentFace } = await import('../utils/faceUtils');
+        const detection = await detectStudentFace(preview);
+        if (!detection?.descriptor) {
+          throw new Error('No face detected. Choose a clear, front-facing photo.');
+        }
+        formData.append('faceDescriptor', JSON.stringify(detection.descriptor));
+        formData.append('facePhoto', file);
+        response = await api.registerStudentFace(formData);
+      } else if (user?.role === 'teacher') {
+        formData.append('profileImage', file);
+        response = await api.updateProfileImage(formData);
+      } else {
+        return;
+      }
+
+      if (response.user) onUserUpdated?.(response.user);
+      showProfileImageNotice('Profile photo updated.');
+    } catch (error) {
+      showProfileImageNotice(error.message || 'Could not update profile photo.');
+    } finally {
+      setSavingProfileImage(false);
+    }
   };
 
   const getRoleBadge = (role) => {
@@ -165,47 +226,63 @@ export default function Navbar({ user, onLogout, onOpenFeedback, onToggleMobileM
             </div>
 
             {/* User Profile Pill */}
-            <button
-              type="button"
-              onClick={() => setShowProfileModal(true)}
-              aria-label="Open profile"
-              className="flex shrink-0 items-center gap-2 sm:gap-2.5 p-1 sm:px-3 sm:py-1.5 rounded-xl bg-[#071b34] hover:bg-[#0b2444] border border-[#133966] hover:border-[#00C49F] transition-all group shadow-sm text-left"
-              title="Click to view profile"
-            >
-              {user.profileImage ? (
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg overflow-hidden border border-[#00C49F] shrink-0 bg-[#040d1a]">
-                  <img
-                    src={user.profileImage}
-                    alt={user.name}
-                    className="w-full h-full object-cover"
-                    onError={(e) => { e.target.src = '/logo.jpg'; }}
-                  />
-                </div>
-              ) : (
-                <div className={`p-1.5 rounded-lg border ${badge.color} group-hover:scale-105 transition-transform`}>
-                  <IconComponent className="w-4 h-4" />
-                </div>
-              )}
-              {/* Mobile name tag */}
-              <div className="block sm:hidden leading-tight pr-0.5">
-                <span className="text-[11px] font-bold text-white block truncate max-w-[70px]">{user.name?.split(' ')[0]}</span>
-                <span className={`text-[9px] font-mono px-1 py-0 rounded border ${badge.color} block text-center truncate`}>
-                  {badge.label.split(' ')[0]}
-                </span>
-              </div>
-              <div className="hidden sm:block leading-tight">
-                <div className="font-bold text-white flex items-center gap-1.5 text-xs">
-                  <span className="group-hover:text-[#00C49F] transition-colors truncate max-w-[120px] lg:max-w-[160px]">{user.name}</span>
-                  <span className={`text-[9px] font-semibold px-1.5 py-0.2 rounded border ${badge.color}`}>
-                    {badge.label}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                aria-label="Open profile"
+                className="flex shrink-0 items-center gap-2 sm:gap-2.5 p-1 sm:px-3 sm:py-1.5 rounded-xl bg-[#071b34] hover:bg-[#0b2444] border border-[#133966] hover:border-[#00C49F] transition-all group shadow-sm text-left"
+                title="Click to view profile"
+              >
+                {user.profileImage ? (
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg overflow-hidden border border-[#00C49F] shrink-0 bg-[#040d1a]">
+                    <img
+                      src={user.profileImage}
+                      alt={user.name}
+                      className="w-full h-full object-cover"
+                      onError={(e) => { e.target.src = '/logo.jpg'; }}
+                    />
+                  </div>
+                ) : (
+                  <div className={`p-1.5 rounded-lg border ${badge.color} group-hover:scale-105 transition-transform`}>
+                    <IconComponent className="w-4 h-4" />
+                  </div>
+                )}
+                {/* Mobile name tag */}
+                <div className="block sm:hidden leading-tight pr-0.5">
+                  <span className="text-[11px] font-bold text-white block truncate max-w-[70px]">{user.name?.split(' ')[0]}</span>
+                  <span className={`text-[9px] font-mono px-1 py-0 rounded border ${badge.color} block text-center truncate`}>
+                    {badge.label.split(' ')[0]}
                   </span>
                 </div>
-                <div className="text-slate-400 font-mono text-[10px] mt-0.5 flex items-center gap-1">
-                  <span className="text-slate-500">{badge.idLabel}</span>
-                  <span className="text-[#00C49F] font-bold truncate max-w-[100px] lg:max-w-[140px]">{badge.idVal || user.email}</span>
+                <div className="hidden sm:block leading-tight">
+                  <div className="font-bold text-white flex items-center gap-1.5 text-xs">
+                    <span className="group-hover:text-[#00C49F] transition-colors truncate max-w-[120px] lg:max-w-[160px]">{user.name}</span>
+                    <span className={`text-[9px] font-semibold px-1.5 py-0.2 rounded border ${badge.color}`}>
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div className="text-slate-400 font-mono text-[10px] mt-0.5 flex items-center gap-1">
+                    <span className="text-slate-500">{badge.idLabel}</span>
+                    <span className="text-[#00C49F] font-bold truncate max-w-[100px] lg:max-w-[140px]">{badge.idVal || user.email}</span>
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+              {['student', 'teacher'].includes(user.role) && (
+                <button
+                  type="button"
+                  onClick={() => profileImageInputRef.current?.click()}
+                  disabled={savingProfileImage}
+                  aria-label="Edit profile photo"
+                  title="Edit profile photo"
+                  className="absolute left-6 sm:left-7 bottom-0 flex h-5 w-5 items-center justify-center rounded-full border border-[#040d1a] bg-[#00a896] text-[#040d1a] shadow-md hover:bg-[#00C49F] disabled:opacity-60"
+                >
+                  {savingProfileImage
+                    ? <LoaderCircle className="h-3 w-3 animate-spin" />
+                    : <Pencil className="h-3 w-3" />}
+                </button>
+              )}
+            </div>
 
             {/* Direct Sign Out Button towards right */}
             <button
@@ -221,6 +298,27 @@ export default function Navbar({ user, onLogout, onOpenFeedback, onToggleMobileM
         ) : (
           <div className="shrink-0 text-[10px] sm:text-xs text-cyan-200/70 font-mono ml-auto">
             Secured by JWT
+          </div>
+        )}
+        {user && ['student', 'teacher'].includes(user.role) && (
+          <input
+            ref={profileImageInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={handleProfileImageChange}
+            className="hidden"
+          />
+        )}
+        {profileImageNotice && (
+          <div
+            role="status"
+            className={`fixed right-4 top-20 z-[10000] max-w-[calc(100vw-2rem)] rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl ${
+              profileImageNotice === 'Profile photo updated.'
+                ? 'border-[#00a896]/50 bg-[#071b34] text-[#67e8f9]'
+                : 'border-rose-500/40 bg-[#071b34] text-rose-300'
+            }`}
+          >
+            {profileImageNotice}
           </div>
         )}
 
@@ -420,13 +518,27 @@ export default function Navbar({ user, onLogout, onOpenFeedback, onToggleMobileM
 
             {/* Profile Header */}
             <div className="flex items-center gap-4 pb-4 border-b border-[#133966]">
-              <div className="w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#00C49F] bg-[#040d1a] shadow-lg shrink-0">
+              <div className="relative w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#00C49F] bg-[#040d1a] shadow-lg shrink-0">
                 <img
                   src={user.profileImage || '/logo.jpg'}
                   alt={user.name}
                   className="w-full h-full object-cover"
                   onError={(e) => { e.target.src = '/logo.jpg'; }}
                 />
+                {['student', 'teacher'].includes(user.role) && (
+                  <button
+                    type="button"
+                    onClick={() => profileImageInputRef.current?.click()}
+                    disabled={savingProfileImage}
+                    aria-label="Edit profile photo"
+                    title="Edit profile photo"
+                    className="absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border border-[#040d1a] bg-[#00a896] text-[#040d1a] shadow-md hover:bg-[#00C49F] disabled:opacity-60"
+                  >
+                    {savingProfileImage
+                      ? <LoaderCircle className="h-4 w-4 animate-spin" />
+                      : <Pencil className="h-3.5 w-3.5" />}
+                  </button>
+                )}
               </div>
               <div>
                 <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${badge.color} uppercase`}>

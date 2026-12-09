@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const User = require('../models/User');
 const emailService = require('../services/emailService');
+const { saveUploadedFile } = require('../services/uploadService');
 const {
   INSTITUTIONS,
   getInstitutionTypeFilter,
@@ -341,6 +342,36 @@ exports.getMe = async (req, res) => {
       user: user.toSafeObject()
     });
   } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.updateProfileImage = async (req, res) => {
+  try {
+    if (req.user.role !== 'teacher') {
+      return res.status(403).json({ success: false, message: 'Profile photo updates are not available for this account.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Choose a JPEG, PNG, or WebP profile photo.' });
+    }
+
+    const profileImage = await saveUploadedFile(req.file, 'teachers');
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { profileImage } },
+      { new: true }
+    );
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    return res.json({
+      success: true,
+      message: 'Profile photo updated.',
+      user: user.toSafeObject()
+    });
+  } catch (error) {
+    console.error('Profile photo update error:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };
