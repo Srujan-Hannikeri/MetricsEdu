@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const BugFeedback = require('../models/BugFeedback');
 const DeveloperKey = require('../models/DeveloperKey');
+const GeneratedId = require('../models/GeneratedId');
 
 const DEV_KEY = process.env.DEV_ACCESS_KEY || 'metrics-dev-2026';
 const JWT_SECRET = process.env.JWT_SECRET || 'metricsedu_secret_key_2026';
@@ -216,11 +217,33 @@ exports.generateIds = async (req, res) => {
     const existing = await User.find({ [fieldToCheck]: { $in: generated } }).select(`${fieldToCheck} name email`).lean();
     const existingMap = new Map(existing.map(u => [u[fieldToCheck], u]));
 
-    const results = generated.map(id => ({
-      id,
-      available: !existingMap.has(id),
-      assignedTo: existingMap.has(id) ? existingMap.get(id).name : null
-    }));
+    await GeneratedId.bulkWrite(generated.map(id => ({
+      updateOne: {
+        filter: { idType, id },
+        update: {
+          $setOnInsert: {
+            instituteCode: inst,
+            departmentCode: ['student', 'teacher'].includes(idType)
+              ? String(deptCode || 'CS').trim().toUpperCase().slice(0, 2)
+              : '',
+            registeredYear: idType === 'student'
+              ? String(year || new Date().getFullYear() % 100).trim().slice(-2)
+              : ''
+          }
+        },
+        upsert: true
+      }
+    })), { ordered: false });
+
+    const results = generated.map(id => {
+      const registeredUser = existingMap.get(id);
+      return {
+        id,
+        registered: Boolean(registeredUser),
+        registeredName: registeredUser?.name || null,
+        available: !registeredUser
+      };
+    });
 
     return res.json({
       success: true,

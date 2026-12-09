@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  GraduationCap, Camera, CheckCircle2, AlertTriangle, Clock, 
+  GraduationCap, CheckCircle2, AlertTriangle, Clock,
   BookOpen, ShieldCheck, ChevronDown, ChevronUp, Calendar, Megaphone,
   Award, Video
 } from 'lucide-react';
@@ -140,15 +140,6 @@ export default function StudentDashboard({ user }) {
                   <CheckCircle2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('metricsedu:edit-profile-image'))}
-                aria-label="Edit profile photo"
-                title="Edit profile photo"
-                className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#071b34] bg-[#00a896] text-[#040d1a] shadow-lg transition-colors hover:bg-[#00C49F]"
-              >
-                <Camera className="h-3.5 w-3.5" />
-              </button>
             </div>
 
             <div className="min-w-0">

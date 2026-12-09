@@ -30,8 +30,13 @@ export default function DeveloperPortal({ onExit }) {
   const [genStartNum, setGenStartNum] = useState(1);
   const [genCount, setGenCount] = useState(30);
   const [generatedList, setGeneratedList] = useState([]);
+  const [generatedFilter, setGeneratedFilter] = useState('all');
   const [genLoading, setGenLoading] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
+  const filteredGeneratedList = generatedList.filter(item =>
+    generatedFilter === 'all' ||
+    (generatedFilter === 'registered' ? item.registered : !item.registered)
+  );
 
   // Bugs & Feedback state
   const [bugsLoading, setBugsLoading] = useState(false);
@@ -295,9 +300,9 @@ export default function DeveloperPortal({ onExit }) {
 
   const downloadCsv = () => {
     if (!generatedList.length) return;
-    const rows = ['ID,Status,AssignedTo'];
+    const rows = ['ID,Status,RegisteredName'];
     generatedList.forEach(item => {
-      rows.push(`"${item.id}","${item.available ? 'Available' : 'Assigned'}","${item.assignedTo || ''}"`);
+      rows.push(`"${item.id}","${item.registered ? 'Registered' : 'Not registered'}","${item.registeredName || ''}"`);
     });
     const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -847,7 +852,7 @@ export default function DeveloperPortal({ onExit }) {
                   <h3 className="text-sm font-bold text-white">Generated ID Pool</h3>
                   <p className="text-xs text-slate-400">
                     {generatedList.length
-                      ? `${generatedList.length} IDs generated (${generatedList.filter(i => i.available).length} available)`
+                      ? `${generatedList.length} IDs · ${generatedList.filter(i => i.registered).length} registered · ${generatedList.filter(i => !i.registered).length} not registered`
                       : 'Configure generator parameters to create IDs'}
                   </p>
                 </div>
@@ -870,36 +875,77 @@ export default function DeveloperPortal({ onExit }) {
                 )}
               </div>
 
+              {generatedList.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-3">
+                  {[
+                    { id: 'all', label: `All (${generatedList.length})` },
+                    { id: 'registered', label: `Registered (${generatedList.filter(item => item.registered).length})` },
+                    { id: 'not-registered', label: `Not Registered (${generatedList.filter(item => !item.registered).length})` }
+                  ].map(filter => (
+                    <button
+                      key={filter.id}
+                      type="button"
+                      onClick={() => setGeneratedFilter(filter.id)}
+                      className={`rounded-lg border px-3 py-1.5 text-[10px] font-bold transition-colors ${
+                        generatedFilter === filter.id
+                          ? filter.id === 'not-registered'
+                            ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                            : 'border-[#00a896]/40 bg-[#00a896]/15 text-[#67e8f9]'
+                          : 'border-[#133966] bg-[#071b34] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {filter.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="mt-4 flex-1 overflow-y-auto max-h-[500px] space-y-1.5 pr-1">
                 {generatedList.length ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {generatedList.map((item, idx) => (
+                  filteredGeneratedList.length ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {filteredGeneratedList.map(item => (
                       <div
-                        key={idx}
+                        key={item.id}
                         className={`flex items-center justify-between p-2.5 rounded-xl border ${
-                          item.available
+                          item.registered
                             ? 'border-emerald-500/20 bg-emerald-950/10'
                             : 'border-rose-500/30 bg-rose-950/20'
                         }`}
                       >
                         <div className="flex items-center gap-2">
-                          <span className="text-[10px] text-slate-500 font-mono">#{idx + 1}</span>
-                          <span className="font-mono text-xs font-bold text-white">{item.id}</span>
+                          <span className="text-[10px] text-slate-500 font-mono">#{generatedList.indexOf(item) + 1}</span>
+                          <div className="min-w-0">
+                            <span className="block font-mono text-xs font-bold text-white">{item.id}</span>
+                            {item.registered && item.registeredName && (
+                              <span className="block truncate text-[10px] text-slate-300">{item.registeredName}</span>
+                            )}
+                            {!item.registered && (
+                              <span className="block text-[10px] text-rose-300/80">
+                                No account registered yet; available to register.
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div>
-                          {item.available ? (
+                        <div className="shrink-0">
+                          {item.registered ? (
                             <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-400">
-                              <CheckCircle2 className="h-3 w-3" /> Available
+                              <CheckCircle2 className="h-3 w-3" /> Registered
                             </span>
                           ) : (
-                            <span className="flex items-center gap-1 text-[10px] font-bold text-rose-400" title={`Assigned to: ${item.assignedTo}`}>
-                              <XCircle className="h-3 w-3" /> Assigned
+                            <span className="flex items-center gap-1 text-[10px] font-bold text-rose-400" title="This generated ID has not been used to register an account yet.">
+                              <XCircle className="h-3 w-3" /> Not registered
                             </span>
                           )}
                         </div>
                       </div>
                     ))}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="py-12 text-center text-xs text-slate-400">
+                      No {generatedFilter === 'registered' ? 'registered' : 'unregistered'} IDs in this generated range.
+                    </div>
+                  )
                 ) : (
                   <div className="h-64 flex flex-col items-center justify-center text-center text-slate-500">
                     <Sparkles className="h-10 w-10 text-slate-600 mb-2" />

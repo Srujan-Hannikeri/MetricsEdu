@@ -36,10 +36,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
   };
 
   useEffect(() => {
-    const handleEditProfileImage = () => profileImageInputRef.current?.click();
-    window.addEventListener('metricsedu:edit-profile-image', handleEditProfileImage);
     return () => {
-      window.removeEventListener('metricsedu:edit-profile-image', handleEditProfileImage);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, []);
@@ -268,20 +265,6 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
                   </div>
                 </div>
               </button>
-              {['student', 'teacher'].includes(user.role) && (
-                <button
-                  type="button"
-                  onClick={() => profileImageInputRef.current?.click()}
-                  disabled={savingProfileImage}
-                  aria-label="Edit profile photo"
-                  title="Edit profile photo"
-                  className="absolute left-6 sm:left-7 bottom-0 flex h-5 w-5 items-center justify-center rounded-full border border-[#040d1a] bg-[#00a896] text-[#040d1a] shadow-md hover:bg-[#00C49F] disabled:opacity-60"
-                >
-                  {savingProfileImage
-                    ? <LoaderCircle className="h-3 w-3 animate-spin" />
-                    : <Pencil className="h-3 w-3" />}
-                </button>
-              )}
             </div>
 
             {/* Direct Sign Out Button towards right */}
@@ -532,11 +515,11 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
                     disabled={savingProfileImage}
                     aria-label="Edit profile photo"
                     title="Edit profile photo"
-                    className="absolute bottom-1 right-1 flex h-7 w-7 items-center justify-center rounded-full border border-[#040d1a] bg-[#00a896] text-[#040d1a] shadow-md hover:bg-[#00C49F] disabled:opacity-60"
+                    className="absolute bottom-1 right-1 flex h-6 w-6 items-center justify-center rounded-full border border-[#040d1a] bg-[#00a896] text-[#040d1a] shadow-md hover:bg-[#00C49F] disabled:opacity-60"
                   >
                     {savingProfileImage
-                      ? <LoaderCircle className="h-4 w-4 animate-spin" />
-                      : <Pencil className="h-3.5 w-3.5" />}
+                      ? <LoaderCircle className="h-3 w-3 animate-spin" />
+                      : <Pencil className="h-3 w-3" />}
                   </button>
                 )}
               </div>
