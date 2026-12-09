@@ -549,7 +549,7 @@ export default function AuthView({ onAuthSuccess }) {
                 <div>
                   <p className="font-bold text-amber-300 text-xs sm:text-sm">Active Session on Another Device</p>
                   <p className="text-amber-200/90 text-xs mt-1 leading-relaxed">
-                    This account is currently active on another device or browser. To access your account here, logout from old device and login here.
+                    Another device has recently used this account. Sign out there first, or end that session and log in here. Inactive sessions expire automatically after a few minutes.
                   </p>
                 </div>
               </div>
@@ -560,7 +560,7 @@ export default function AuthView({ onAuthSuccess }) {
                 className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                <span>Logout from old device and login here</span>
+                <span>End other session and log in here</span>
               </button>
             </div>
           ) : error ? (

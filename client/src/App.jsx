@@ -28,7 +28,7 @@ export default function App() {
   // Listen for single-session invalidation / concurrent login event
   useEffect(() => {
     const handleConcurrentLogout = (e) => {
-      const message = e.detail?.message || 'This account was logged in from another device or browser. Only one active login is permitted.';
+      const message = e.detail?.message || 'Your session ended because this account was signed in on another device. Sign in again to continue here.';
       removeToken();
       setUser(null);
       setConcurrentLogoutNotice(message);
@@ -241,7 +241,7 @@ export default function App() {
             </div>
             <h3 className="text-lg font-bold text-white mb-2">Session Terminated</h3>
             <p className="text-xs text-amber-200/90 leading-relaxed mb-5 font-medium">
-              {concurrentLogoutNotice || 'This account was logged in from another device. Please logout from old device and login here.'}
+              {concurrentLogoutNotice || 'Your session ended because this account was signed in on another device. Sign in again to continue here.'}
             </p>
             <div className="bg-[#040e1e]/90 border border-slate-800 rounded-xl p-3 mb-6 text-[11px] text-slate-300 text-left space-y-1.5">
               <div className="flex items-center gap-2 text-slate-200 font-semibold">
@@ -249,14 +249,14 @@ export default function App() {
                 <span>Single-Session Security Policy</span>
               </div>
               <p className="text-slate-400 text-[10px] leading-normal">
-                To protect account security and academic integrity, MetricsEdu permits only one active device at a time. If you need to access your account on this device, please logout from the old device and login here.
+                MetricsEdu allows one active device per account. If you did not sign in elsewhere, your previous session may have expired or been replaced. Sign in again here to continue.
               </p>
             </div>
             <button
               onClick={() => setConcurrentLogoutNotice(null)}
               className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-400 hover:to-cyan-400 text-slate-950 font-bold text-xs uppercase tracking-wider transition-all shadow-lg shadow-teal-500/20 active:scale-95"
             >
-              Logout From Old Device & Login Here
+              Continue to Login
             </button>
           </div>
         </div>

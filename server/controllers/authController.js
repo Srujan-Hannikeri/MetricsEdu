@@ -12,6 +12,8 @@ const {
   normalizeInstitutionType
 } = require('../config/institutions');
 
+const ACTIVE_SESSION_TIMEOUT_MS = 3 * 60 * 1000;
+
 const generateToken = (user, sessionId = null) => {
   if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET is required to issue authentication tokens.');
@@ -483,25 +485,37 @@ exports.login = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Account is deactivated. Contact Admin.' });
     }
 
-    // Check if account already has an active session on another device
-    if (user.currentSessionId && !forceLogout) {
+    const hasRecentSession = user.currentSessionId &&
+      user.lastActiveAt &&
+      Date.now() - new Date(user.lastActiveAt).getTime() < ACTIVE_SESSION_TIMEOUT_MS;
+
+    if (hasRecentSession && !forceLogout) {
       return res.status(409).json({
         success: false,
         sessionConflict: true,
-        message: 'This account is currently active on another device. Please logout from old device and login here.'
+        message: 'Another device has recently used this account. End that session to log in here, or wait a few minutes for an inactive session to expire.'
       });
     }
 
-    // Generate fresh session ID to enforce single active login per account
     const sessionId = crypto.randomUUID();
-    user.currentSessionId = sessionId;
-    await User.findByIdAndUpdate(user._id, { currentSessionId: sessionId, lastActiveAt: new Date() });
+    const sessionUser = await User.findOneAndUpdate(
+      { _id: user._id, currentSessionId: user.currentSessionId || null },
+      { $set: { currentSessionId: sessionId, lastActiveAt: new Date() } },
+      { new: true }
+    );
+    if (!sessionUser) {
+      return res.status(409).json({
+        success: false,
+        sessionConflict: true,
+        message: 'Another login just became active for this account. End that session to log in here.'
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Logged in successfully',
-      token: generateToken(user, sessionId),
-      user: user.toSafeObject()
+      token: generateToken(sessionUser, sessionId),
+      user: sessionUser.toSafeObject()
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -792,7 +806,10 @@ exports.resetPassword = async (req, res) => {
 exports.logout = async (req, res) => {
   try {
     if (req.user && req.user._id) {
-      await User.findByIdAndUpdate(req.user._id, { currentSessionId: null });
+      await User.findOneAndUpdate(
+        { _id: req.user._id, currentSessionId: req.user.currentSessionId },
+        { $set: { currentSessionId: null } }
+      );
     }
     return res.status(200).json({ success: true, message: 'Logged out successfully' });
   } catch (error) {

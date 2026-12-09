@@ -41,7 +41,10 @@ const requireAuth = async (req, res, next) => {
     const now = Date.now();
     const lastActiveMs = user.lastActiveAt ? new Date(user.lastActiveAt).getTime() : now;
     if (now - lastActiveMs > INACTIVITY_LIMIT_MS) {
-      await User.updateOne({ _id: user._id }, { $set: { currentSessionId: null } }).catch(() => {});
+      await User.updateOne(
+        { _id: user._id, currentSessionId: payload.sessionId || null },
+        { $set: { currentSessionId: null } }
+      );
       return res.status(401).json({
         success: false,
         sessionExpired: true,
@@ -51,7 +54,18 @@ const requireAuth = async (req, res, next) => {
 
     // Refresh lastActiveAt at most once per minute for accurate active-user tracking
     if (!user.lastActiveAt || now - lastActiveMs > 60 * 1000) {
-      User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date(now) } }).catch(() => {});
+      const heartbeat = await User.updateOne(
+        { _id: user._id, currentSessionId: payload.sessionId || null },
+        { $set: { lastActiveAt: new Date(now) } }
+      );
+      if (!heartbeat.matchedCount) {
+        return res.status(401).json({
+          success: false,
+          concurrentLogin: true,
+          sessionExpired: true,
+          message: 'Your session was ended because this account was signed in on another device. Sign in again here and choose "End other session and log in here" to move access back.'
+        });
+      }
     }
 
     req.user = user;
