@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
+import { compressProfilePhoto } from '../utils/imageUtils';
 import { 
   ShieldCheck, GraduationCap, School, LogOut, Sparkles, UserCheck, 
   X, Mail, User, BookOpen, CheckCircle2, ChevronRight, Clock, Bug,
@@ -90,25 +91,26 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
     setSavingProfileImage(true);
     setProfileImageNotice('');
     try {
+      const uploadFile = await compressProfilePhoto(file);
       const formData = new FormData();
       let response;
-      if (user?.role === 'student') {
-        const preview = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('Could not read the selected photo.'));
-          reader.readAsDataURL(file);
-        });
+      if (user?.role === 'student' && !user?.faceRegistered) {
+        const previewUrl = URL.createObjectURL(uploadFile);
         const { detectStudentFace } = await import('../utils/faceUtils');
-        const detection = await detectStudentFace(preview);
+        let detection;
+        try {
+          detection = await detectStudentFace(previewUrl);
+        } finally {
+          URL.revokeObjectURL(previewUrl);
+        }
         if (!detection?.descriptor) {
           throw new Error('No face detected. Choose a clear, front-facing photo.');
         }
         formData.append('faceDescriptor', JSON.stringify(detection.descriptor));
-        formData.append('facePhoto', file);
+        formData.append('facePhoto', uploadFile);
         response = await api.registerStudentFace(formData);
-      } else if (['teacher', 'admin'].includes(user?.role)) {
-        formData.append('profileImage', file);
+      } else if (['student', 'teacher', 'admin'].includes(user?.role)) {
+        formData.append('profileImage', uploadFile);
         response = await api.updateProfileImage(formData);
       } else {
         return;

@@ -84,6 +84,9 @@ export default function TeacherDashboard({ user }) {
   // Sessions
   const [sessions, setSessions] = useState([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [historySemester, setHistorySemester] = useState('all');
+  const [historyCourseId, setHistoryCourseId] = useState('all');
+  const [historyDivision, setHistoryDivision] = useState('all');
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [successBanner, setSuccessBanner] = useState('');
   const [lastSavedSession, setLastSavedSession] = useState(null);
@@ -93,17 +96,19 @@ export default function TeacherDashboard({ user }) {
   const teacherFileInputRef = useRef(null);
   const canvasRef = useRef(null);
   const imgRef = useRef(null);
+  const sessionsRequestId = useRef(0);
 
   useEffect(() => {
     saveActiveTab(user?.role, activeTab);
     window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activeTab } }));
-    if (activeTab === 'sessions' && sessions.length === 0) {
-      loadPastSessions();
-    }
     if (activeTab === 'timetable' && timetableScope === 'department' && departmentSlots.length === 0) {
       loadAssignedSlots(true);
     }
   }, [activeTab, timetableScope, user?.role]);
+
+  useEffect(() => {
+    if (activeTab === 'history') loadPastSessions();
+  }, [activeTab, historySemester, historyCourseId, historyDivision]);
 
   // ─────────────────────────────────────────────────────────────────────────
   // Load on mount
@@ -186,13 +191,46 @@ export default function TeacherDashboard({ user }) {
   };
 
   const loadPastSessions = async () => {
+    const requestId = ++sessionsRequestId.current;
     setLoadingSessions(true);
     try {
-      const data = await api.getTeacherSessions();
-      setSessions(data.sessions || []);
+      const filters = {
+        courseId: historyCourseId === 'all' ? '' : historyCourseId,
+        semester: historySemester === 'all' ? '' : historySemester,
+        division: historyDivision === 'all' ? '' : historyDivision
+      };
+      const data = await api.getTeacherSessions(filters);
+      if (requestId === sessionsRequestId.current) setSessions(data.sessions || []);
     } catch (e) { console.error(e); }
-    finally { setLoadingSessions(false); }
+    finally {
+      if (requestId === sessionsRequestId.current) setLoadingSessions(false);
+    }
   };
+
+  const historyCourseMap = new Map(
+    [...courses, ...assignedSlots.map(slot => slot.course)]
+      .filter(course => course?._id)
+      .map(course => [course._id.toString(), course])
+  );
+  const allocatedHistoryCourses = [...historyCourseMap.values()];
+  const historySemesterOptions = [...new Set(
+    allocatedHistoryCourses
+      .map(course => course.semester)
+      .filter(semester => semester !== null && semester !== undefined && semester !== '')
+      .map(String)
+  )].sort((a, b) => Number(a) - Number(b));
+  const historyCourseOptions = allocatedHistoryCourses.filter(course =>
+    historySemester === 'all' || String(course.semester) === historySemester
+  );
+  const historyDivisionOptions = [...new Set(
+    assignedSlots
+      .filter(slot =>
+        (historySemester === 'all' || String(slot.semester || slot.course?.semester) === historySemester) &&
+        (historyCourseId === 'all' || slot.course?._id?.toString() === historyCourseId)
+      )
+      .map(slot => String(slot.division || '').trim().toUpperCase())
+      .filter(Boolean)
+  )].sort();
 
   // ── Check attendance window whenever course changes ──────────────────────
   useEffect(() => {
@@ -925,10 +963,58 @@ export default function TeacherDashboard({ user }) {
         <div className="space-y-4">
           <div className="bg-[#071b34]/95 border border-[#133966] rounded-3xl p-6 shadow-xl">
             <h2 className="text-base font-bold text-white flex items-center gap-2 mb-4"><Clock className="w-5 h-5 text-[#00C49F]" /> Attendance Session History</h2>
+            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="text-[11px] font-semibold text-slate-300">
+                Semester
+                <select
+                  value={historySemester}
+                  onChange={event => {
+                    setHistorySemester(event.target.value);
+                    setHistoryCourseId('all');
+                    setHistoryDivision('all');
+                  }}
+                  className="mt-1 block w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2.5 text-xs text-white focus:border-[#00a896] focus:outline-none"
+                >
+                  <option value="all">All allocated semesters</option>
+                  {historySemesterOptions.map(semester => <option key={semester} value={semester}>Semester {semester}</option>)}
+                </select>
+              </label>
+              <label className="text-[11px] font-semibold text-slate-300">
+                Subject
+                <select
+                  value={historyCourseId}
+                  onChange={event => {
+                    setHistoryCourseId(event.target.value);
+                    setHistoryDivision('all');
+                  }}
+                  className="mt-1 block w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2.5 text-xs text-white focus:border-[#00a896] focus:outline-none"
+                >
+                  <option value="all">All allocated subjects</option>
+                  {historyCourseOptions.map(course => (
+                    <option key={course._id} value={course._id}>{course.code} — {course.title}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-[11px] font-semibold text-slate-300">
+                Division
+                <select
+                  value={historyDivision}
+                  onChange={event => setHistoryDivision(event.target.value)}
+                  className="mt-1 block w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2.5 text-xs text-white focus:border-[#00a896] focus:outline-none"
+                >
+                  <option value="all">All allocated divisions</option>
+                  {historyDivisionOptions.map(division => <option key={division} value={division}>Division {division}</option>)}
+                </select>
+              </label>
+            </div>
             {loadingSessions ? (
               <div className="py-8 text-center text-slate-400 text-xs">Loading sessions...</div>
             ) : sessions.length === 0 ? (
-              <div className="py-12 text-center text-slate-400 text-sm">No attendance sessions recorded yet.</div>
+              <div className="py-12 text-center text-slate-400 text-sm">
+                {historySemester !== 'all' || historyCourseId !== 'all' || historyDivision !== 'all'
+                  ? 'No attendance sessions match these filters.'
+                  : 'No attendance sessions recorded yet.'}
+              </div>
             ) : (
               <div className="space-y-3">
                 {sessions.map(s => (

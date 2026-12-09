@@ -207,6 +207,8 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
 userSchema.methods.toSafeObject = function () {
   const obj = this.toObject();
   delete obj.password;
+  delete obj.faceDescriptor;
+  delete obj.faceppToken;
   delete obj.resetPasswordOTP;
   delete obj.resetPasswordExpires;
   delete obj.profilePhotoOtpHash;

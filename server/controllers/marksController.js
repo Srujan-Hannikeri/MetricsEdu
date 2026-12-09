@@ -12,6 +12,38 @@ function parseNumeric(val, defaultVal = 0) {
   return isNaN(num) ? defaultVal : num;
 }
 
+function getCourseRosterFilter(course, tenantAdminId, selectedDivision = 'ALL') {
+  const institutionType = course.institutionType || 'institute';
+  const filter = {
+    role: 'student',
+    createdByAdmin: tenantAdminId,
+    institutionType: getInstitutionTypeFilter(institutionType)
+  };
+
+  if (institutionType === 'school') {
+    filter.standard = course.standard;
+  } else if (institutionType === 'pu_college') {
+    filter.pucYear = course.pucYear;
+    filter.pucDept = course.pucDept;
+  } else {
+    filter.branch = course.branch || course.department;
+    filter.semester = course.semester;
+  }
+
+  const division = String(
+    selectedDivision && selectedDivision !== 'ALL'
+      ? selectedDivision
+      : course.section || ''
+  ).trim().toUpperCase();
+  if (division === 'A') {
+    filter.$or = [{ division: 'A' }, { division: null }, { division: '' }];
+  } else if (division) {
+    filter.division = division;
+  }
+
+  return filter;
+}
+
 // Automatically sync quiz submissions for a student into StudentMark
 async function syncQuizzesForStudent(studentId, adminId) {
   try {
@@ -101,21 +133,24 @@ exports.getTeacherCourses = async (req, res) => {
 
     const courses = await Course.find(query)
       .populate('teacher', 'name teacherId email')
-      .populate('enrolledStudents', 'name usn division semester branch standard pucYear pucDept')
+      .select('-enrolledStudents')
       .sort({ code: 1, title: 1 })
       .lean();
 
     // Enrich courses with unique divisions and past assessment names
     const enriched = await Promise.all(courses.map(async (c) => {
-      const studentDivisions = Array.from(new Set(
-        (c.enrolledStudents || [])
-          .map(s => s.division)
-          .filter(Boolean)
-      )).sort();
-
-      const assessmentNames = await StudentMark.distinct('assessmentName', {
-        course: c._id
-      });
+      const rosterFilter = getCourseRosterFilter(c, tenantAdminId);
+      const [rosterSummary, assessmentNames] = await Promise.all([
+        User.aggregate([
+          { $match: rosterFilter },
+          { $group: { _id: '$division', count: { $sum: 1 } } }
+        ]),
+        StudentMark.distinct('assessmentName', { course: c._id })
+      ]);
+      const enrolledCount = rosterSummary.reduce((total, group) => total + group.count, 0);
+      const divisions = Array.from(new Set(rosterSummary.map(group =>
+        String(group._id || 'A').trim().toUpperCase()
+      ).filter(Boolean))).sort();
 
       return {
         _id: c._id,
@@ -128,8 +163,8 @@ exports.getTeacherCourses = async (req, res) => {
         pucDept: c.pucDept,
         section: c.section,
         teacher: c.teacher,
-        enrolledCount: (c.enrolledStudents || []).length,
-        divisions: studentDivisions.length > 0 ? studentDivisions : ['A'],
+        enrolledCount,
+        divisions: divisions.length > 0 ? divisions : [c.section || 'A'],
         pastAssessments: assessmentNames
       };
     }));
@@ -154,8 +189,8 @@ exports.getAssessmentRoster = async (req, res) => {
 
     const tenantAdminId = getTenantAdminId(req.user);
     const course = await Course.findById(courseId)
-      .populate('teacher', 'name teacherId email')
-      .populate('enrolledStudents', 'name usn division semester branch standard pucYear pucDept profileImage');
+      .select('-enrolledStudents')
+      .populate('teacher', 'name teacherId email');
 
     if (!course) {
       return res.status(404).json({ success: false, message: 'Course not found' });
@@ -166,17 +201,10 @@ exports.getAssessmentRoster = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });
     }
 
-    // Filter students by division if requested
-    let students = (course.enrolledStudents || []);
-    if (division && division !== 'ALL') {
-      students = students.filter(s => (s.division || 'A').toUpperCase() === division.toUpperCase());
-    }
-
-    // Sort students by USN or Name
-    students.sort((a, b) => {
-      if (a.usn && b.usn) return a.usn.localeCompare(b.usn);
-      return a.name.localeCompare(b.name);
-    });
+    const students = await User.find(getCourseRosterFilter(course, tenantAdminId, division || 'ALL'))
+      .select('name usn division branch semester standard pucYear pucDept profileImage')
+      .sort({ usn: 1, name: 1 })
+      .lean();
 
     const studentIds = students.map(s => s._id);
 

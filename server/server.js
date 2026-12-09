@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const multer = require('multer');
 const path = require('path');
 const mongoose = require('mongoose');
 
@@ -89,6 +90,15 @@ app.use('/api/online-class', onlineClassRoutes);
 
 // Global Error Handler
 app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      success: false,
+      message: 'Uploaded photo exceeds the 10 MB limit. Choose a smaller image.'
+    });
+  }
+  if (err.status && err.status >= 400 && err.status < 500) {
+    return res.status(err.status).json({ success: false, message: err.message });
+  }
   console.error('Unhandled Server Error:', err);
   res.status(err.status || 500).json({
     success: false,

@@ -221,7 +221,14 @@ export const api = {
   },
   analyzeClassroomDeepFace: (formData) => request('/attendance/deepface-analyze', { method: 'POST', body: formData }),
   submitClassroomAttendance: (formData) => request('/attendance/process-photo', { method: 'POST', body: formData }),
-  getTeacherSessions: (courseId) => request(`/attendance/sessions${courseId ? `?courseId=${courseId}` : ''}`),
+  getTeacherSessions: (filters = {}) => {
+    const params = new URLSearchParams();
+    if (filters.courseId) params.append('courseId', filters.courseId);
+    if (filters.semester) params.append('semester', filters.semester);
+    if (filters.division) params.append('division', filters.division);
+    const query = params.toString();
+    return request(`/attendance/sessions${query ? `?${query}` : ''}`);
+  },
   getSessionById: (sessionId) => request(`/attendance/session/${sessionId}`),
   updateStudentRecord: (sessionId, studentId, status) =>
     request(`/attendance/session/${sessionId}/student/${studentId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),

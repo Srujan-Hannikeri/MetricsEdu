@@ -4,7 +4,9 @@ const allowedImageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const fileFilter = (_req, file, cb) => {
   if (allowedImageTypes.has(file.mimetype)) return cb(null, true);
-  cb(new Error('Only JPEG, PNG, and WebP images are allowed.'), false);
+  const error = new Error('Only JPEG, PNG, and WebP images are allowed.');
+  error.status = 400;
+  cb(error, false);
 };
 
 const uploadClassroom = multer({

@@ -102,7 +102,7 @@ exports.registerFace = async (req, res) => {
 exports.getStudentDashboard = async (req, res) => {
   try {
     const studentId = req.user._id;
-    const student = await User.findById(studentId).select('-password -faceDescriptor -faceppToken');
+    const student = await User.findById(studentId).select('-password -faceDescriptor -faceppToken -profileImage');
 
     if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
     if (!student.createdByAdmin) {
@@ -225,7 +225,6 @@ exports.getStudentDashboard = async (req, res) => {
     return res.json({
       success: true,
       metrics: {
-        student: student.toSafeObject(),
         overallPercentage,
         totalClasses,
         attendedClasses,

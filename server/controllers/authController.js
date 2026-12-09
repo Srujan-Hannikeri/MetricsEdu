@@ -541,6 +541,9 @@ exports.getMe = async (req, res) => {
 
 exports.updateProfileImage = async (req, res) => {
   try {
+    if (!['student', 'teacher', 'admin'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Profile photo updates are not available for this account.' });
+    }
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'Choose a JPEG, PNG, or WebP profile photo.' });
     }
@@ -550,7 +553,8 @@ exports.updateProfileImage = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Verify the OTP sent to your registered email before changing your profile photo.' });
     }
 
-    const profileImage = await saveUploadedFile(req.file, user.role === 'admin' ? 'admins' : 'teachers');
+    const folderByRole = { student: 'students', teacher: 'teachers', admin: 'admins' };
+    const profileImage = await saveUploadedFile(req.file, folderByRole[user.role]);
     user.profileImage = profileImage;
     await user.save();
 

@@ -313,6 +313,10 @@ exports.processClassroomAttendance = async (req, res) => {
     if (!photoUrl) {
       photoUrl = req.body.classroomPhotoUrl || req.body.classroomPhoto || req.body.samplePhotoUrl || '/classroom_60_divA.jpg';
     }
+    if (!teacherPhotoUrl) {
+      const teacher = await User.findById(teacherId).select('profileImage').lean();
+      teacherPhotoUrl = teacher?.profileImage || '';
+    }
 
     // Fetch enrolled students
     const scheduledDivision = windowCheck.slot.division || course.section;
@@ -401,7 +405,7 @@ exports.processClassroomAttendance = async (req, res) => {
       sessionDate: new Date(),
       timeSlot: windowCheck.slot.timeSlot,
       classPhoto: photoUrl,
-      teacherPhoto: teacherPhotoUrl || req.user.profileImage || '/logo.jpg',
+      teacherPhoto: teacherPhotoUrl || '/logo.jpg',
       teacherAttendanceStatus: 'Present',
       detectedFacesCount: matchedResults.detections.length,
       matchedStudentsCount: matchedIdsSet.size,
@@ -451,25 +455,35 @@ exports.processClassroomAttendance = async (req, res) => {
 exports.getTeacherSessions = async (req, res) => {
   try {
     const teacherId = req.user._id;
-    const { courseId } = req.query;
+    const { courseId, semester, division } = req.query;
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) {
       return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
     }
 
-    const teacherCourseIds = await Course.find({
-      teacher: teacherId,
-      createdByAdmin: tenantAdminId
-    }).distinct('_id');
-    const query = { teacher: teacherId, course: { $in: teacherCourseIds } };
-    if (courseId) {
-      query.course = courseId;
+    if (courseId && !/^[a-f\d]{24}$/i.test(courseId)) {
+      return res.status(400).json({ success: false, message: 'Invalid subject filter.' });
+    }
+    const semesterNumber = semester ? Number(semester) : null;
+    if (semester && (!Number.isInteger(semesterNumber) || semesterNumber < 1)) {
+      return res.status(400).json({ success: false, message: 'Invalid semester filter.' });
     }
 
+    const courseFilter = {
+      teacher: teacherId,
+      createdByAdmin: tenantAdminId
+    };
+    if (courseId) courseFilter._id = courseId;
+    if (semesterNumber) courseFilter.semester = semesterNumber;
+    const teacherCourseIds = await Course.find(courseFilter).distinct('_id');
+    const query = { teacher: teacherId, course: { $in: teacherCourseIds } };
+    const normalizedDivision = String(division || '').trim().toUpperCase();
+    if (normalizedDivision) query.division = normalizedDivision;
+
     const sessions = await AttendanceSession.find(query)
-      .populate('course', 'code title semester standard department')
-      .populate('teacher', 'name teacherId email profileImage')
-      .populate('records.student', 'name usn profileImage')
+      .select('course teacher division classroom sessionDate timeSlot attendancePercentage totalPresent totalEnrolled totalAbsent classPhoto records._id records.usn records.name records.status records.confidence records.isManuallyOverridden')
+      .populate('course', 'code title semester')
+      .populate('teacher', 'name')
       .sort({ sessionDate: -1 })
       .limit(25)
       .lean();
