@@ -15,6 +15,7 @@ const campusRoutes = require('./routes/campusRoutes');
 const devRoutes = require('./routes/devRoutes');
 const marksRoutes = require('./routes/marksRoutes');
 const onlineClassRoutes = require('./routes/onlineClassRoutes');
+const testingModeRoutes = require('./routes/testingModeRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -78,6 +79,7 @@ app.use('/api', async (req, res, next) => {
 });
 
 // Mount API routes
+app.use('/api/test-mode', testingModeRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/attendance', attendanceRoutes);
 app.use('/api/student', studentRoutes);

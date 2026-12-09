@@ -73,12 +73,15 @@ exports.registerFace = async (req, res) => {
     }
 
     let notificationSent = true;
+    let notificationSkipped = false;
     try {
-      await emailService.sendProfilePhotoUpdatedEmail({
+      const result = await emailService.sendProfilePhotoUpdatedEmail({
         toEmail: updatedStudent.email,
         recipientName: updatedStudent.name,
         role: updatedStudent.role
       });
+      notificationSent = !result.skipped;
+      notificationSkipped = Boolean(result.skipped);
     } catch (error) {
       notificationSent = false;
       console.error('Student profile photo update email failed:', error.message);
@@ -86,9 +89,11 @@ exports.registerFace = async (req, res) => {
 
     return res.json({
       success: true,
-      message: notificationSent
-        ? 'Profile photo updated and confirmation email sent.'
-        : 'Profile photo updated, but the confirmation email could not be sent.',
+      message: notificationSkipped
+        ? 'Profile photo updated. Confirmation email skipped in Testing mode.'
+        : notificationSent
+          ? 'Profile photo updated and confirmation email sent.'
+          : 'Profile photo updated, but the confirmation email could not be sent.',
       notificationSent,
       user: updatedStudent.toSafeObject()
     });

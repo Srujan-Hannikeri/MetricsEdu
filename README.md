@@ -77,6 +77,8 @@ The local `server/.env` was removed from Git tracking to prevent future deployme
 
 Registration, password-reset, and profile-photo verification emails require SMTP credentials; the app no longer reports success when it cannot deliver email. Registration requires an email OTP before the account can be created, then sends a role-specific welcome email. Password-reset requests require the account role, registered ID, and matching account email; a mismatch does not send an OTP. Students, teachers, and admins must verify a code sent to their registered email before changing a profile photo and receive a confirmation email after a successful change. This app sends from `metricsedu2@gmail.com`. For Gmail, use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, the authenticated Gmail account as `SMTP_USER`, and its Google App Password as `SMTP_PASS` (requires 2-Step Verification). If `SMTP_USER` is not `metricsedu2@gmail.com`, configure and verify `metricsedu2@gmail.com` as a send-as alias in that Gmail account, then set `SMTP_FROM=metricsedu2@gmail.com`. Set these in `server/.env` locally and in the deployment platform's environment variables for the deployed app. Never commit or share the App Password.
 
+When the server runs with `NODE_ENV=development`, a global Testing toggle is available to all users. Turning it on skips registration and profile-photo OTP checks and their related emails, and bypasses the attendance timetable time-window lock; teacher/course authorization remains enforced. Testing mode is unavailable in production, regardless of the stored toggle state. Turn it off when testing is complete.
+
 Start the API from the `server` directory so it loads `server/.env` and the current routes:
 
 ```powershell

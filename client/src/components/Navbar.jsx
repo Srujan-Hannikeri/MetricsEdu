@@ -27,6 +27,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
   const [profilePhotoOtp, setProfilePhotoOtp] = useState('');
   const [profilePhotoOtpTarget, setProfilePhotoOtpTarget] = useState('');
   const [profilePhotoOtpVerified, setProfilePhotoOtpVerified] = useState(false);
+  const [profilePhotoOtpSkipped, setProfilePhotoOtpSkipped] = useState(false);
   const [profilePhotoOtpError, setProfilePhotoOtpError] = useState('');
   const profileImageInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
@@ -58,9 +59,13 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
     setProfilePhotoOtpError('');
     setProfilePhotoOtp('');
     setProfilePhotoOtpVerified(false);
+    setProfilePhotoOtpSkipped(false);
     try {
       const response = await api.requestProfilePhotoOtp();
-      setProfilePhotoOtpTarget(response.targetEmail || user?.email || '');
+      const skipped = Boolean(response.skipped);
+      setProfilePhotoOtpSkipped(skipped);
+      setProfilePhotoOtpVerified(skipped);
+      setProfilePhotoOtpTarget(skipped ? '' : response.targetEmail || user?.email || '');
       setShowPhotoOtpModal(true);
     } catch (error) {
       showProfileImageNotice(error.message || 'Could not send verification code.');
@@ -335,7 +340,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
           <div
             role="status"
             className={`fixed right-4 top-20 z-[10000] max-w-[calc(100vw-2rem)] rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl ${
-              profileImageNotice.startsWith('Profile photo updated and confirmation email sent')
+              profileImageNotice.startsWith('Profile photo updated')
                 ? 'border-[#00a896]/50 bg-[#071b34] text-[#67e8f9]'
                 : 'border-rose-500/40 bg-[#071b34] text-rose-300'
             }`}
@@ -681,7 +686,9 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
               <div>
                 <h3 className="text-sm font-bold">Verify profile photo change</h3>
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Code sent to <span className="text-cyan-300">{profilePhotoOtpTarget}</span>
+                  {profilePhotoOtpSkipped
+                    ? 'Testing mode is on. OTP verification is skipped.'
+                    : <>Code sent to <span className="text-cyan-300">{profilePhotoOtpTarget}</span></>}
                 </p>
               </div>
               <button
@@ -700,7 +707,11 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
             )}
             {profilePhotoOtpVerified ? (
               <div className="space-y-3">
-                <p className="text-xs text-emerald-300">Email verified. Continue to select your new profile photo.</p>
+                <p className="text-xs text-emerald-300">
+                  {profilePhotoOtpSkipped
+                    ? 'Testing mode is on. Continue to select your new profile photo without email verification.'
+                    : 'Email verified. Continue to select your new profile photo.'}
+                </p>
                 <button
                   type="button"
                   onClick={() => {

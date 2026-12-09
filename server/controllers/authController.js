@@ -4,6 +4,7 @@ const User = require('../models/User');
 const GeneratedId = require('../models/GeneratedId');
 const EmailVerification = require('../models/EmailVerification');
 const emailService = require('../services/emailService');
+const { isTestingModeEnabled } = require('../services/testingModeService');
 const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 const { saveUploadedFile } = require('../services/uploadService');
 const {
@@ -73,6 +74,13 @@ const sendEmailVerificationOtp = async (req, res) => {
   }
   if (await User.exists({ email: cleanEmail })) {
     return res.status(409).json({ success: false, message: 'This email is already registered. Use another email or sign in.' });
+  }
+  if (await isTestingModeEnabled()) {
+    return res.json({
+      success: true,
+      skipped: true,
+      message: 'Testing mode is enabled. Registration email verification is skipped.'
+    });
   }
 
   const existingVerification = await EmailVerification.findOne({ email: cleanEmail, role });
@@ -155,7 +163,8 @@ exports.register = async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    if (!emailVerificationToken) {
+    const testingModeEnabled = await isTestingModeEnabled();
+    if (!testingModeEnabled && !emailVerificationToken) {
       return res.status(403).json({
         success: false,
         message: 'Verify your email address before creating the account.'
@@ -358,18 +367,22 @@ exports.register = async (req, res) => {
     const sessionId = crypto.randomUUID();
     userData.currentSessionId = sessionId;
     userData.lastActiveAt = new Date();
-    const verification = await EmailVerification.findOneAndDelete({
-      email: cleanEmail,
-      role,
-      verifiedAt: { $gt: new Date(Date.now() - 10 * 60 * 1000) },
-      verificationTokenHash: hashVerificationToken(String(emailVerificationToken)),
-      verificationExpiresAt: { $gt: new Date() }
-    });
-    if (!verification) {
-      return res.status(403).json({
-        success: false,
-        message: 'Email verification is missing or expired. Request and verify a new code.'
+    if (testingModeEnabled) {
+      await EmailVerification.deleteOne({ email: cleanEmail, role });
+    } else {
+      const verification = await EmailVerification.findOneAndDelete({
+        email: cleanEmail,
+        role,
+        verifiedAt: { $gt: new Date(Date.now() - 10 * 60 * 1000) },
+        verificationTokenHash: hashVerificationToken(String(emailVerificationToken)),
+        verificationExpiresAt: { $gt: new Date() }
       });
+      if (!verification) {
+        return res.status(403).json({
+          success: false,
+          message: 'Email verification is missing or expired. Request and verify a new code.'
+        });
+      }
     }
 
     const newUser = new User(userData);
@@ -378,11 +391,12 @@ exports.register = async (req, res) => {
     const token = generateToken(newUser, sessionId);
     let welcomeEmailSent = true;
     try {
-      await emailService.sendWelcomeEmail({
+      const result = await emailService.sendWelcomeEmail({
         toEmail: newUser.email,
         recipientName: newUser.name,
         role: newUser.role
       });
+      welcomeEmailSent = !result.skipped;
     } catch (error) {
       welcomeEmailSent = false;
       console.error(`Welcome email delivery failed for ${newUser.role}:`, error.message);
@@ -559,12 +573,15 @@ exports.updateProfileImage = async (req, res) => {
     await user.save();
 
     let notificationSent = true;
+    let notificationSkipped = false;
     try {
-      await emailService.sendProfilePhotoUpdatedEmail({
+      const result = await emailService.sendProfilePhotoUpdatedEmail({
         toEmail: user.email,
         recipientName: user.name,
         role: user.role
       });
+      notificationSent = !result.skipped;
+      notificationSkipped = Boolean(result.skipped);
     } catch (error) {
       notificationSent = false;
       console.error(`Profile photo update email failed for ${user.role}:`, error.message);
@@ -572,9 +589,11 @@ exports.updateProfileImage = async (req, res) => {
 
     return res.json({
       success: true,
-      message: notificationSent
-        ? 'Profile photo updated and confirmation email sent.'
-        : 'Profile photo updated, but the confirmation email could not be sent.',
+      message: notificationSkipped
+        ? 'Profile photo updated. Confirmation email skipped in Testing mode.'
+        : notificationSent
+          ? 'Profile photo updated and confirmation email sent.'
+          : 'Profile photo updated, but the confirmation email could not be sent.',
       notificationSent,
       user: user.toSafeObject()
     });
@@ -588,6 +607,13 @@ exports.requestProfilePhotoOtp = async (req, res) => {
   try {
     const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (await isTestingModeEnabled()) {
+      return res.json({
+        success: true,
+        skipped: true,
+        message: 'Testing mode is enabled. Profile photo email verification is skipped.'
+      });
+    }
 
     const otp = crypto.randomInt(100000, 1000000).toString();
     user.profilePhotoOtpHash = crypto.createHash('sha256').update(otp).digest('hex');
@@ -627,6 +653,10 @@ exports.requestProfilePhotoOtp = async (req, res) => {
 
 exports.verifyProfilePhotoOtp = async (req, res) => {
   try {
+    if (await isTestingModeEnabled()) {
+      return res.json({ success: true, message: 'Testing mode is enabled. Email verification is skipped.' });
+    }
+
     const { otp } = req.body;
     const cleanOtp = String(otp || '').trim();
     if (!/^\d{6}$/.test(cleanOtp)) {

@@ -19,10 +19,41 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [currentActiveTab, setCurrentActiveTab] = useState(() => getSavedTab(null, 'overview'));
   const [concurrentLogoutNotice, setConcurrentLogoutNotice] = useState(null);
+  const [testingModeAvailable, setTestingModeAvailable] = useState(false);
+  const [testingMode, setTestingMode] = useState(false);
+  const [testingModeLoading, setTestingModeLoading] = useState(false);
+  const [testingModeError, setTestingModeError] = useState('');
 
   // Background initialization & auth restoration
   useEffect(() => {
     checkCurrentUser();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshTestingMode = async () => {
+      try {
+        const mode = await api.getTestingMode();
+        if (active) {
+          setTestingModeAvailable(Boolean(mode.available));
+          setTestingMode(Boolean(mode.enabled));
+          setTestingModeError('');
+        }
+      } catch (error) {
+        if (active) {
+          setTestingModeAvailable(false);
+          setTestingMode(false);
+          console.error('Could not load testing mode:', error.message);
+        }
+      }
+    };
+
+    refreshTestingMode();
+    const interval = setInterval(refreshTestingMode, 10000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, []);
 
   // Listen for single-session invalidation / concurrent login event
@@ -146,6 +177,20 @@ export default function App() {
     setCurrentPath(path);
   };
 
+  const handleTestingModeChange = async () => {
+    setTestingModeLoading(true);
+    setTestingModeError('');
+    try {
+      const mode = await api.setTestingMode(!testingMode);
+      setTestingModeAvailable(Boolean(mode.available));
+      setTestingMode(Boolean(mode.enabled));
+    } catch (error) {
+      setTestingModeError(error.message || 'Could not change testing mode.');
+    } finally {
+      setTestingModeLoading(false);
+    }
+  };
+
   // ─── Hidden Web Developer Team Portal Route (Accessible via /developer, /dev, or Ctrl+Shift+D) ──
   const isDevRoute = currentPath === '/developer' || currentPath === '/dev' || (typeof window !== 'undefined' && window.location.hash === '#developer');
 
@@ -171,7 +216,38 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col selection:bg-teal-500 selection:text-slate-950">
-      
+      {testingModeAvailable && (
+        <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-6 ${
+          testingMode
+            ? 'border-amber-400/50 bg-amber-500/15'
+            : 'border-[#133966] bg-[#030914]'
+        }`}>
+          <div className="min-w-0">
+            <p className={`text-xs font-bold ${testingMode ? 'text-amber-200' : 'text-slate-300'}`}>
+              Testing mode is {testingMode ? 'ON' : 'OFF'}
+            </p>
+            <p className="text-[10px] text-slate-400">
+              When on, registration/profile-photo OTP and related emails are skipped, and the attendance schedule lock is bypassed.
+            </p>
+            {testingModeError && <p role="alert" className="text-[10px] text-rose-300">{testingModeError}</p>}
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={testingMode}
+            onClick={handleTestingModeChange}
+            disabled={testingModeLoading}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
+              testingMode
+                ? 'border-amber-300 bg-amber-400 text-slate-950'
+                : 'border-[#00a896]/50 bg-[#00a896]/15 text-[#67e8f9]'
+            }`}
+          >
+            {testingModeLoading ? 'Updating…' : `Testing ${testingMode ? 'ON' : 'OFF'}`}
+          </button>
+        </div>
+      )}
+
       {/* Top Navbar */}
       <Navbar
         user={user}
@@ -207,7 +283,7 @@ export default function App() {
         <main className="flex-1 min-w-0 overflow-y-auto">
           <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading dashboard...</div>}>
             {!user ? (
-              <AuthView onAuthSuccess={handleAuthSuccess} />
+              <AuthView onAuthSuccess={handleAuthSuccess} testingMode={testingMode} />
             ) : user.role === 'admin' ? (
               <AdminDashboard user={user} />
             ) : user.role === 'teacher' ? (

@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const { isTestingModeEnabled } = require('./testingModeService');
 
 let transporter = null;
 const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character => ({
@@ -101,6 +102,10 @@ const generateBrandedTemplate = ({ recipientName, title, contentHtml }) => {
  * Send Password Reset OTP Email
  */
 exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = false, studentName = '', purpose = 'password-reset' }) => {
+  if (['registration', 'profile-photo'].includes(purpose) && await isTestingModeEnabled()) {
+    return { success: true, skipped: true };
+  }
+
   const client = await getTransporter();
 
   const isProfilePhotoChange = purpose === 'profile-photo';
@@ -157,6 +162,10 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
 };
 
 exports.sendWelcomeEmail = async ({ toEmail, recipientName, role }) => {
+  if (await isTestingModeEnabled()) {
+    return { success: true, skipped: true };
+  }
+
   const roleLabels = {
     student: 'Student',
     teacher: 'Teacher',
@@ -189,6 +198,10 @@ exports.sendWelcomeEmail = async ({ toEmail, recipientName, role }) => {
 };
 
 exports.sendProfilePhotoUpdatedEmail = async ({ toEmail, recipientName, role }) => {
+  if (await isTestingModeEnabled()) {
+    return { success: true, skipped: true };
+  }
+
   const roleLabels = {
     student: 'student',
     teacher: 'teacher',

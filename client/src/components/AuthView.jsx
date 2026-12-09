@@ -181,7 +181,7 @@ const DIPLOMA_BRANCHES = [
   'Civil Engineering'
 ];
 
-export default function AuthView({ onAuthSuccess }) {
+export default function AuthView({ onAuthSuccess, testingMode = false }) {
   const [mode, setMode] = useState('login');
   const [selectedRole, setSelectedRole] = useState('teacher');
   const [institutionType, setInstitutionType] = useState('institute');
@@ -240,6 +240,10 @@ export default function AuthView({ onAuthSuccess }) {
     setRegistrationEmailError('');
   };
 
+  useEffect(() => {
+    resetRegistrationVerification();
+  }, [testingMode]);
+
   const handleRequestRegistrationOtp = async () => {
     setRegistrationEmailError('');
     setRegistrationEmailNotice('');
@@ -292,15 +296,15 @@ export default function AuthView({ onAuthSuccess }) {
         setTimeout(() => onAuthSuccess(data.user), 300);
       } else {
         if (!name || !email || !password) throw new Error('Name, email and password are required');
-        if (!registrationVerificationToken) throw new Error('Verify your email address before creating the account.');
+        if (!testingMode && !registrationVerificationToken) throw new Error('Verify your email address before creating the account.');
         const payload = {
           name,
           email,
           password,
           role: selectedRole,
-          institutionType,
-          emailVerificationToken: registrationVerificationToken
+          institutionType
         };
+        if (registrationVerificationToken) payload.emailVerificationToken = registrationVerificationToken;
 
         if (selectedRole === 'admin') {
           if (!adminId) throw new Error('Admin ID is required');
@@ -647,27 +651,35 @@ export default function AuthView({ onAuthSuccess }) {
                     resetRegistrationVerification();
                   }} required placeholder="your@email.com"
                     className="min-w-0 flex-1 bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]" />
-                  <button type="button" onClick={handleRequestRegistrationOtp}
-                    disabled={registrationOtpLoading || !email.trim() || Boolean(registrationVerificationToken)}
-                    className="shrink-0 rounded-xl border border-[#00a896]/40 bg-[#00a896]/15 px-3 py-2 text-[10px] font-bold text-[#67e8f9] disabled:opacity-50">
-                    {registrationOtpLoading ? 'Sending...' : registrationVerificationToken ? 'Verified' : registrationOtpSent ? 'Resend code' : 'Verify email'}
-                  </button>
-                </div>
-                {registrationOtpSent && !registrationVerificationToken && (
-                  <div className="mt-2 flex gap-2">
-                    <input type="text" inputMode="numeric" autoComplete="one-time-code" value={registrationOtp}
-                      onChange={e => setRegistrationOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      maxLength={6} placeholder="6-digit email code"
-                      className="min-w-0 flex-1 bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#00a896]" />
-                    <button type="button" onClick={handleVerifyRegistrationOtp}
-                      disabled={registrationOtpLoading || registrationOtp.length !== 6}
-                      className="shrink-0 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
-                      {registrationOtpLoading ? 'Checking...' : 'Confirm'}
+                  {!testingMode && (
+                    <button type="button" onClick={handleRequestRegistrationOtp}
+                      disabled={registrationOtpLoading || !email.trim() || Boolean(registrationVerificationToken)}
+                      className="shrink-0 rounded-xl border border-[#00a896]/40 bg-[#00a896]/15 px-3 py-2 text-[10px] font-bold text-[#67e8f9] disabled:opacity-50">
+                      {registrationOtpLoading ? 'Sending...' : registrationVerificationToken ? 'Verified' : registrationOtpSent ? 'Resend code' : 'Verify email'}
                     </button>
-                  </div>
+                  )}
+                </div>
+                {testingMode ? (
+                  <p className="mt-1 text-[10px] text-amber-200">Testing mode is on. Email verification is skipped.</p>
+                ) : (
+                  <>
+                    {registrationOtpSent && !registrationVerificationToken && (
+                      <div className="mt-2 flex gap-2">
+                        <input type="text" inputMode="numeric" autoComplete="one-time-code" value={registrationOtp}
+                          onChange={e => setRegistrationOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          maxLength={6} placeholder="6-digit email code"
+                          className="min-w-0 flex-1 bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#00a896]" />
+                        <button type="button" onClick={handleVerifyRegistrationOtp}
+                          disabled={registrationOtpLoading || registrationOtp.length !== 6}
+                          className="shrink-0 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
+                          {registrationOtpLoading ? 'Checking...' : 'Confirm'}
+                        </button>
+                      </div>
+                    )}
+                    {registrationEmailNotice && <p className="mt-1 text-[10px] text-emerald-300">{registrationEmailNotice}</p>}
+                    {registrationEmailError && <p role="alert" className="mt-1 text-[10px] text-rose-300">{registrationEmailError}</p>}
+                  </>
                 )}
-                {registrationEmailNotice && <p className="mt-1 text-[10px] text-emerald-300">{registrationEmailNotice}</p>}
-                {registrationEmailError && <p role="alert" className="mt-1 text-[10px] text-rose-300">{registrationEmailError}</p>}
               </div>
             )}
 
@@ -763,7 +775,7 @@ export default function AuthView({ onAuthSuccess }) {
               </>
             )}
 
-            <button type="submit" disabled={loading || (mode === 'register' && !registrationVerificationToken)}
+            <button type="submit" disabled={loading || (mode === 'register' && !testingMode && !registrationVerificationToken)}
               className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg disabled:opacity-50 transition-all hover:opacity-95 mt-1">
               {loading
                 ? <><RefreshCw className="w-4 h-4 animate-spin" /> {mode === 'login' ? 'Signing in...' : 'Creating account...'}</>

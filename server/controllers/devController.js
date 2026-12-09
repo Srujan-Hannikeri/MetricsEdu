@@ -436,11 +436,12 @@ exports.createInstitution = async (req, res) => {
     await newAdmin.save();
     let welcomeEmailSent = true;
     try {
-      await emailService.sendWelcomeEmail({
+      const result = await emailService.sendWelcomeEmail({
         toEmail: newAdmin.email,
         recipientName: newAdmin.name,
         role: 'admin'
       });
+      welcomeEmailSent = !result.skipped;
     } catch (error) {
       welcomeEmailSent = false;
       console.error('New institution admin welcome email delivery failed:', error.message);

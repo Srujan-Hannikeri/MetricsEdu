@@ -10,6 +10,7 @@ const {
   normalizeInstitutionType
 } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
+const { isTestingModeEnabled } = require('../services/testingModeService');
 
 // Helper: parse time string to minutes
 function parseTimeToMinutes(t) {
@@ -80,6 +81,27 @@ async function checkAttendanceWindow(teacherId, courseId, timeSlotOverride, divi
     day: todayName,
     ...(institutionType ? { institutionType: getInstitutionTypeFilter(institutionType) } : {})
   }).populate('course', 'code title');
+
+  if (await isTestingModeEnabled()) {
+    const requestedDivision = String(divisionOverride || '').trim().toUpperCase();
+    const requestedTimeSlot = String(timeSlotOverride || '').trim();
+    const slot = todaySlots.find(candidate =>
+      (!requestedDivision || String(candidate.division || '').trim().toUpperCase() === requestedDivision) &&
+      (!requestedTimeSlot || String(candidate.timeSlot || '').trim() === requestedTimeSlot)
+    ) || todaySlots.find(candidate =>
+      !requestedDivision || String(candidate.division || '').trim().toUpperCase() === requestedDivision
+    ) || {
+      division: requestedDivision,
+      timeSlot: requestedTimeSlot || 'Testing mode'
+    };
+
+    return {
+      allowed: true,
+      slot,
+      todaySlots,
+      reason: 'Testing mode is enabled. The attendance schedule lock is bypassed.'
+    };
+  }
 
   if (todaySlots.length === 0) {
     return {

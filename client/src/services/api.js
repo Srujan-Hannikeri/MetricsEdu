@@ -193,6 +193,8 @@ export async function request(endpoint, options = {}) {
 
 export const api = {
   uploadBlob,
+  getTestingMode: () => request('/test-mode'),
+  setTestingMode: (enabled) => request('/test-mode', { method: 'PUT', body: JSON.stringify({ enabled }) }),
   // ─── Auth ──────────────────────────────────────────────────────────────────
   requestRegistrationEmailOtp: (email, role) =>
     request('/auth/register/request-email-otp', { method: 'POST', body: JSON.stringify({ email, role }) }),
