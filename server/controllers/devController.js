@@ -161,6 +161,77 @@ exports.getPlatformMetrics = async (req, res) => {
 };
 
 // ── ID & USN Generator Tool ────────────────────────────────────────────────
+const getIdNamespace = ({ idType, instituteCode, deptCode, year }) => {
+  const inst = String(instituteCode || '').trim().toUpperCase().slice(0, 2);
+  const dept = String(deptCode || 'CS').trim().toUpperCase().slice(0, 2);
+  const regYear = String(year || new Date().getFullYear() % 100).trim().slice(-2);
+  return {
+    role: idType,
+    field: idType === 'admin' ? 'adminId' : idType === 'teacher' ? 'teacherId' : 'usn',
+    prefix: idType === 'admin'
+      ? `AD${inst}`
+      : idType === 'teacher'
+        ? `TH${inst}${dept}`
+        : `${inst}${regYear}${dept}`
+  };
+};
+
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const getIdResults = async ({ idType, instituteCode, deptCode, year }, additionalIds = []) => {
+  const namespace = getIdNamespace({ idType, instituteCode, deptCode, year });
+  const prefixRegex = { $regex: `^${escapeRegex(namespace.prefix)}`, $options: 'i' };
+  const [registeredIds, registeredUsers] = await Promise.all([
+    GeneratedId.find({ idType, id: prefixRegex }).select('id').lean(),
+    User.find({ role: namespace.role, [namespace.field]: prefixRegex })
+      .select(`${namespace.field} name`)
+      .lean()
+  ]);
+  const usersById = new Map(
+    registeredUsers.map(user => [String(user[namespace.field] || '').trim().toUpperCase(), user])
+  );
+  const ids = new Set([
+    ...registeredIds.map(record => String(record.id || '').trim().toUpperCase()),
+    ...additionalIds.map(id => String(id).trim().toUpperCase()),
+    ...usersById.keys()
+  ]);
+
+  return [...ids].filter(Boolean).map(id => {
+    const registeredUser = usersById.get(id);
+    return {
+      id,
+      registered: Boolean(registeredUser),
+      registeredName: registeredUser?.name || null,
+      available: !registeredUser
+    };
+  }).sort((a, b) => a.id.localeCompare(b.id));
+};
+
+exports.getGeneratedIds = async (req, res) => {
+  try {
+    const { idType, instituteCode, deptCode, year } = req.query;
+    if (!['admin', 'teacher', 'student'].includes(idType)) {
+      return res.status(400).json({ success: false, message: 'Invalid ID type. Choose admin, teacher, or student.' });
+    }
+
+    const inst = String(instituteCode || '').trim().toUpperCase().slice(0, 2);
+    if (inst.length < 2) {
+      return res.status(400).json({ success: false, message: 'Institute code must be exactly 2 characters (e.g. MS, RI).' });
+    }
+
+    const results = await getIdResults({ idType, instituteCode: inst, deptCode, year });
+    return res.json({
+      success: true,
+      idType,
+      count: results.length,
+      availableCount: results.filter(result => result.available).length,
+      results
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports.generateIds = async (req, res) => {
   try {
     const {
@@ -212,11 +283,7 @@ exports.generateIds = async (req, res) => {
       }
     }
 
-    // Check collision against database
-    const fieldToCheck = idType === 'admin' ? 'adminId' : idType === 'teacher' ? 'teacherId' : 'usn';
-    const existing = await User.find({ [fieldToCheck]: { $in: generated } }).select(`${fieldToCheck} name email`).lean();
-    const existingMap = new Map(existing.map(u => [u[fieldToCheck], u]));
-
+    // Persist each generated ID before returning the refreshed namespace results.
     await GeneratedId.bulkWrite(generated.map(id => ({
       updateOne: {
         filter: { idType, id },
@@ -235,15 +302,7 @@ exports.generateIds = async (req, res) => {
       }
     })), { ordered: false });
 
-    const results = generated.map(id => {
-      const registeredUser = existingMap.get(id);
-      return {
-        id,
-        registered: Boolean(registeredUser),
-        registeredName: registeredUser?.name || null,
-        available: !registeredUser
-      };
-    });
+    const results = await getIdResults({ idType, instituteCode: inst, deptCode, year }, generated);
 
     return res.json({
       success: true,

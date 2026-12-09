@@ -13,6 +13,7 @@ router.get('/metrics', devController.getPlatformMetrics);
 router.post('/institutions', devController.createInstitution);
 
 // ID & USN Generation Tool
+router.get('/generated-ids', devController.getGeneratedIds);
 router.post('/generate-ids', devController.generateIds);
 
 // Bug & Feedback Management

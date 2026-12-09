@@ -32,6 +32,8 @@ export default function DeveloperPortal({ onExit }) {
   const [generatedList, setGeneratedList] = useState([]);
   const [generatedFilter, setGeneratedFilter] = useState('all');
   const [genLoading, setGenLoading] = useState(false);
+  const [poolLoading, setPoolLoading] = useState(false);
+  const [generatedError, setGeneratedError] = useState('');
   const [copiedAll, setCopiedAll] = useState(false);
   const filteredGeneratedList = generatedList.filter(item =>
     generatedFilter === 'all' ||
@@ -268,11 +270,38 @@ export default function DeveloperPortal({ onExit }) {
     }
   }, [devToken, activeTab, bugFilterStatus, bugFilterType]);
 
+  useEffect(() => {
+    if (!devToken || activeTab !== 'generator') return undefined;
+    if (genInstCode.length < 2) {
+      setGeneratedList([]);
+      setPoolLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setGeneratedList([]);
+    setPoolLoading(true);
+    setGeneratedError('');
+    api.getDevIds(devToken, {
+      idType: genIdType,
+      instituteCode: genInstCode,
+      deptCode: genDeptCode,
+      year: genYear
+    }).then(res => {
+      if (!cancelled) setGeneratedList(res.results || []);
+    }).catch(error => {
+      if (!cancelled) setGeneratedError(error.message || 'Could not load generated IDs.');
+    }).finally(() => {
+      if (!cancelled) setPoolLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [devToken, activeTab, genIdType, genInstCode, genDeptCode, genYear]);
+
   // ─── Generate IDs ────────────────────────────────────────────────────────────
   const handleGenerate = async (e) => {
     if (e) e.preventDefault();
     setGenLoading(true);
     setCopiedAll(false);
+    setGeneratedError('');
     try {
       const res = await api.generateDevIds(devToken, {
         idType: genIdType,
@@ -284,7 +313,7 @@ export default function DeveloperPortal({ onExit }) {
       });
       setGeneratedList(res.results || []);
     } catch (err) {
-      alert(err.message || 'ID generation failed.');
+      setGeneratedError(err.message || 'ID generation failed.');
     } finally {
       setGenLoading(false);
     }
@@ -901,7 +930,15 @@ export default function DeveloperPortal({ onExit }) {
               )}
 
               <div className="mt-4 flex-1 overflow-y-auto max-h-[500px] space-y-1.5 pr-1">
-                {generatedList.length ? (
+                {poolLoading && !generatedList.length ? (
+                  <div className="h-64 flex items-center justify-center text-xs text-slate-400">
+                    Loading registered and generated IDs...
+                  </div>
+                ) : generatedError && !generatedList.length ? (
+                  <div className="h-64 flex items-center justify-center text-center text-xs text-rose-300">
+                    {generatedError}
+                  </div>
+                ) : generatedList.length ? (
                   filteredGeneratedList.length ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {filteredGeneratedList.map(item => (
@@ -913,31 +950,21 @@ export default function DeveloperPortal({ onExit }) {
                             : 'border-rose-500/30 bg-rose-950/20'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] text-slate-500 font-mono">#{generatedList.indexOf(item) + 1}</span>
-                          <div className="min-w-0">
-                            <span className="block font-mono text-xs font-bold text-white">{item.id}</span>
-                            {item.registered && item.registeredName && (
-                              <span className="block truncate text-[10px] text-slate-300">{item.registeredName}</span>
-                            )}
-                            {!item.registered && (
-                              <span className="block text-[10px] text-rose-300/80">
-                                No account registered yet; available to register.
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="shrink-0">
+                        <div className="min-w-0">
                           {item.registered ? (
-                            <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-400">
-                              <CheckCircle2 className="h-3 w-3" /> Registered
-                            </span>
+                            <>
+                              <span className="block truncate text-xs font-bold text-white">{item.registeredName}</span>
+                              <span className="block font-mono text-[10px] text-slate-300">{item.id}</span>
+                            </>
                           ) : (
-                            <span className="flex items-center gap-1 text-[10px] font-bold text-rose-400" title="This generated ID has not been used to register an account yet.">
-                              <XCircle className="h-3 w-3" /> Not registered
-                            </span>
+                            <span className="font-mono text-xs font-bold text-rose-300">{item.id}</span>
                           )}
                         </div>
+                        {!item.registered && (
+                          <span className="flex shrink-0 items-center gap-1 text-[10px] font-bold text-rose-400">
+                            <XCircle className="h-3 w-3" /> Not registered
+                          </span>
+                        )}
                       </div>
                     ))}
                     </div>
@@ -949,7 +976,7 @@ export default function DeveloperPortal({ onExit }) {
                 ) : (
                   <div className="h-64 flex flex-col items-center justify-center text-center text-slate-500">
                     <Sparkles className="h-10 w-10 text-slate-600 mb-2" />
-                    <p className="text-xs">Select your parameters and click Generate Verified IDs</p>
+                    <p className="text-xs">No IDs found for this institution and code. Generate IDs to create a new range.</p>
                   </div>
                 )}
               </div>

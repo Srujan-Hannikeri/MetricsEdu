@@ -331,6 +331,10 @@ export const api = {
   devLogin: (accessKey) => request('/dev/auth', { method: 'POST', body: JSON.stringify({ accessKey }) }),
   getDevMetrics: (token) => request('/dev/metrics', { headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
   createDevInstitution: (token, payload) => request('/dev/institutions', { method: 'POST', body: JSON.stringify(payload), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
+  getDevIds: (token, params) => {
+    const q = new URLSearchParams(params).toString();
+    return request(`/dev/generated-ids?${q}`, { headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } });
+  },
   generateDevIds: (token, payload) => request('/dev/generate-ids', { method: 'POST', body: JSON.stringify(payload), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
   getDevBugs: (token, params = {}) => {
     const q = new URLSearchParams(params).toString();
