@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck, School as SchoolIcon, GraduationCap, Lock,
   Mail, User, KeyRound, ArrowRight, CheckCircle2, AlertCircle,
