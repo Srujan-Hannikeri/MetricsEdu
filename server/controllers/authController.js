@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const User = require('../models/User');
 const GeneratedId = require('../models/GeneratedId');
 const emailService = require('../services/emailService');
+const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 const { saveUploadedFile } = require('../services/uploadService');
 const {
   INSTITUTIONS,
@@ -372,22 +373,18 @@ exports.getMe = async (req, res) => {
 
 exports.updateProfileImage = async (req, res) => {
   try {
-    if (req.user.role !== 'teacher') {
-      return res.status(403).json({ success: false, message: 'Profile photo updates are not available for this account.' });
-    }
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'Choose a JPEG, PNG, or WebP profile photo.' });
     }
 
-    const profileImage = await saveUploadedFile(req.file, 'teachers');
-    const user = await User.findByIdAndUpdate(
-      req.user._id,
-      { $set: { profileImage } },
-      { new: true }
-    );
+    const user = await profilePhotoOtpService.consumeVerifiedProfilePhotoOtp(req.user._id);
     if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
+      return res.status(403).json({ success: false, message: 'Verify the OTP sent to your registered email before changing your profile photo.' });
     }
+
+    const profileImage = await saveUploadedFile(req.file, user.role === 'admin' ? 'admins' : 'teachers');
+    user.profileImage = profileImage;
+    await user.save();
 
     return res.json({
       success: true,
@@ -400,6 +397,77 @@ exports.updateProfileImage = async (req, res) => {
   }
 };
 
+exports.requestProfilePhotoOtp = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    user.profilePhotoOtpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    user.profilePhotoOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
+    user.profilePhotoOtpVerifiedAt = null;
+    await user.save();
+
+    try {
+      await emailService.sendPasswordResetOTP({
+        toEmail: user.email,
+        recipientName: user.name,
+        otp,
+        purpose: 'profile-photo'
+      });
+    } catch (error) {
+      user.profilePhotoOtpHash = null;
+      user.profilePhotoOtpExpires = null;
+      user.profilePhotoOtpVerifiedAt = null;
+      await user.save();
+      console.error('Profile photo verification email delivery failed:', error.message);
+      return res.status(503).json({
+        success: false,
+        message: 'We could not send the verification email. Please try again later.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `A verification code was sent to ${maskEmail(user.email)}.`,
+      targetEmail: maskEmail(user.email)
+    });
+  } catch (error) {
+    console.error('Profile photo OTP request failed:', error);
+    return res.status(500).json({ success: false, message: 'Could not request a profile photo verification code.' });
+  }
+};
+
+exports.verifyProfilePhotoOtp = async (req, res) => {
+  try {
+    const { otp } = req.body;
+    const cleanOtp = String(otp || '').trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ success: false, message: 'Enter the 6-digit verification code.' });
+    }
+
+    const otpHash = crypto.createHash('sha256').update(cleanOtp).digest('hex');
+    const user = await User.findOne({
+      _id: req.user._id,
+      profilePhotoOtpHash: otpHash,
+      profilePhotoOtpExpires: { $gt: new Date() }
+    });
+    if (!user) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired verification code. Request a new code and try again.' });
+    }
+
+    user.profilePhotoOtpHash = null;
+    user.profilePhotoOtpExpires = null;
+    user.profilePhotoOtpVerifiedAt = new Date();
+    await user.save();
+
+    return res.json({ success: true, message: 'Email verified. You can now update your profile photo.' });
+  } catch (error) {
+    console.error('Profile photo OTP verification failed:', error);
+    return res.status(500).json({ success: false, message: 'Could not verify the profile photo code.' });
+  }
+};
+
 // Forgot Password - Initiate OTP
 exports.forgotPassword = async (req, res) => {
   try {
@@ -407,30 +475,22 @@ exports.forgotPassword = async (req, res) => {
     if (!email || !email.trim()) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide an email address or parent email address.'
+        message: 'Please provide the email address registered to your account.'
       });
     }
 
     const cleanEmail = email.trim().toLowerCase();
 
-    // Search for user by either account email or parent's email
-    let user = await User.findOne({
-      $or: [
-        { email: cleanEmail },
-        { parentsEmail: cleanEmail }
-      ]
-    });
+    const user = await User.findOne({ email: cleanEmail });
 
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: 'No account registered with this email address.'
+        message: 'No account is registered with this email address. Enter the email on the account.'
       });
     }
 
-    // Determine target recipient (if school student or matched by parentsEmail, prioritize parentsEmail)
-    const isParentMatch = user.parentsEmail && (cleanEmail === user.parentsEmail || user.institutionType === 'school');
-    const recipientEmail = isParentMatch ? user.parentsEmail : (cleanEmail || user.email);
+    const recipientEmail = user.email;
 
     // Generate 6-digit numeric OTP
     const otp = crypto.randomInt(100000, 1000000).toString();
@@ -443,10 +503,9 @@ exports.forgotPassword = async (req, res) => {
     try {
       await emailService.sendPasswordResetOTP({
         toEmail: recipientEmail,
-        recipientName: isParentMatch ? `Parent of ${user.name}` : user.name,
+        recipientName: user.name,
         otp,
-        isParent: isParentMatch,
-        studentName: user.name
+        isParent: false
       });
     } catch (error) {
       console.error('Password reset email delivery failed:', error.message);
@@ -463,8 +522,7 @@ exports.forgotPassword = async (req, res) => {
       success: true,
       message: `A 6-digit verification code has been dispatched to ${maskEmail(recipientEmail)}.`,
       email: user.email,
-      targetEmail: maskEmail(recipientEmail),
-      isParent: isParentMatch
+      targetEmail: maskEmail(recipientEmail)
     });
   } catch (error) {
     console.error('forgotPassword error:', error);
@@ -484,7 +542,7 @@ exports.verifyResetOTP = async (req, res) => {
     const cleanOtp = otp.toString().trim();
 
     const user = await User.findOne({
-      $or: [{ email: cleanEmail }, { parentsEmail: cleanEmail }],
+      email: cleanEmail,
       resetPasswordOTP: cleanOtp,
       resetPasswordExpires: { $gt: new Date() }
     });
@@ -527,7 +585,7 @@ exports.resetPassword = async (req, res) => {
     const cleanOtp = otp.toString().trim();
 
     const user = await User.findOne({
-      $or: [{ email: cleanEmail }, { parentsEmail: cleanEmail }],
+      email: cleanEmail,
       resetPasswordOTP: cleanOtp,
       resetPasswordExpires: { $gt: new Date() }
     });

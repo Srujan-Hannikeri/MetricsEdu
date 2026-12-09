@@ -4,6 +4,7 @@ const Course = require('../models/Course');
 const { getStudentCohortFilter } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
 const deepfaceService = require('../services/deepfaceService');
+const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 
 // Register or Update Student Face Profile (128D neural descriptor + optional DeepFace embedding)
 exports.registerFace = async (req, res) => {
@@ -12,6 +13,14 @@ exports.registerFace = async (req, res) => {
     const { faceDescriptor, facePhotoBase64 } = req.body;
     let profileImagePath = req.body.profileImageUrl || '';
     let confidenceScore = 98;
+
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Choose a JPEG, PNG, or WebP profile photo.' });
+    }
+    const verifiedUser = await profilePhotoOtpService.consumeVerifiedProfilePhotoOtp(studentId);
+    if (!verifiedUser) {
+      return res.status(403).json({ success: false, message: 'Verify the OTP sent to your registered email before changing your profile photo.' });
+    }
 
     if (req.file) {
       profileImagePath = await saveUploadedFile(req.file, 'students');

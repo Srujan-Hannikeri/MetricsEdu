@@ -93,6 +93,18 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  profilePhotoOtpHash: {
+    type: String,
+    default: null
+  },
+  profilePhotoOtpExpires: {
+    type: Date,
+    default: null
+  },
+  profilePhotoOtpVerifiedAt: {
+    type: Date,
+    default: null
+  },
   // Educational / Department Details
   department: {
     type: String,
@@ -195,6 +207,11 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
 userSchema.methods.toSafeObject = function () {
   const obj = this.toObject();
   delete obj.password;
+  delete obj.resetPasswordOTP;
+  delete obj.resetPasswordExpires;
+  delete obj.profilePhotoOtpHash;
+  delete obj.profilePhotoOtpExpires;
+  delete obj.profilePhotoOtpVerifiedAt;
   return obj;
 };
 

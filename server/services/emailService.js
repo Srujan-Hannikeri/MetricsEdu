@@ -93,13 +93,19 @@ const generateBrandedTemplate = ({ recipientName, title, contentHtml }) => {
 /**
  * Send Password Reset OTP Email
  */
-exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = false, studentName = '' }) => {
+exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = false, studentName = '', purpose = 'password-reset' }) => {
   const client = await getTransporter();
 
-  const title = 'MetricsEdu - Password Reset Verification Code';
+  const isProfilePhotoChange = purpose === 'profile-photo';
+  const title = isProfilePhotoChange
+    ? 'MetricsEdu - Profile Photo Verification Code'
+    : 'MetricsEdu - Password Reset Verification Code';
+  const validityMinutes = isProfilePhotoChange ? 10 : 15;
   const contentHtml = `
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
-        ${isParent 
+        ${isProfilePhotoChange
+          ? 'Use the verification code below to confirm your email before changing your MetricsEdu profile photo:'
+          : isParent
           ? `You are receiving this verification code on behalf of student <strong style="color: #38bdf8;">${studentName}</strong> to reset the MetricsEdu account password.` 
           : `We received a request to reset your MetricsEdu account password. Use the verification code below to complete the process:`}
       </p>
@@ -113,7 +119,7 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
       </div>
 
       <p style="margin: 0 0 10px 0; font-size: 14px; color: #94a3b8; text-align: center;">
-        This code is valid for <strong>15 minutes</strong>.
+        This code is valid for <strong>${validityMinutes} minutes</strong>.
       </p>
 
       <div style="margin-top: 25px; padding: 14px 18px; background-color: rgba(239, 68, 68, 0.1); border-left: 4px solid #ef4444; border-radius: 6px;">
@@ -126,9 +132,9 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
   const html = generateBrandedTemplate({ recipientName, title, contentHtml });
 
   const mailOptions = {
-    from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || process.env.SMTP_USER.trim()}>`,
+    from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
     to: toEmail,
-    subject: `[${otp}] Your MetricsEdu Verification Code`,
+    subject: `[${otp}] Your MetricsEdu ${isProfilePhotoChange ? 'Profile Photo' : 'Password Reset'} Verification Code`,
     html
   };
 

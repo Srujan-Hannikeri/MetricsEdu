@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
-const { requireAuth, authorizeRoles } = require('../middleware/auth');
+const { requireAuth } = require('../middleware/auth');
 const { uploadStudent } = require('../middleware/upload');
 
 // Public Auth routes
@@ -13,7 +13,9 @@ router.post('/reset-password', authController.resetPassword);
 
 // Protected Auth routes
 router.get('/me', requireAuth, authController.getMe);
-router.put('/profile-image', requireAuth, authorizeRoles('teacher'), uploadStudent.single('profileImage'), authController.updateProfileImage);
+router.post('/profile-image/request-otp', requireAuth, authController.requestProfilePhotoOtp);
+router.post('/profile-image/verify-otp', requireAuth, authController.verifyProfilePhotoOtp);
+router.put('/profile-image', requireAuth, uploadStudent.single('profileImage'), authController.updateProfileImage);
 router.post('/logout', requireAuth, authController.logout);
 
 module.exports = router;

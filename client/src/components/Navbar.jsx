@@ -22,6 +22,11 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [savingProfileImage, setSavingProfileImage] = useState(false);
   const [profileImageNotice, setProfileImageNotice] = useState('');
+  const [showPhotoOtpModal, setShowPhotoOtpModal] = useState(false);
+  const [profilePhotoOtp, setProfilePhotoOtp] = useState('');
+  const [profilePhotoOtpTarget, setProfilePhotoOtpTarget] = useState('');
+  const [profilePhotoOtpVerified, setProfilePhotoOtpVerified] = useState(false);
+  const [profilePhotoOtpError, setProfilePhotoOtpError] = useState('');
   const profileImageInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
   const now = useLiveClock();
@@ -45,6 +50,36 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
     setProfileImageNotice(message);
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = setTimeout(() => setProfileImageNotice(''), 5000);
+  };
+
+  const requestProfilePhotoOtp = async () => {
+    setSavingProfileImage(true);
+    setProfilePhotoOtpError('');
+    setProfilePhotoOtp('');
+    setProfilePhotoOtpVerified(false);
+    try {
+      const response = await api.requestProfilePhotoOtp();
+      setProfilePhotoOtpTarget(response.targetEmail || user?.email || '');
+      setShowPhotoOtpModal(true);
+    } catch (error) {
+      showProfileImageNotice(error.message || 'Could not send verification code.');
+    } finally {
+      setSavingProfileImage(false);
+    }
+  };
+
+  const verifyProfilePhotoOtp = async (event) => {
+    event.preventDefault();
+    setSavingProfileImage(true);
+    setProfilePhotoOtpError('');
+    try {
+      await api.verifyProfilePhotoOtp(profilePhotoOtp.trim());
+      setProfilePhotoOtpVerified(true);
+    } catch (error) {
+      setProfilePhotoOtpError(error.message || 'Could not verify the code.');
+    } finally {
+      setSavingProfileImage(false);
+    }
   };
 
   const handleProfileImageChange = async (event) => {
@@ -72,7 +107,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
         formData.append('faceDescriptor', JSON.stringify(detection.descriptor));
         formData.append('facePhoto', file);
         response = await api.registerStudentFace(formData);
-      } else if (user?.role === 'teacher') {
+      } else if (['teacher', 'admin'].includes(user?.role)) {
         formData.append('profileImage', file);
         response = await api.updateProfileImage(formData);
       } else {
@@ -80,6 +115,8 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
       }
 
       if (response.user) onUserUpdated?.(response.user);
+      setProfilePhotoOtpVerified(false);
+      setShowPhotoOtpModal(false);
       showProfileImageNotice('Profile photo updated.');
     } catch (error) {
       showProfileImageNotice(error.message || 'Could not update profile photo.');
@@ -283,7 +320,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
             Secured by JWT
           </div>
         )}
-        {user && ['student', 'teacher'].includes(user.role) && (
+        {user && ['student', 'teacher', 'admin'].includes(user.role) && (
           <input
             ref={profileImageInputRef}
             type="file"
@@ -508,10 +545,10 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
                   className="w-full h-full object-cover"
                   onError={(e) => { e.target.src = '/logo.jpg'; }}
                 />
-                {['student', 'teacher'].includes(user.role) && (
+                {['student', 'teacher', 'admin'].includes(user.role) && (
                   <button
                     type="button"
-                    onClick={() => profileImageInputRef.current?.click()}
+                    onClick={requestProfilePhotoOtp}
                     disabled={savingProfileImage}
                     aria-label="Edit profile photo"
                     title="Edit profile photo"
@@ -625,6 +662,87 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
               </button>
             </div>
 
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {showPhotoOtpModal && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[10000] flex items-center justify-center bg-[#040d1a]/85 p-4 backdrop-blur-sm"
+          onClick={event => {
+            if (event.target === event.currentTarget) setShowPhotoOtpModal(false);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#133966] bg-[#071b34] p-5 text-white shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Verify profile photo change</h3>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Code sent to <span className="text-cyan-300">{profilePhotoOtpTarget}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPhotoOtpModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-[#0b2444] hover:text-white"
+                aria-label="Close verification"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {profilePhotoOtpError && (
+              <p role="alert" className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+                {profilePhotoOtpError}
+              </p>
+            )}
+            {profilePhotoOtpVerified ? (
+              <div className="space-y-3">
+                <p className="text-xs text-emerald-300">Email verified. Continue to select your new profile photo.</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPhotoOtpModal(false);
+                    profileImageInputRef.current?.click();
+                  }}
+                  className="w-full rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] py-2.5 text-xs font-black text-[#040d1a]"
+                >
+                  Choose Profile Photo
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={verifyProfilePhotoOtp} className="space-y-3">
+                <label className="block text-xs font-semibold text-slate-300">
+                  6-digit verification code
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={profilePhotoOtp}
+                    onChange={event => setProfilePhotoOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    required
+                    minLength={6}
+                    maxLength={6}
+                    className="mt-1.5 w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2.5 font-mono text-sm text-white focus:border-[#00a896] focus:outline-none"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={savingProfileImage || profilePhotoOtp.length !== 6}
+                  className="w-full rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] py-2.5 text-xs font-black text-[#040d1a] disabled:opacity-50"
+                >
+                  {savingProfileImage ? 'Verifying...' : 'Verify Email'}
+                </button>
+                <button
+                  type="button"
+                  onClick={requestProfilePhotoOtp}
+                  disabled={savingProfileImage}
+                  className="w-full py-1 text-xs font-semibold text-cyan-300 hover:text-white disabled:opacity-50"
+                >
+                  Resend code
+                </button>
+              </form>
+            )}
           </div>
         </div>,
         document.body

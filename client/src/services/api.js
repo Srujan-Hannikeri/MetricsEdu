@@ -198,6 +198,8 @@ export const api = {
   login: (identifier, password, role, forceLogout = false) =>
     request('/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password, role, forceLogout }) }),
   logout: () => request('/auth/logout', { method: 'POST' }).catch(() => {}),
+  requestProfilePhotoOtp: () => request('/auth/profile-image/request-otp', { method: 'POST' }),
+  verifyProfilePhotoOtp: (otp) => request('/auth/profile-image/verify-otp', { method: 'POST', body: JSON.stringify({ otp }) }),
   updateProfileImage: (formData) => request('/auth/profile-image', { method: 'PUT', body: formData }),
   forgotPassword: (email) => request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
   verifyResetOTP: (email, otp) => request('/auth/verify-otp', { method: 'POST', body: JSON.stringify({ email, otp }) }),
