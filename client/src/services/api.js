@@ -194,6 +194,10 @@ export async function request(endpoint, options = {}) {
 export const api = {
   uploadBlob,
   // ─── Auth ──────────────────────────────────────────────────────────────────
+  requestRegistrationEmailOtp: (email, role) =>
+    request('/auth/register/request-email-otp', { method: 'POST', body: JSON.stringify({ email, role }) }),
+  verifyRegistrationEmailOtp: (email, role, otp) =>
+    request('/auth/register/verify-email-otp', { method: 'POST', body: JSON.stringify({ email, role, otp }) }),
   register: (payload) => request('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   login: (identifier, password, role, forceLogout = false) =>
     request('/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password, role, forceLogout }) }),
@@ -201,9 +205,12 @@ export const api = {
   requestProfilePhotoOtp: () => request('/auth/profile-image/request-otp', { method: 'POST' }),
   verifyProfilePhotoOtp: (otp) => request('/auth/profile-image/verify-otp', { method: 'POST', body: JSON.stringify({ otp }) }),
   updateProfileImage: (formData) => request('/auth/profile-image', { method: 'PUT', body: formData }),
-  forgotPassword: (email) => request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
-  verifyResetOTP: (email, otp) => request('/auth/verify-otp', { method: 'POST', body: JSON.stringify({ email, otp }) }),
-  resetPassword: (email, otp, newPassword) => request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ email, otp, newPassword }) }),
+  forgotPassword: (role, identifier, email) =>
+    request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ role, identifier, email }) }),
+  verifyResetOTP: (role, identifier, email, otp) =>
+    request('/auth/verify-otp', { method: 'POST', body: JSON.stringify({ role, identifier, email, otp }) }),
+  resetPassword: (role, identifier, email, otp, newPassword) =>
+    request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ role, identifier, email, otp, newPassword }) }),
   getMe: () => request('/auth/me'),
 
   // ─── Teacher / Attendance ──────────────────────────────────────────────────

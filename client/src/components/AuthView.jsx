@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   ShieldCheck, School as SchoolIcon, GraduationCap, Lock,
   Mail, User, KeyRound, ArrowRight, CheckCircle2, AlertCircle,
-  Building2, RefreshCw, X, ChevronRight, BookOpen, Layers
+  Building2, RefreshCw, X, ChevronRight, BookOpen, Layers, Eye, EyeOff
 } from 'lucide-react';
 import { api, setToken } from '../services/api';
 
@@ -189,6 +189,16 @@ export default function AuthView({ onAuthSuccess }) {
   const [error, setError] = useState('');
   const [sessionConflict, setSessionConflict] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showAdminRegistrationCode, setShowAdminRegistrationCode] = useState(false);
+  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
+  const [showForgotConfirmPassword, setShowForgotConfirmPassword] = useState(false);
+  const [registrationOtp, setRegistrationOtp] = useState('');
+  const [registrationOtpSent, setRegistrationOtpSent] = useState(false);
+  const [registrationOtpLoading, setRegistrationOtpLoading] = useState(false);
+  const [registrationVerificationToken, setRegistrationVerificationToken] = useState('');
+  const [registrationEmailNotice, setRegistrationEmailNotice] = useState('');
+  const [registrationEmailError, setRegistrationEmailError] = useState('');
 
   // Form fields
   const [name, setName] = useState('');
@@ -210,6 +220,8 @@ export default function AuthView({ onAuthSuccess }) {
   // Forgot password
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotStep, setForgotStep] = useState(1);
+  const [forgotRole, setForgotRole] = useState('teacher');
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotOtp, setForgotOtp] = useState('');
   const [forgotNewPassword, setForgotNewPassword] = useState('');
@@ -219,6 +231,44 @@ export default function AuthView({ onAuthSuccess }) {
   const [forgotSuccess, setForgotSuccess] = useState('');
 
   const instCfg = INSTITUTION_TYPES.find(t => t.id === institutionType);
+
+  const resetRegistrationVerification = () => {
+    setRegistrationOtp('');
+    setRegistrationOtpSent(false);
+    setRegistrationVerificationToken('');
+    setRegistrationEmailNotice('');
+    setRegistrationEmailError('');
+  };
+
+  const handleRequestRegistrationOtp = async () => {
+    setRegistrationEmailError('');
+    setRegistrationEmailNotice('');
+    setRegistrationOtpLoading(true);
+    try {
+      const response = await api.requestRegistrationEmailOtp(email.trim(), selectedRole);
+      setRegistrationOtpSent(true);
+      setRegistrationEmailNotice(response.message || 'Verification code sent.');
+    } catch (requestError) {
+      setRegistrationEmailError(requestError.message || 'Could not send verification code.');
+    } finally {
+      setRegistrationOtpLoading(false);
+    }
+  };
+
+  const handleVerifyRegistrationOtp = async () => {
+    setRegistrationEmailError('');
+    setRegistrationEmailNotice('');
+    setRegistrationOtpLoading(true);
+    try {
+      const response = await api.verifyRegistrationEmailOtp(email.trim(), selectedRole, registrationOtp.trim());
+      setRegistrationVerificationToken(response.verificationToken);
+      setRegistrationEmailNotice('Email verified. You can create your account.');
+    } catch (verificationError) {
+      setRegistrationEmailError(verificationError.message || 'Could not verify the email code.');
+    } finally {
+      setRegistrationOtpLoading(false);
+    }
+  };
 
   const handleQuickDemo = (acc) => {
     setSelectedRole(acc.role);
@@ -242,7 +292,15 @@ export default function AuthView({ onAuthSuccess }) {
         setTimeout(() => onAuthSuccess(data.user), 300);
       } else {
         if (!name || !email || !password) throw new Error('Name, email and password are required');
-        const payload = { name, email, password, role: selectedRole, institutionType };
+        if (!registrationVerificationToken) throw new Error('Verify your email address before creating the account.');
+        const payload = {
+          name,
+          email,
+          password,
+          role: selectedRole,
+          institutionType,
+          emailVerificationToken: registrationVerificationToken
+        };
 
         if (selectedRole === 'admin') {
           if (!adminId) throw new Error('Admin ID is required');
@@ -280,7 +338,9 @@ export default function AuthView({ onAuthSuccess }) {
         const data = await api.register(payload);
         setToken(data.token);
         setSessionConflict(false);
-        setSuccessMsg('Account created! Welcome to MetricsEdu.');
+        setSuccessMsg(data.welcomeEmailSent === false
+          ? 'Account created. The welcome email could not be delivered; please contact support.'
+          : 'Account created! A role-specific welcome email has been sent.');
         setTimeout(() => onAuthSuccess(data.user), 500);
       }
     } catch (err) {
@@ -316,8 +376,8 @@ export default function AuthView({ onAuthSuccess }) {
     e.preventDefault();
     setForgotError(''); setForgotLoading(true);
     try {
-      await api.forgotPassword(forgotEmail.trim());
-      setForgotSuccess('OTP sent to your email.');
+      await api.forgotPassword(forgotRole, forgotIdentifier.trim(), forgotEmail.trim());
+      setForgotSuccess('OTP sent to the registered email for this account.');
       setForgotStep(2);
     } catch (err) { setForgotError(err.message); }
     finally { setForgotLoading(false); }
@@ -329,7 +389,8 @@ export default function AuthView({ onAuthSuccess }) {
     if (forgotNewPassword !== forgotConfirmPassword) { setForgotError('Passwords do not match.'); return; }
     setForgotLoading(true);
     try {
-      await api.resetPassword(forgotEmail.trim(), forgotOtp.trim(), forgotNewPassword);
+      await api.verifyResetOTP(forgotRole, forgotIdentifier.trim(), forgotEmail.trim(), forgotOtp.trim());
+      await api.resetPassword(forgotRole, forgotIdentifier.trim(), forgotEmail.trim(), forgotOtp.trim(), forgotNewPassword);
       setForgotSuccess('Password reset! Please sign in.');
       setTimeout(() => { setShowForgotModal(false); setForgotStep(1); setMode('login'); }, 1500);
     } catch (err) { setForgotError(err.message); }
@@ -464,7 +525,11 @@ export default function AuthView({ onAuthSuccess }) {
             ].map(r => {
               const Icon = roleIcons[r.id];
               return (
-                <button key={r.id} onClick={() => { setSelectedRole(r.id); setError(''); }}
+                <button key={r.id} onClick={() => {
+                    if (selectedRole !== r.id) resetRegistrationVerification();
+                    setSelectedRole(r.id);
+                    setError('');
+                  }}
                   className={`p-2 sm:p-2.5 rounded-xl sm:rounded-2xl border text-center transition-all flex flex-col items-center gap-1 ${selectedRole === r.id
                     ? 'bg-[#0b2444] border-[#00C49F] ring-1 ring-[#00C49F]/50'
                     : 'bg-[#040d1a]/80 border-[#133966] hover:border-slate-600 text-slate-400'}`}>
@@ -539,8 +604,16 @@ export default function AuthView({ onAuthSuccess }) {
                     </div>
                     <div>
                       <label className="text-xs font-semibold text-slate-300 mb-1 block">Admin invitation code *</label>
-                      <input type="password" value={adminRegistrationCode} onChange={e => setAdminRegistrationCode(e.target.value)} required autoComplete="new-password"
-                        className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+                      <div className="relative">
+                        <input type={showAdminRegistrationCode ? 'text' : 'password'} value={adminRegistrationCode} onChange={e => setAdminRegistrationCode(e.target.value)} required autoComplete="new-password"
+                          className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 pr-10 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+                        <button type="button" onClick={() => setShowAdminRegistrationCode(value => !value)}
+                          aria-label={showAdminRegistrationCode ? 'Hide invitation code' : 'Show invitation code'}
+                          aria-pressed={showAdminRegistrationCode}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+                          {showAdminRegistrationCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}
@@ -568,18 +641,59 @@ export default function AuthView({ onAuthSuccess }) {
             {mode === 'register' && (
               <div>
                 <label className="text-xs font-semibold text-slate-300 mb-1 block">Email *</label>
-                <input type="email" value={email} onChange={e => setEmail(e.target.value)} required placeholder="your@email.com"
-                  className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+                <div className="flex gap-2">
+                  <input type="email" value={email} onChange={e => {
+                    setEmail(e.target.value);
+                    resetRegistrationVerification();
+                  }} required placeholder="your@email.com"
+                    className="min-w-0 flex-1 bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+                  <button type="button" onClick={handleRequestRegistrationOtp}
+                    disabled={registrationOtpLoading || !email.trim() || Boolean(registrationVerificationToken)}
+                    className="shrink-0 rounded-xl border border-[#00a896]/40 bg-[#00a896]/15 px-3 py-2 text-[10px] font-bold text-[#67e8f9] disabled:opacity-50">
+                    {registrationOtpLoading ? 'Sending...' : registrationVerificationToken ? 'Verified' : registrationOtpSent ? 'Resend code' : 'Verify email'}
+                  </button>
+                </div>
+                {registrationOtpSent && !registrationVerificationToken && (
+                  <div className="mt-2 flex gap-2">
+                    <input type="text" inputMode="numeric" autoComplete="one-time-code" value={registrationOtp}
+                      onChange={e => setRegistrationOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      maxLength={6} placeholder="6-digit email code"
+                      className="min-w-0 flex-1 bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#00a896]" />
+                    <button type="button" onClick={handleVerifyRegistrationOtp}
+                      disabled={registrationOtpLoading || registrationOtp.length !== 6}
+                      className="shrink-0 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
+                      {registrationOtpLoading ? 'Checking...' : 'Confirm'}
+                    </button>
+                  </div>
+                )}
+                {registrationEmailNotice && <p className="mt-1 text-[10px] text-emerald-300">{registrationEmailNotice}</p>}
+                {registrationEmailError && <p role="alert" className="mt-1 text-[10px] text-rose-300">{registrationEmailError}</p>}
               </div>
             )}
 
             {/* Password */}
             <div>
               <label className="text-xs font-semibold text-slate-300 mb-1 block">Password *</label>
-              <input type="password" value={password} onChange={e => { setPassword(e.target.value); if (sessionConflict) setSessionConflict(false); }} required placeholder="••••••••"
-                className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+              <div className="relative">
+                <input type={showPassword ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); if (sessionConflict) setSessionConflict(false); }} required placeholder="••••••••"
+                  className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 pr-10 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+                <button type="button" onClick={() => setShowPassword(value => !value)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
               {mode === 'login' && (
-                <button type="button" onClick={() => setShowForgotModal(true)} className="text-[10px] text-[#00C49F] hover:underline mt-1">Forgot password?</button>
+                <button type="button" onClick={() => {
+                  setForgotRole(selectedRole);
+                  setForgotIdentifier(identifier.trim());
+                  setForgotEmail('');
+                  setForgotOtp('');
+                  setForgotError('');
+                  setForgotSuccess('');
+                  setForgotStep(1);
+                  setShowForgotModal(true);
+                }} className="text-[10px] text-[#00C49F] hover:underline mt-1">Forgot password?</button>
               )}
             </div>
 
@@ -649,7 +763,7 @@ export default function AuthView({ onAuthSuccess }) {
               </>
             )}
 
-            <button type="submit" disabled={loading}
+            <button type="submit" disabled={loading || (mode === 'register' && !registrationVerificationToken)}
               className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg disabled:opacity-50 transition-all hover:opacity-95 mt-1">
               {loading
                 ? <><RefreshCw className="w-4 h-4 animate-spin" /> {mode === 'login' ? 'Signing in...' : 'Creating account...'}</>
@@ -672,7 +786,23 @@ export default function AuthView({ onAuthSuccess }) {
             {forgotStep === 1 ? (
               <form onSubmit={handleRequestForgotOtp} className="space-y-3">
                 <div>
-                  <label className="text-xs font-semibold text-slate-300 mb-1 block">Account Email</label>
+                  <label className="text-xs font-semibold text-slate-300 mb-1 block">Account Type</label>
+                  <select value={forgotRole} onChange={e => setForgotRole(e.target.value)}
+                    className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none">
+                    <option value="student">Student</option>
+                    <option value="teacher">Teacher</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 mb-1 block">
+                    {forgotRole === 'admin' ? 'Admin ID' : forgotRole === 'teacher' ? 'Teacher ID' : 'Student ID / USN / Roll No'}
+                  </label>
+                  <input value={forgotIdentifier} onChange={e => setForgotIdentifier(e.target.value)} required placeholder="Enter your registered account ID"
+                    className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white font-mono focus:outline-none" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 mb-1 block">Email registered to this account</label>
                   <input type="email" value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} required placeholder="your@email.com"
                     className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none" />
                 </div>
@@ -689,13 +819,27 @@ export default function AuthView({ onAuthSuccess }) {
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-slate-300 mb-1 block">New Password</label>
-                  <input type="password" value={forgotNewPassword} onChange={e => setForgotNewPassword(e.target.value)} required placeholder="Min 6 characters"
-                    className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none" />
+                  <div className="relative">
+                    <input type={showForgotNewPassword ? 'text' : 'password'} value={forgotNewPassword} onChange={e => setForgotNewPassword(e.target.value)} required placeholder="Min 6 characters"
+                      className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 pr-10 text-xs text-white focus:outline-none" />
+                    <button type="button" onClick={() => setShowForgotNewPassword(value => !value)}
+                      aria-label={showForgotNewPassword ? 'Hide new password' : 'Show new password'} aria-pressed={showForgotNewPassword}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+                      {showForgotNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-slate-300 mb-1 block">Confirm Password</label>
-                  <input type="password" value={forgotConfirmPassword} onChange={e => setForgotConfirmPassword(e.target.value)} required
-                    className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none" />
+                  <div className="relative">
+                    <input type={showForgotConfirmPassword ? 'text' : 'password'} value={forgotConfirmPassword} onChange={e => setForgotConfirmPassword(e.target.value)} required
+                      className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 pr-10 text-xs text-white focus:outline-none" />
+                    <button type="button" onClick={() => setShowForgotConfirmPassword(value => !value)}
+                      aria-label={showForgotConfirmPassword ? 'Hide password confirmation' : 'Show password confirmation'} aria-pressed={showForgotConfirmPassword}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+                      {showForgotConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
                 <button type="submit" disabled={forgotLoading} className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black disabled:opacity-50">
                   {forgotLoading ? 'Resetting...' : 'Reset Password'}

@@ -6,6 +6,8 @@ const { uploadStudent } = require('../middleware/upload');
 
 // Public Auth routes
 router.post('/register', authController.register);
+router.post('/register/request-email-otp', authController.requestRegistrationEmailOtp);
+router.post('/register/verify-email-otp', authController.verifyRegistrationEmailOtp);
 router.post('/login', authController.login);
 router.post('/forgot-password', authController.forgotPassword);
 router.post('/verify-otp', authController.verifyResetOTP);

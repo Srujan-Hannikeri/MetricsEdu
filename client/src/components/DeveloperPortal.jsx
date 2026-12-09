@@ -10,6 +10,7 @@ import { api } from '../services/api';
 export default function DeveloperPortal({ onExit }) {
   const [devToken, setDevToken] = useState(() => localStorage.getItem('metricsedu_dev_token') || '');
   const [accessKeyInput, setAccessKeyInput] = useState('');
+  const [showAccessKey, setShowAccessKey] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
 
@@ -420,14 +421,20 @@ export default function DeveloperPortal({ onExit }) {
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">Developer Master Passcode</label>
               <div className="relative">
                 <input
-                  type="password"
+                  type={showAccessKey ? 'text' : 'password'}
                   value={accessKeyInput}
                   onChange={e => setAccessKeyInput(e.target.value)}
                   placeholder="Enter developer access key"
-                  className="w-full rounded-xl border border-[#133966] bg-[#071b34] px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:border-[#00a896] focus:outline-none"
+                  className="w-full rounded-xl border border-[#133966] bg-[#071b34] px-10 py-2.5 text-xs text-white placeholder-slate-500 focus:border-[#00a896] focus:outline-none"
                   autoFocus
                 />
-                <Key className="absolute right-3.5 top-2.5 h-4 w-4 text-slate-500" />
+                <Key className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-500" />
+                <button type="button" onClick={() => setShowAccessKey(value => !value)}
+                  aria-label={showAccessKey ? 'Hide developer passcode' : 'Show developer passcode'}
+                  aria-pressed={showAccessKey}
+                  className="absolute right-3.5 top-2.5 text-slate-400 hover:text-white">
+                  {showAccessKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
               <p className="mt-1.5 text-[10px] text-slate-500">Default key: <span className="font-mono text-slate-400">metrics-dev-2026</span></p>
             </div>

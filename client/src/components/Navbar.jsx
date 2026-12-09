@@ -117,7 +117,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
       if (response.user) onUserUpdated?.(response.user);
       setProfilePhotoOtpVerified(false);
       setShowPhotoOtpModal(false);
-      showProfileImageNotice('Profile photo updated.');
+      showProfileImageNotice(response.message || 'Profile photo updated.');
     } catch (error) {
       showProfileImageNotice(error.message || 'Could not update profile photo.');
     } finally {
@@ -333,7 +333,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
           <div
             role="status"
             className={`fixed right-4 top-20 z-[10000] max-w-[calc(100vw-2rem)] rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl ${
-              profileImageNotice === 'Profile photo updated.'
+              profileImageNotice.startsWith('Profile photo updated and confirmation email sent')
                 ? 'border-[#00a896]/50 bg-[#071b34] text-[#67e8f9]'
                 : 'border-rose-500/40 bg-[#071b34] text-rose-300'
             }`}

@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const User = require('../models/User');
 const GeneratedId = require('../models/GeneratedId');
+const EmailVerification = require('../models/EmailVerification');
 const emailService = require('../services/emailService');
 const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 const { saveUploadedFile } = require('../services/uploadService');
@@ -46,6 +47,79 @@ const maskEmail = (email) => {
   return `${local[0]}${'*'.repeat(Math.max(local.length - 2, 2))}${local[local.length - 1]}@${domain}`;
 };
 
+const hashVerificationToken = value => crypto.createHash('sha256').update(value).digest('hex');
+const getRoleIdField = role => ({
+  admin: 'adminId',
+  teacher: 'teacherId',
+  student: 'usn'
+}[role]);
+
+const findAccountByRoleId = (role, identifier) => {
+  const field = getRoleIdField(role);
+  if (!field) return null;
+  return User.findOne({ role, [field]: String(identifier || '').trim().toUpperCase() });
+};
+
+const sendEmailVerificationOtp = async (req, res) => {
+  const { email, role } = req.body;
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
+  }
+  if (!['admin', 'teacher', 'student'].includes(role)) {
+    return res.status(400).json({ success: false, message: 'Choose a valid account role.' });
+  }
+  if (await User.exists({ email: cleanEmail })) {
+    return res.status(409).json({ success: false, message: 'This email is already registered. Use another email or sign in.' });
+  }
+
+  const existingVerification = await EmailVerification.findOne({ email: cleanEmail, role });
+  if (existingVerification?.lastSentAt &&
+      Date.now() - existingVerification.lastSentAt.getTime() < 30 * 1000) {
+    return res.status(429).json({ success: false, message: 'Wait 30 seconds before requesting another verification code.' });
+  }
+
+  const otp = crypto.randomInt(100000, 1000000).toString();
+  const now = new Date();
+  await EmailVerification.findOneAndUpdate(
+    { email: cleanEmail, role },
+    {
+      $set: {
+        otpHash: hashVerificationToken(otp),
+        expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+        attempts: 0,
+        lastSentAt: now,
+        verifiedAt: null,
+        verificationTokenHash: null,
+        verificationExpiresAt: null
+      }
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+
+  try {
+    await emailService.sendPasswordResetOTP({
+      toEmail: cleanEmail,
+      recipientName: role,
+      otp,
+      purpose: 'registration'
+    });
+  } catch (error) {
+    await EmailVerification.deleteOne({ email: cleanEmail, role });
+    console.error('Registration email verification delivery failed:', error.message);
+    return res.status(503).json({
+      success: false,
+      message: 'We could not send a verification email. Please try again later.'
+    });
+  }
+
+  return res.json({
+    success: true,
+    message: `A verification code was sent to ${maskEmail(cleanEmail)}.`,
+    targetEmail: maskEmail(cleanEmail)
+  });
+};
+
 // Register Controller
 exports.register = async (req, res) => {
   try {
@@ -67,7 +141,8 @@ exports.register = async (req, res) => {
       pucYear,
       pucDept,
       parentsEmail,
-      adminRegistrationCode
+      adminRegistrationCode,
+      emailVerificationToken
     } = req.body;
 
     if (!name || !email || !password || !role) {
@@ -78,6 +153,12 @@ exports.register = async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    if (!emailVerificationToken) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verify your email address before creating the account.'
+      });
+    }
     const instType = normalizeInstitutionType(institutionType || 'institute');
 
     if (!INSTITUTIONS[instType]) {
@@ -275,14 +356,40 @@ exports.register = async (req, res) => {
     const sessionId = crypto.randomUUID();
     userData.currentSessionId = sessionId;
     userData.lastActiveAt = new Date();
+    const verification = await EmailVerification.findOneAndDelete({
+      email: cleanEmail,
+      role,
+      verifiedAt: { $gt: new Date(Date.now() - 10 * 60 * 1000) },
+      verificationTokenHash: hashVerificationToken(String(emailVerificationToken)),
+      verificationExpiresAt: { $gt: new Date() }
+    });
+    if (!verification) {
+      return res.status(403).json({
+        success: false,
+        message: 'Email verification is missing or expired. Request and verify a new code.'
+      });
+    }
+
     const newUser = new User(userData);
     await newUser.save();
 
     const token = generateToken(newUser, sessionId);
+    let welcomeEmailSent = true;
+    try {
+      await emailService.sendWelcomeEmail({
+        toEmail: newUser.email,
+        recipientName: newUser.name,
+        role: newUser.role
+      });
+    } catch (error) {
+      welcomeEmailSent = false;
+      console.error(`Welcome email delivery failed for ${newUser.role}:`, error.message);
+    }
 
     return res.status(201).json({
       success: true,
       message: `${role.toUpperCase()} registered successfully! Welcome to MetricsEdu.`,
+      welcomeEmailSent,
       token,
       user: newUser.toSafeObject()
     });
@@ -298,6 +405,53 @@ exports.register = async (req, res) => {
       success: false,
       message: error.message || 'Server error during registration.'
     });
+  }
+};
+
+exports.requestRegistrationEmailOtp = async (req, res) => {
+  try {
+    return await sendEmailVerificationOtp(req, res);
+  } catch (error) {
+    console.error('Registration email verification request failed:', error);
+    return res.status(500).json({ success: false, message: 'Could not send the email verification code.' });
+  }
+};
+
+exports.verifyRegistrationEmailOtp = async (req, res) => {
+  try {
+    const { email, role, otp } = req.body;
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanOtp = String(otp || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
+        !['admin', 'teacher', 'student'].includes(role) ||
+        !/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ success: false, message: 'Provide a valid email, account role, and 6-digit code.' });
+    }
+
+    const record = await EmailVerification.findOne({ email: cleanEmail, role });
+    if (!record || record.expiresAt <= new Date() || record.attempts >= 5 || !record.otpHash) {
+      return res.status(400).json({ success: false, message: 'The verification code is invalid or expired. Request a new code.' });
+    }
+    if (record.otpHash !== hashVerificationToken(cleanOtp)) {
+      await EmailVerification.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
+      return res.status(400).json({ success: false, message: 'Incorrect verification code. Check the code and try again.' });
+    }
+
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    record.otpHash = null;
+    record.verifiedAt = new Date();
+    record.verificationTokenHash = hashVerificationToken(verificationToken);
+    record.verificationExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    record.expiresAt = record.verificationExpiresAt;
+    await record.save();
+    return res.json({
+      success: true,
+      message: 'Email verified. You can finish creating your account.',
+      verificationToken
+    });
+  } catch (error) {
+    console.error('Registration email verification failed:', error);
+    return res.status(500).json({ success: false, message: 'Could not verify the email code.' });
   }
 };
 
@@ -386,9 +540,24 @@ exports.updateProfileImage = async (req, res) => {
     user.profileImage = profileImage;
     await user.save();
 
+    let notificationSent = true;
+    try {
+      await emailService.sendProfilePhotoUpdatedEmail({
+        toEmail: user.email,
+        recipientName: user.name,
+        role: user.role
+      });
+    } catch (error) {
+      notificationSent = false;
+      console.error(`Profile photo update email failed for ${user.role}:`, error.message);
+    }
+
     return res.json({
       success: true,
-      message: 'Profile photo updated.',
+      message: notificationSent
+        ? 'Profile photo updated and confirmation email sent.'
+        : 'Profile photo updated, but the confirmation email could not be sent.',
+      notificationSent,
       user: user.toSafeObject()
     });
   } catch (error) {
@@ -471,22 +640,32 @@ exports.verifyProfilePhotoOtp = async (req, res) => {
 // Forgot Password - Initiate OTP
 exports.forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email || !email.trim()) {
+    const { email, role, identifier } = req.body;
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanIdentifier = String(identifier || '').trim();
+    if (!cleanEmail || !cleanIdentifier) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide the email address registered to your account.'
+        message: 'Enter your account ID and registered email address.'
       });
     }
+    if (!getRoleIdField(role)) {
+      return res.status(400).json({ success: false, message: 'Choose whether the account is a student, teacher, or admin.' });
+    }
 
-    const cleanEmail = email.trim().toLowerCase();
-
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await findAccountByRoleId(role, cleanIdentifier);
 
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: 'No account is registered with this email address. Enter the email on the account.'
+        message: `No ${role} account was found with that ID. Check the ID and try again.`
+      });
+    }
+
+    if (user.email.toLowerCase() !== cleanEmail) {
+      return res.status(400).json({
+        success: false,
+        message: 'That email does not match the email registered to this account ID. No OTP was sent.'
       });
     }
 
@@ -533,24 +712,21 @@ exports.forgotPassword = async (req, res) => {
 // Verify OTP
 exports.verifyResetOTP = async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    if (!email || !otp) {
-      return res.status(400).json({ success: false, message: 'Email and OTP code are required.' });
+    const { email, role, identifier, otp } = req.body;
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanIdentifier = String(identifier || '').trim();
+    if (!cleanEmail || !cleanIdentifier || !otp || !getRoleIdField(role)) {
+      return res.status(400).json({ success: false, message: 'Account ID, role, email, and OTP code are required.' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
     const cleanOtp = otp.toString().trim();
 
-    const user = await User.findOne({
-      email: cleanEmail,
-      resetPasswordOTP: cleanOtp,
-      resetPasswordExpires: { $gt: new Date() }
-    });
-
-    if (!user) {
+    const user = await findAccountByRoleId(role, cleanIdentifier);
+    if (!user || user.email.toLowerCase() !== cleanEmail || user.resetPasswordOTP !== cleanOtp ||
+        !user.resetPasswordExpires || user.resetPasswordExpires <= new Date()) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid or expired verification code. Please request a new OTP.'
+        message: 'The ID, email, or verification code is incorrect or expired. Request a new OTP.'
       });
     }
 
@@ -566,11 +742,13 @@ exports.verifyResetOTP = async (req, res) => {
 // Reset Password
 exports.resetPassword = async (req, res) => {
   try {
-    const { email, otp, newPassword } = req.body;
-    if (!email || !otp || !newPassword) {
+    const { email, role, identifier, otp, newPassword } = req.body;
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanIdentifier = String(identifier || '').trim();
+    if (!cleanEmail || !cleanIdentifier || !otp || !newPassword || !getRoleIdField(role)) {
       return res.status(400).json({
         success: false,
-        message: 'Email, verification code, and new password are required.'
+        message: 'Account ID, role, email, verification code, and new password are required.'
       });
     }
 
@@ -581,19 +759,14 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
     const cleanOtp = otp.toString().trim();
 
-    const user = await User.findOne({
-      email: cleanEmail,
-      resetPasswordOTP: cleanOtp,
-      resetPasswordExpires: { $gt: new Date() }
-    });
-
-    if (!user) {
+    const user = await findAccountByRoleId(role, cleanIdentifier);
+    if (!user || user.email.toLowerCase() !== cleanEmail || user.resetPasswordOTP !== cleanOtp ||
+        !user.resetPasswordExpires || user.resetPasswordExpires <= new Date()) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid or expired verification code.'
+        message: 'The account ID, registered email, or verification code is incorrect or expired.'
       });
     }
 

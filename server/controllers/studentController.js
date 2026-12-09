@@ -4,6 +4,7 @@ const Course = require('../models/Course');
 const { getStudentCohortFilter } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
 const deepfaceService = require('../services/deepfaceService');
+const emailService = require('../services/emailService');
 const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 
 // Register or Update Student Face Profile (128D neural descriptor + optional DeepFace embedding)
@@ -67,10 +68,28 @@ exports.registerFace = async (req, res) => {
       { $set: updateFields },
       { new: true }
     );
+    if (!updatedStudent) {
+      return res.status(404).json({ success: false, message: 'Student account not found.' });
+    }
+
+    let notificationSent = true;
+    try {
+      await emailService.sendProfilePhotoUpdatedEmail({
+        toEmail: updatedStudent.email,
+        recipientName: updatedStudent.name,
+        role: updatedStudent.role
+      });
+    } catch (error) {
+      notificationSent = false;
+      console.error('Student profile photo update email failed:', error.message);
+    }
 
     return res.json({
       success: true,
-      message: 'Facial recognition profile registered successfully!',
+      message: notificationSent
+        ? 'Profile photo updated and confirmation email sent.'
+        : 'Profile photo updated, but the confirmation email could not be sent.',
+      notificationSent,
       user: updatedStudent.toSafeObject()
     });
   } catch (error) {

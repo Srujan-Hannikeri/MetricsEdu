@@ -4,6 +4,7 @@ const User = require('../models/User');
 const BugFeedback = require('../models/BugFeedback');
 const DeveloperKey = require('../models/DeveloperKey');
 const GeneratedId = require('../models/GeneratedId');
+const emailService = require('../services/emailService');
 
 const DEV_KEY = process.env.DEV_ACCESS_KEY || 'metrics-dev-2026';
 const JWT_SECRET = process.env.JWT_SECRET || 'metricsedu_secret_key_2026';
@@ -433,10 +434,22 @@ exports.createInstitution = async (req, res) => {
     });
 
     await newAdmin.save();
+    let welcomeEmailSent = true;
+    try {
+      await emailService.sendWelcomeEmail({
+        toEmail: newAdmin.email,
+        recipientName: newAdmin.name,
+        role: 'admin'
+      });
+    } catch (error) {
+      welcomeEmailSent = false;
+      console.error('New institution admin welcome email delivery failed:', error.message);
+    }
 
     return res.status(201).json({
       success: true,
       message: `Institution "${institutionName}" registered successfully with Admin ID ${resolvedAdminId}!`,
+      welcomeEmailSent,
       institution: {
         id: newAdmin._id,
         institutionName: newAdmin.institutionName,

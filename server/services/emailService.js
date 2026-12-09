@@ -1,6 +1,13 @@
 const nodemailer = require('nodemailer');
 
 let transporter = null;
+const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+}[character]));
 
 // Initialize or get Nodemailer Transporter
 const getTransporter = async () => {
@@ -39,7 +46,7 @@ const generateBrandedTemplate = ({ recipientName, title, contentHtml }) => {
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${title}</title>
+    <title>${escapeHtml(title)}</title>
   </head>
   <body style="margin: 0; padding: 0; background-color: #040d1a; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #040d1a; padding: 40px 10px;">
@@ -64,7 +71,7 @@ const generateBrandedTemplate = ({ recipientName, title, contentHtml }) => {
             <tr>
               <td style="padding: 35px 30px 30px 30px;">
                 <p style="margin: 0 0 16px 0; font-size: 16px; color: #cbd5e1;">
-                  Hello ${recipientName || 'Valued User'},
+                  Hello ${escapeHtml(recipientName || 'Valued User')},
                 </p>
                 ${contentHtml}
               </td>
@@ -97,16 +104,21 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
   const client = await getTransporter();
 
   const isProfilePhotoChange = purpose === 'profile-photo';
+  const isRegistration = purpose === 'registration';
   const title = isProfilePhotoChange
     ? 'MetricsEdu - Profile Photo Verification Code'
-    : 'MetricsEdu - Password Reset Verification Code';
-  const validityMinutes = isProfilePhotoChange ? 10 : 15;
+    : isRegistration
+      ? 'MetricsEdu - Email Verification Code'
+      : 'MetricsEdu - Password Reset Verification Code';
+  const validityMinutes = isProfilePhotoChange || isRegistration ? 10 : 15;
   const contentHtml = `
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
         ${isProfilePhotoChange
           ? 'Use the verification code below to confirm your email before changing your MetricsEdu profile photo:'
+          : isRegistration
+            ? `Use the verification code below to verify your email address and continue your ${recipientName} registration:`
           : isParent
-          ? `You are receiving this verification code on behalf of student <strong style="color: #38bdf8;">${studentName}</strong> to reset the MetricsEdu account password.` 
+          ? `You are receiving this verification code on behalf of student <strong style="color: #38bdf8;">${escapeHtml(studentName)}</strong> to reset the MetricsEdu account password.`
           : `We received a request to reset your MetricsEdu account password. Use the verification code below to complete the process:`}
       </p>
 
@@ -134,11 +146,74 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
   const mailOptions = {
     from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
     to: toEmail,
-    subject: `[${otp}] Your MetricsEdu ${isProfilePhotoChange ? 'Profile Photo' : 'Password Reset'} Verification Code`,
+    subject: `[${otp}] Your MetricsEdu ${isProfilePhotoChange ? 'Profile Photo' : isRegistration ? 'Email' : 'Password Reset'} Verification Code`,
     html
   };
 
   const info = await client.sendMail(mailOptions);
-  console.log(`[EmailService] Password reset email accepted by SMTP. Message ID: ${info.messageId}`);
+  const mailPurpose = isProfilePhotoChange ? 'Profile photo OTP' : isRegistration ? 'Registration OTP' : 'Password reset email';
+  console.log(`[EmailService] ${mailPurpose} accepted by SMTP. Message ID: ${info.messageId}`);
+  return { success: true, messageId: info.messageId };
+};
+
+exports.sendWelcomeEmail = async ({ toEmail, recipientName, role }) => {
+  const roleLabels = {
+    student: 'Student',
+    teacher: 'Teacher',
+    admin: 'Administrator'
+  };
+  const roleLabel = roleLabels[role];
+  if (!roleLabel) throw new Error('Unsupported role for welcome email.');
+
+  const title = `Welcome to MetricsEdu, ${roleLabel}`;
+  const contentHtml = `
+    <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
+      Your ${roleLabel.toLowerCase()} account is ready. Sign in to MetricsEdu to access your ${roleLabel.toLowerCase()} dashboard and tools.
+    </p>
+    <p style="margin: 0; font-size: 14px; color: #94a3b8;">
+      If you did not create this account, please contact your institution administrator.
+    </p>`;
+  const client = await getTransporter();
+  const info = await client.sendMail({
+    from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
+    to: toEmail,
+    subject: `Welcome to MetricsEdu, ${roleLabel}`,
+    html: generateBrandedTemplate({
+      recipientName: escapeHtml(recipientName),
+      title,
+      contentHtml
+    })
+  });
+  console.log(`[EmailService] ${roleLabel} welcome email accepted by SMTP. Message ID: ${info.messageId}`);
+  return { success: true, messageId: info.messageId };
+};
+
+exports.sendProfilePhotoUpdatedEmail = async ({ toEmail, recipientName, role }) => {
+  const roleLabels = {
+    student: 'student',
+    teacher: 'teacher',
+    admin: 'administrator'
+  };
+  const roleLabel = roleLabels[role];
+  if (!roleLabel) throw new Error('Unsupported role for profile photo email.');
+
+  const client = await getTransporter();
+  const info = await client.sendMail({
+    from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
+    to: toEmail,
+    subject: 'Your MetricsEdu profile photo was changed',
+    html: generateBrandedTemplate({
+      recipientName: escapeHtml(recipientName),
+      title: 'MetricsEdu - Profile Photo Updated',
+      contentHtml: `
+        <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
+          The profile photo on your ${roleLabel} account was successfully updated.
+        </p>
+        <p style="margin: 0; font-size: 14px; color: #94a3b8;">
+          If you did not make this change, contact your institution administrator immediately.
+        </p>`
+    })
+  });
+  console.log(`[EmailService] Profile photo update email accepted by SMTP. Message ID: ${info.messageId}`);
   return { success: true, messageId: info.messageId };
 };
