@@ -325,14 +325,15 @@ exports.getAllBugs = async (req, res) => {
     if (type && type !== 'all') filter.type = type;
     if (severity && severity !== 'all') filter.severity = severity;
 
-    const bugs = await BugFeedback.find(filter).sort({ createdAt: -1 }).limit(300).lean();
+    const [bugs, total, open, investigating, resolved] = await Promise.all([
+      BugFeedback.find(filter).sort({ createdAt: -1 }).limit(300).lean(),
+      BugFeedback.countDocuments(),
+      BugFeedback.countDocuments({ status: 'open' }),
+      BugFeedback.countDocuments({ status: 'investigating' }),
+      BugFeedback.countDocuments({ status: 'resolved' })
+    ]);
 
-    const counts = {
-      total: await BugFeedback.countDocuments(),
-      open: await BugFeedback.countDocuments({ status: 'open' }),
-      investigating: await BugFeedback.countDocuments({ status: 'investigating' }),
-      resolved: await BugFeedback.countDocuments({ status: 'resolved' })
-    };
+    const counts = { total, open, investigating, resolved };
 
     return res.json({ success: true, counts, bugs });
   } catch (error) {

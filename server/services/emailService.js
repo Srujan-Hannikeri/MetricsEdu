@@ -6,40 +6,26 @@ let transporter = null;
 const getTransporter = async () => {
   if (transporter) return transporter;
 
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
-    transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: process.env.SMTP_PORT || 587,
-      secure: process.env.SMTP_SECURE === 'true',
-      auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS
-      }
-    });
-  } else {
-    // Generate test Ethereal SMTP account if no custom SMTP provided
-    try {
-      const testAccount = await nodemailer.createTestAccount();
-      transporter = nodemailer.createTransport({
-        host: 'smtp.ethereal.email',
-        port: 587,
-        secure: false,
-        auth: {
-          user: testAccount.user,
-          pass: testAccount.pass
-        }
-      });
-      console.log(`[EmailService] Created local test email account: ${testAccount.user}`);
-    } catch (err) {
-      console.warn('[EmailService] Could not connect to Ethereal, falling back to mock logger:', err.message);
-      transporter = {
-        sendMail: async (options) => {
-          console.log('[EmailService Mock Send]', options);
-          return { messageId: 'mock-' + Date.now() };
-        }
-      };
-    }
+  const { SMTP_HOST, SMTP_USER, SMTP_PASS } = process.env;
+  if (!SMTP_HOST?.trim() || !SMTP_USER?.trim() || !SMTP_PASS) {
+    throw new Error('Email delivery is not configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASS.');
   }
+
+  const port = Number(process.env.SMTP_PORT || 587);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('SMTP_PORT must be a valid port number.');
+  }
+
+  transporter = nodemailer.createTransport({
+    host: SMTP_HOST.trim(),
+    port,
+    secure: process.env.SMTP_SECURE === 'true' || port === 465,
+    auth: {
+      user: SMTP_USER.trim(),
+      pass: SMTP_PASS
+    }
+  });
+
   return transporter;
 };
 
@@ -108,11 +94,10 @@ const generateBrandedTemplate = ({ recipientName, title, contentHtml }) => {
  * Send Password Reset OTP Email
  */
 exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = false, studentName = '' }) => {
-  try {
-    const client = await getTransporter();
+  const client = await getTransporter();
 
-    const title = 'MetricsEdu - Password Reset Verification Code';
-    const contentHtml = `
+  const title = 'MetricsEdu - Password Reset Verification Code';
+  const contentHtml = `
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
         ${isParent 
           ? `You are receiving this verification code on behalf of student <strong style="color: #38bdf8;">${studentName}</strong> to reset the MetricsEdu account password.` 
@@ -136,31 +121,18 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
           <strong>Security Notice:</strong> Never share this OTP with anyone. MetricsEdu support staff will never ask for your password or verification codes. If you did not initiate this request, you can safely ignore this email.
         </p>
       </div>
-    `;
+  `;
 
-    const html = generateBrandedTemplate({ recipientName, title, contentHtml });
+  const html = generateBrandedTemplate({ recipientName, title, contentHtml });
 
-    const mailOptions = {
-      from: `"MetricsEdu Smart Classroom" <noreply@metricsedu.ac.in>`,
-      to: toEmail,
-      subject: `[${otp}] Your MetricsEdu Verification Code`,
-      html
-    };
+  const mailOptions = {
+    from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || process.env.SMTP_USER.trim()}>`,
+    to: toEmail,
+    subject: `[${otp}] Your MetricsEdu Verification Code`,
+    html
+  };
 
-    const info = await client.sendMail(mailOptions);
-    console.log(`[EmailService] OTP sent successfully to ${toEmail} | Message ID: ${info.messageId}`);
-    
-    // If using ethereal test account, log URL where email can be viewed
-    if (nodemailer.getTestMessageUrl && info) {
-      const previewUrl = nodemailer.getTestMessageUrl(info);
-      if (previewUrl) {
-        console.log(`[EmailService] Preview URL: ${previewUrl}`);
-      }
-    }
-
-    return { success: true, messageId: info.messageId };
-  } catch (err) {
-    console.error('[EmailService] Error sending OTP email:', err);
-    return { success: false, error: err.message };
-  }
+  const info = await client.sendMail(mailOptions);
+  console.log(`[EmailService] Password reset email accepted by SMTP. Message ID: ${info.messageId}`);
+  return { success: true, messageId: info.messageId };
 };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Shield, Key, Building2, Users, UserCheck, GraduationCap,
   Sparkles, Copy, Check, Download, AlertTriangle, Bug,
@@ -43,6 +43,7 @@ export default function DeveloperPortal({ onExit }) {
   // Bugs & Feedback state
   const [bugsLoading, setBugsLoading] = useState(false);
   const [bugsData, setBugsData] = useState({ counts: {}, bugs: [] });
+  const bugLoadInProgress = useRef(false);
   const [bugFilterStatus, setBugFilterStatus] = useState('all');
   const [bugFilterType, setBugFilterType] = useState('all');
   const [editingNotes, setEditingNotes] = useState({});
@@ -246,9 +247,10 @@ export default function DeveloperPortal({ onExit }) {
   };
 
   // ─── Load Bugs ───────────────────────────────────────────────────────────────
-  const loadBugs = async () => {
-    if (!devToken) return;
-    setBugsLoading(true);
+  const loadBugs = async (silent = false) => {
+    if (!devToken || bugLoadInProgress.current) return;
+    bugLoadInProgress.current = true;
+    if (!silent) setBugsLoading(true);
     try {
       const res = await api.getDevBugs(devToken, {
         status: bugFilterStatus !== 'all' ? bugFilterStatus : undefined,
@@ -258,14 +260,19 @@ export default function DeveloperPortal({ onExit }) {
     } catch (err) {
       console.error('Failed to load bugs:', err);
     } finally {
-      setBugsLoading(false);
+      bugLoadInProgress.current = false;
+      if (!silent) setBugsLoading(false);
     }
   };
 
   useEffect(() => {
     if (devToken) {
       if (activeTab === 'metrics') loadMetrics();
-      else if (activeTab === 'bugs') loadBugs();
+      else if (activeTab === 'bugs') {
+        loadBugs();
+        const refreshInterval = setInterval(() => loadBugs(true), 10000);
+        return () => clearInterval(refreshInterval);
+      }
       else if (activeTab === 'keys') loadKeys();
     }
   }, [devToken, activeTab, bugFilterStatus, bugFilterType]);

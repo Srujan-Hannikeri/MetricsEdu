@@ -65,7 +65,7 @@ The repository includes Vercel routing for the React client and Express API. Bef
    - `JWT_SECRET` — a newly generated, high-entropy signing secret.
    - `BLOB_READ_WRITE_TOKEN` — the Vercel Blob read/write token.
    - `ADMIN_REGISTRATION_CODE` — optional invitation code for admin registration (`ADMIN_SECRET_KEY` is accepted for legacy local configuration).
-   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS` — configure a production email provider for password reset.
+   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS` — configure a production email provider for password reset. `SMTP_FROM` is optional and defaults to `SMTP_USER`.
 3. Create a Vercel Blob store and attach its token to the project. Set `VITE_USE_VERCEL_BLOB=true` as a Vercel environment variable so the client uploads files directly to Blob instead of sending them through the serverless function. New classroom photos, student profile photos, and study materials are stored as public Blob URLs; local development continues to use `server/uploads`.
 4. Deploy. Vercel builds `client` and routes `/api/*` to the Express function in `api/index.js`.
 
@@ -74,6 +74,8 @@ Vercel functions do not have persistent local storage. Do not copy the local `se
 The local `server/.env` was removed from Git tracking to prevent future deployments from bundling it. Because it was previously tracked, rotate its database credentials, JWT signing secret, and admin invitation secret before deploying; deleting a file does not erase it from prior Git history.
 
 ## Run Locally
+
+Password reset emails require SMTP credentials; the app no longer reports success when it cannot deliver email. For Gmail, use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, your Gmail address as `SMTP_USER`, and a Google App Password as `SMTP_PASS` (requires 2-Step Verification). Optionally set `SMTP_FROM` to the same Gmail address. Set these in `server/.env` locally and in the deployment platform's environment variables for the deployed app. Never commit or share the App Password.
 
 Start the API from the `server` directory so it loads `server/.env` and the current routes:
 

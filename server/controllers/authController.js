@@ -433,32 +433,38 @@ exports.forgotPassword = async (req, res) => {
     const recipientEmail = isParentMatch ? user.parentsEmail : (cleanEmail || user.email);
 
     // Generate 6-digit numeric OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const expiry = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
     user.resetPasswordOTP = otp;
     user.resetPasswordExpires = expiry;
     await user.save();
 
-    console.log(`[AUTH] Password Reset OTP generated for ${user.email} -> Target: ${recipientEmail} | OTP: ${otp}`);
-
-    // Send email via emailService
-    await emailService.sendPasswordResetOTP({
-      toEmail: recipientEmail,
-      recipientName: isParentMatch ? `Parent of ${user.name}` : user.name,
-      otp,
-      isParent: isParentMatch,
-      studentName: user.name
-    });
+    try {
+      await emailService.sendPasswordResetOTP({
+        toEmail: recipientEmail,
+        recipientName: isParentMatch ? `Parent of ${user.name}` : user.name,
+        otp,
+        isParent: isParentMatch,
+        studentName: user.name
+      });
+    } catch (error) {
+      console.error('Password reset email delivery failed:', error.message);
+      user.resetPasswordOTP = null;
+      user.resetPasswordExpires = null;
+      await user.save();
+      return res.status(503).json({
+        success: false,
+        message: 'We could not send the verification email. Please try again later or contact support.'
+      });
+    }
 
     return res.json({
       success: true,
       message: `A 6-digit verification code has been dispatched to ${maskEmail(recipientEmail)}.`,
       email: user.email,
       targetEmail: maskEmail(recipientEmail),
-      isParent: isParentMatch,
-      // For developer ease in local preview:
-      devPreviewOtp: process.env.NODE_ENV !== 'production' ? otp : undefined
+      isParent: isParentMatch
     });
   } catch (error) {
     console.error('forgotPassword error:', error);
