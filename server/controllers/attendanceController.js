@@ -316,7 +316,7 @@ exports.processClassroomAttendance = async (req, res) => {
     // Fetch enrolled students
     const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision))
-      .select('name usn section division profileImage faceppToken')
+      .select('name usn section division profileImage faceDescriptor faceppToken')
       .lean();
     if (enrolledStudents.length === 0) {
       return res.status(400).json({ success: false, message: 'This course has no students in its assigned section.' });

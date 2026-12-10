@@ -49,7 +49,7 @@ export default function App() {
     };
 
     refreshTestingMode();
-    const interval = setInterval(refreshTestingMode, 10000);
+    const interval = setInterval(refreshTestingMode, 30000);
     return () => {
       active = false;
       clearInterval(interval);

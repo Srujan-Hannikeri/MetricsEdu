@@ -149,7 +149,24 @@ export async function request(endpoint, options = {}) {
   }
 
   const execFetch = async () => {
-    const response = await fetch(`${API_BASE}${endpoint}`, { ...options, headers });
+      const controller = new AbortController();
+      const timeoutMs = method === 'GET' ? 20000 : 45000;
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      let response;
+      try {
+        response = await fetch(`${API_BASE}${endpoint}`, {
+          ...options,
+          headers,
+          signal: options.signal || controller.signal
+        });
+      } catch (error) {
+        if (error.name === 'AbortError') {
+          throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`);
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeoutId);
+      }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       if (response.status === 401) {
@@ -177,6 +194,10 @@ export async function request(endpoint, options = {}) {
       throw err;
     }
     if (isGet) {
+      if (getCache.size >= 100) {
+        const oldestKey = getCache.keys().next().value;
+        if (oldestKey) getCache.delete(oldestKey);
+      }
       getCache.set(cacheKey, { data, ts: Date.now() });
     }
     return data;

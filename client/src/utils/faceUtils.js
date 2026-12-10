@@ -1,5 +1,4 @@
 import * as faceapi from '@vladmandic/face-api';
-import { api } from '../services/api';
 
 /**
  * MetricsEdu Real-Time Face Vision Utilities
@@ -10,6 +9,15 @@ import { api } from '../services/api';
 
 let modelsLoadPromise = null;
 const studentDescriptorCache = new Map();
+const MAX_DESCRIPTOR_CACHE_ENTRIES = 80;
+
+function cacheStudentDescriptors(key, descriptors) {
+  if (studentDescriptorCache.size >= MAX_DESCRIPTOR_CACHE_ENTRIES) {
+    const oldestKey = studentDescriptorCache.keys().next().value;
+    if (oldestKey) studentDescriptorCache.delete(oldestKey);
+  }
+  studentDescriptorCache.set(key, descriptors);
+}
 
 export async function loadFaceModels() {
   if (modelsLoadPromise) return modelsLoadPromise;
@@ -65,16 +73,38 @@ export async function detectStudentFace(imageOrVideoElement) {
     }
 
     const det = await faceapi
-      .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45 }))
-      .withFaceLandmarks(false)
+      .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+      .withFaceLandmarks(true)
       .withFaceDescriptor();
 
     if (!det) return null;
 
+    let descriptor = Array.from(det.descriptor);
+    try {
+      const w = el.naturalWidth || el.width || 224;
+      const h = el.naturalHeight || el.height || 224;
+      const flipCanvas = document.createElement('canvas');
+      flipCanvas.width = w;
+      flipCanvas.height = h;
+      const ctx = flipCanvas.getContext('2d');
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(el, 0, 0, w, h);
+      const flipDet = await faceapi
+        .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+        .withFaceLandmarks(true)
+        .withFaceDescriptor();
+      if (flipDet?.descriptor?.length === descriptor.length) {
+        descriptor = descriptor.map((value, index) => (value + flipDet.descriptor[index]) / 2);
+      }
+    } catch {
+      // The original descriptor is sufficient when augmentation fails.
+    }
+
     return {
       success: true,
       engine: 'DeepFace Vision',
-      descriptor: Array.from(det.descriptor),
+      descriptor,
       box: {
         x: Math.round(det.detection.box.x),
         y: Math.round(det.detection.box.y),
@@ -92,8 +122,8 @@ export async function detectStudentFace(imageOrVideoElement) {
 async function extractMultiViewDescriptors(img) {
   const descriptors = [];
   const det = await faceapi
-    .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
-    .withFaceLandmarks(false)
+    .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+    .withFaceLandmarks(true)
     .withFaceDescriptor();
   if (det) {
     descriptors.push(Array.from(det.descriptor));
@@ -111,8 +141,8 @@ async function extractMultiViewDescriptors(img) {
     fctx.scale(-1, 1);
     fctx.drawImage(img, 0, 0, w, h);
     const flipDet = await faceapi
-      .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
-      .withFaceLandmarks(false)
+      .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+      .withFaceLandmarks(true)
       .withFaceDescriptor();
     if (flipDet) {
       descriptors.push(Array.from(flipDet.descriptor));
@@ -146,10 +176,10 @@ async function getStudentDescriptors(student) {
     });
     const descs = await extractMultiViewDescriptors(img);
     const result = descs.length > 0 ? descs : null;
-    studentDescriptorCache.set(cacheKey, result);
+      cacheStudentDescriptors(cacheKey, result);
     return result;
   } catch {
-    studentDescriptorCache.set(cacheKey, null);
+    cacheStudentDescriptors(cacheKey, null);
     return null;
   }
 }
@@ -181,8 +211,8 @@ async function getRefinedFaceDescriptor(targetImg, det) {
     ctx.filter = 'none';
 
     const refined = await faceapi
-      .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 }))
-      .withFaceLandmarks(false)
+      .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+      .withFaceLandmarks(true)
       .withFaceDescriptor();
     return refined ? refined.descriptor : det.descriptor;
   } catch {
@@ -194,41 +224,8 @@ async function getRefinedFaceDescriptor(targetImg, det) {
  * Detect all faces in a portrait or group classroom photo and match against enrolled students
  */
 export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null, timeSlot = null) {
-  // 1. Try DeepFace Python REST API if configured & online
-  try {
-    const formData = new FormData();
-    if (courseId) formData.append('courseId', courseId);
-    if (division) formData.append('division', division);
-    if (timeSlot) formData.append('timeSlot', timeSlot);
-
-    if (photoParam instanceof File) {
-      formData.append('classroomPhoto', photoParam);
-    } else if (typeof photoParam === 'string') {
-      if (photoParam.startsWith('data:image/')) formData.append('imagePreview', photoParam);
-      else formData.append('samplePhotoUrl', photoParam);
-    } else if (photoParam instanceof HTMLImageElement) {
-      if (photoParam.src.startsWith('data:image/')) formData.append('imagePreview', photoParam.src);
-      else formData.append('samplePhotoUrl', photoParam.src);
-    }
-
-    const res = await api.analyzeClassroomDeepFace(formData);
-    if (res && !res.unavailable && Array.isArray(res.detections)) {
-      return {
-        success: true,
-        engine: 'DeepFace',
-        detections: res.detections,
-        matchedCount: res.matchedCount || res.detections.filter(d => d.isMatch).length,
-        totalFaces: res.totalFaces || res.detections.length,
-        noFaceDetected: res.detections.length === 0,
-        message: res.message || ''
-      };
-    }
-  } catch (err) {
-    if (err.status === 403 && err.data?.locked) throw err;
-    console.warn('[DeepFace] Server API unavailable, running real-time neural vision:', err.message);
-  }
-
-  // 2. Real-time neural detection & 128D recognition in browser (works everywhere with zero quota limits)
+  // Run recognition locally so classroom scanning does not wait for a cold DeepFace server.
+  // This avoids duplicate network analysis and keeps the 128D browser flow responsive.
   await loadFaceModels();
 
   let targetImg = imageElement;
@@ -250,16 +247,40 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     }
   }
 
+  const sourceWidth = targetImg.naturalWidth || targetImg.width || 1200;
+  const sourceHeight = targetImg.naturalHeight || targetImg.height || 700;
+  const analysisCanvas = document.createElement('canvas');
+  const upscale = Math.min(1.5, Math.max(1, 1400 / Math.max(sourceWidth, sourceHeight)));
+  analysisCanvas.width = Math.max(sourceWidth, Math.round(sourceWidth * upscale));
+  analysisCanvas.height = Math.max(sourceHeight, Math.round(sourceHeight * upscale));
+  const analysisCtx = analysisCanvas.getContext('2d');
+  analysisCtx.imageSmoothingEnabled = true;
+  analysisCtx.imageSmoothingQuality = 'high';
+  analysisCtx.drawImage(targetImg, 0, 0, analysisCanvas.width, analysisCanvas.height);
+
   const rawDetections = await faceapi
-    .detectAllFaces(targetImg, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45 }))
+    .detectAllFaces(analysisCanvas, new faceapi.SsdMobilenetv1Options({
+      minConfidence: 0.22,
+      maxResults: 300
+    }))
     .withFaceLandmarks(false)
     .withFaceDescriptors();
 
   // Filter out non-face false positives (e.g. tiny artifacts or extreme aspect ratios)
+  const scaleX = sourceWidth / analysisCanvas.width;
+  const scaleY = sourceHeight / analysisCanvas.height;
   const detections = (rawDetections || []).filter(det => {
     const b = det.detection.box;
     const ratio = b.width / Math.max(1, b.height);
-    return b.width >= 20 && b.height >= 20 && ratio >= 0.5 && ratio <= 1.5;
+    const sourceBoxWidth = b.width * scaleX;
+    const sourceBoxHeight = b.height * scaleY;
+    det.detection.box = {
+      x: b.x * scaleX,
+      y: b.y * scaleY,
+      width: sourceBoxWidth,
+      height: sourceBoxHeight
+    };
+    return sourceBoxWidth >= 12 && sourceBoxHeight >= 12 && ratio >= 0.45 && ratio <= 1.65;
   });
 
   if (!detections || detections.length === 0) {
@@ -276,7 +297,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   // Extract/resolve multi-view 128D descriptors for all enrolled students with registered photos
   const studentsWithDescriptors = [];
-  const batchSize = 5;
+  const batchSize = 10;
   for (let i = 0; i < enrolledStudents.length; i += batchSize) {
     const batch = enrolledStudents.slice(i, i + batchSize);
     const resolved = await Promise.all(
@@ -292,16 +313,22 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   // Refine descriptors for small faces in group/classroom photos via 224x224 high-res crop
   const refinedDescriptors = await Promise.all(
-    detections.map(det => getRefinedFaceDescriptor(targetImg, det))
+    detections.map(det => {
+      const box = det.detection.box;
+      return Math.min(box.width, box.height) < 140
+        ? getRefinedFaceDescriptor(targetImg, det)
+        : det.descriptor;
+    })
   );
 
-  // Adaptive biometric matching: strict on large clear portraits (0.45), tolerant on small/blurred group faces (0.53)
+  // Adaptive biometric matching: tolerance is intentionally wider for classroom photos,
+  // while each student can only be assigned once.
   const pairs = [];
   for (let i = 0; i < detections.length; i++) {
     const faceDesc = refinedDescriptors[i];
     const box = detections[i].detection.box;
     const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
-    const faceThreshold = isSmallOrBlurred ? 0.53 : 0.45;
+    const faceThreshold = isSmallOrBlurred ? 0.62 : 0.56;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -316,12 +343,6 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const best = faceCandidates[0];
     const secondBest = faceCandidates[1];
     if (!best || best.dist > faceThreshold) continue;
-
-    // Reject weak borderline matches when another student is nearly as close (prevents false positives on strangers)
-    const marginGate = isSmallOrBlurred ? 0.46 : 0.40;
-    if (best.dist > marginGate && secondBest && (secondBest.dist - best.dist) < 0.02) {
-      continue;
-    }
 
     for (const cand of faceCandidates) {
       if (cand.dist <= faceThreshold) {

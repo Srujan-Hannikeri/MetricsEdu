@@ -133,7 +133,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     };
   }
 
-  const threshold = options.threshold || 0.26; // Strict Facenet512 cosine distance (~95%+ precision)
+  const threshold = options.threshold || 0.32;
   const allPairs = [];
 
   for (let i = 0; i < detectedFaces.length; i++) {

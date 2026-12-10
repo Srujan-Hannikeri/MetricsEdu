@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { downloadAttendance } from '../utils/exportUtils';
+import { compressClassroomPhoto } from '../utils/imageUtils';
 const TimetableTable = React.lazy(() => import('./TimetableTable'));
 const AcademicHub = React.lazy(() => import('./AcademicHub'));
 const TeacherMarksEntry = React.lazy(() => import('./TeacherMarksEntry'));
@@ -97,6 +98,8 @@ export default function TeacherDashboard({ user }) {
   const canvasRef = useRef(null);
   const imgRef = useRef(null);
   const sessionsRequestId = useRef(0);
+  const analyzeInFlightRef = useRef(false);
+  const classroomPreviewUrlRef = useRef('');
 
   useEffect(() => {
     saveActiveTab(user?.role, activeTab);
@@ -116,6 +119,12 @@ export default function TeacherDashboard({ user }) {
   useEffect(() => {
     loadAssignedSlots();
     loadCourses();
+  }, []);
+
+  useEffect(() => () => {
+    if (classroomPreviewUrlRef.current) {
+      URL.revokeObjectURL(classroomPreviewUrlRef.current);
+    }
   }, []);
 
   // ── Load all timetable slots assigned to this teacher ───────────────────
@@ -296,30 +305,56 @@ export default function TeacherDashboard({ user }) {
   };
 
   // Photo handlers
-  const handlePhotoUpload = (e) => {
+  const handlePhotoUpload = async (e) => {
     if (!isWindowOpen) return;
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
-    setImageFile(file); setIsSamplePhoto(false);
-    const reader = new FileReader();
-    reader.onload = ev => { setImagePreview(ev.target.result); setDetectionResults(null); };
-    reader.readAsDataURL(file);
+    setSuccessBanner('');
+    setDetectionResults(null);
+    try {
+      const optimizedFile = await compressClassroomPhoto(file);
+      if (classroomPreviewUrlRef.current) {
+        URL.revokeObjectURL(classroomPreviewUrlRef.current);
+      }
+      classroomPreviewUrlRef.current = URL.createObjectURL(optimizedFile);
+      setImageFile(optimizedFile);
+      setIsSamplePhoto(false);
+      setImagePreview(classroomPreviewUrlRef.current);
+    } catch (error) {
+      alert(error.message || 'Could not prepare the classroom photo.');
+    }
   };
 
   const handleUseSampleClassroom = (path = '/classroom_60_divA.jpg') => {
     if (!isWindowOpen) return;
+    if (classroomPreviewUrlRef.current) {
+      URL.revokeObjectURL(classroomPreviewUrlRef.current);
+      classroomPreviewUrlRef.current = '';
+    }
     setImageFile(null); setIsSamplePhoto(true);
     setImagePreview(path); setDetectionResults(null);
   };
 
   const handleAnalyzePhoto = async () => {
-    if (!isWindowOpen || !imagePreview) return;
+    if (!isWindowOpen || !imagePreview || analyzeInFlightRef.current) return;
+    analyzeInFlightRef.current = true;
     setIsAnalyzing(true); setSuccessBanner('');
     try {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.src = imagePreview;
-      await new Promise(r => { img.onload = r; });
+      await new Promise((resolve, reject) => {
+        const timeoutId = setTimeout(() => reject(new Error('The photo took too long to load. Please use a smaller image.')), 15000);
+        img.onload = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+        img.onerror = () => {
+          clearTimeout(timeoutId);
+          reject(new Error('Could not load the classroom photo.'));
+        };
+      });
       const { detectClassroomFaces, drawClassroomCanvas } = await import('../utils/faceUtils');
       const targetDivision = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
       const photoPayload = imageFile || imagePreview;
@@ -348,8 +383,13 @@ export default function TeacherDashboard({ user }) {
       }
 
       setTimeout(() => { if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, result.detections); }, 100);
-    } catch (e) { alert('Face recognition error: ' + e.message); }
-    finally { setIsAnalyzing(false); }
+    } catch (e) {
+      alert('Face recognition error: ' + e.message);
+    }
+    finally {
+      analyzeInFlightRef.current = false;
+      setIsAnalyzing(false);
+    }
   };
 
   const handleToggleStatus = (studentId, newStatus) => {
