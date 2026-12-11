@@ -54,12 +54,31 @@ const connectDatabase = async () => {
   if (!cachedMongoose.promise) {
     const opts = {
       dbName: DATABASE_NAME,
-      maxPoolSize: 10,
-      minPoolSize: 2,
+      // M0 free tier has a hard limit of 500 connections across ALL processes.
+      // Vercel spawns many serverless instances — keep the pool very small.
+      maxPoolSize: 5,        // max 5 connections per process (was 10)
+      minPoolSize: 0,        // don't hold idle connections open between requests
+      // Fail fast rather than queuing indefinitely
       serverSelectionTimeoutMS: 5000,
-      socketTimeoutMS: 45000
+      socketTimeoutMS:          30000,
+      connectTimeoutMS:         10000,
+      // Don't buffer Mongoose operations — fail immediately if not connected
+      bufferCommands: false,
+      // Detect and drop stale connections quickly
+      heartbeatFrequencyMS: 10000,
+      // Reduce monitor connection overhead on Atlas M0
+      maxIdleTimeMS: 10000,
     };
-    cachedMongoose.promise = mongoose.connect(mongoUri, opts).catch(error => {
+    cachedMongoose.promise = mongoose.connect(mongoUri, opts).then(conn => {
+      // Log connection count changes to help debug future spikes
+      mongoose.connection.on('connected', () =>
+        console.log('[DB] MongoDB connected — pool size:', opts.maxPoolSize)
+      );
+      mongoose.connection.on('disconnected', () =>
+        console.warn('[DB] MongoDB disconnected')
+      );
+      return conn;
+    }).catch(error => {
       cachedMongoose.promise = null;
       throw error;
     });

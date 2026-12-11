@@ -739,10 +739,11 @@ exports.getStudentAttendanceSummary = async (req, res) => {
   }
 };
 // Aggregates all classroom + online sessions for a course into a student × date matrix.
+// Query params: division, month (YYYY-MM to filter), adminView (skip teacher filter)
 exports.getAttendanceRegister = async (req, res) => {
   try {
     const { courseId } = req.params;
-    const { division } = req.query;
+    const { division, month } = req.query;
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership required.' });
 
@@ -752,7 +753,9 @@ exports.getAttendanceRegister = async (req, res) => {
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(actorType)
     };
+    // Teachers only see courses they are assigned to
     if (req.user.role === 'teacher') courseFilter.teacher = req.user._id;
+
     const course = await Course.findOne(courseFilter)
       .select('code title branch semester standard pucYear pucDept section teacher')
       .populate('teacher', 'name')
@@ -761,107 +764,163 @@ exports.getAttendanceRegister = async (req, res) => {
 
     const div = String(division || course.section || '').toUpperCase();
 
-    // Fetch all classroom sessions for this course + division
-    const sessionQuery = { course: courseId };
+    // Build date range filter for month if provided
+    let dateFilter = {};
+    if (month && /^\d{4}-\d{2}$/.test(month)) {
+      const [yr, mo] = month.split('-').map(Number);
+      dateFilter = {
+        sessionDate: {
+          $gte: new Date(yr, mo - 1, 1),
+          $lt:  new Date(yr, mo, 1)
+        }
+      };
+    }
+
+    const sessionQuery = { course: courseId, ...dateFilter };
     if (div) sessionQuery.division = div;
     const sessions = await AttendanceSession.find(sessionQuery)
       .select('sessionDate timeSlot division records totalPresent totalEnrolled')
       .lean();
 
-    // Fetch all online class sessions for this course
     const OnlineClass = require('../models/OnlineClass');
-    const onlineSessions = await OnlineClass.find({ course: courseId, status: { $in: ['active', 'ended'] } })
+    const onlineQuery = { course: courseId, status: { $in: ['active', 'ended'] } };
+    if (month && dateFilter.sessionDate) {
+      onlineQuery.startedAt = { $gte: dateFilter.sessionDate.$gte, $lt: dateFilter.sessionDate.$lt };
+    }
+    const onlineSessions = await OnlineClass.find(onlineQuery)
       .select('startedAt endedAt attendees division courseTitle')
       .lean();
 
-    // Build roster — all students who appear in any session record
-    const studentMap = new Map(); // id → { name, usn }
-    for (const s of sessions) {
+    // Build roster
+    const studentMap = new Map();
+    for (const s of sessions)
       for (const r of (s.records || [])) {
         const sid = r.student?.toString();
         if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: r.name || '', usn: r.usn || '' });
       }
-    }
-    // Also add attendees from online sessions
-    for (const os of onlineSessions) {
+    for (const os of onlineSessions)
       for (const a of (os.attendees || [])) {
         const sid = a.student?.toString();
         if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: '', usn: '' });
       }
-    }
 
-    // Build date columns — one per session, sorted ascending
-    // Classroom sessions
-    const dateColumns = sessions.map(s => ({
-      key: s._id.toString(),
-      date: new Date(s.sessionDate),
-      label: new Date(s.sessionDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }),
-      timeSlot: s.timeSlot || '',
-      type: 'classroom',
-      totalPresent: s.totalPresent || 0,
-      totalEnrolled: s.totalEnrolled || 0
-    }));
-    // Online sessions
+    // Build date columns with isoMonth for grouping
+    const dateColumns = sessions.map(s => {
+      const d = new Date(s.sessionDate);
+      return {
+        key:         s._id.toString(),
+        date:        d,
+        isoMonth:    `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,
+        monthLabel:  d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }),
+        label:       d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+        timeSlot:    s.timeSlot || '',
+        type:        'classroom',
+        totalPresent:  s.totalPresent || 0,
+        totalEnrolled: s.totalEnrolled || 0
+      };
+    });
     for (const os of onlineSessions) {
       const d = new Date(os.startedAt || os.endedAt);
       dateColumns.push({
-        key: os._id.toString(),
-        date: d,
-        label: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }),
-        timeSlot: 'Online',
-        type: 'online',
-        totalPresent: (os.attendees || []).filter(a => a.attendedEightyPercent).length,
+        key:         os._id.toString(),
+        date:        d,
+        isoMonth:    `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,
+        monthLabel:  d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }),
+        label:       d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+        timeSlot:    'Online',
+        type:        'online',
+        totalPresent:  (os.attendees || []).filter(a => a.attendedEightyPercent).length,
         totalEnrolled: (os.attendees || []).length
       });
     }
     dateColumns.sort((a, b) => a.date - b.date);
 
-    // Build attendance matrix: studentId → { [sessionKey]: 'P' | 'A' | '-' }
+    // Build matrix
     const matrix = {};
     for (const [sid] of studentMap) matrix[sid] = {};
-
     for (const s of sessions) {
       const key = s._id.toString();
       for (const r of (s.records || [])) {
         const sid = r.student?.toString();
-        if (sid) matrix[sid] = matrix[sid] || {};
-        if (sid) matrix[sid][key] = r.status === 'Present' ? 'P' : 'A';
+        if (sid) { matrix[sid] = matrix[sid] || {}; matrix[sid][key] = r.status === 'Present' ? 'P' : 'A'; }
       }
     }
     for (const os of onlineSessions) {
       const key = os._id.toString();
       for (const a of (os.attendees || [])) {
         const sid = a.student?.toString();
-        if (sid) matrix[sid] = matrix[sid] || {};
-        if (sid) matrix[sid][key] = a.attendedEightyPercent ? 'P' : 'A';
+        if (sid) { matrix[sid] = matrix[sid] || {}; matrix[sid][key] = a.attendedEightyPercent ? 'P' : 'A'; }
       }
     }
 
-    // Build student rows with totals
+    // Build student rows — totals use ALL sessions (not just the filtered month)
+    // so the % is always semester-wide
+    const allSessionsQuery = { course: courseId };
+    if (div) allSessionsQuery.division = div;
+    const allSessions = month
+      ? await AttendanceSession.find(allSessionsQuery).select('records').lean()
+      : sessions;
+    const allOnline = month
+      ? await OnlineClass.find({ course: courseId, status: { $in: ['active','ended'] } }).select('attendees').lean()
+      : onlineSessions;
+
+    // Full-semester totals per student
+    const totalHeldAll   = allSessions.length + allOnline.length;
+    const presentAllMap  = new Map();
+    for (const s of allSessions)
+      for (const r of (s.records || []))
+        if (r.status === 'Present') presentAllMap.set(r.student?.toString(), (presentAllMap.get(r.student?.toString()) || 0) + 1);
+    for (const os of allOnline)
+      for (const a of (os.attendees || []))
+        if (a.attendedEightyPercent) presentAllMap.set(a.student?.toString(), (presentAllMap.get(a.student?.toString()) || 0) + 1);
+
     const students = [];
     for (const [sid, info] of studentMap) {
-      const row = matrix[sid] || {};
-      const totalClasses  = dateColumns.length;
-      const totalPresent  = Object.values(row).filter(v => v === 'P').length;
-      const percentage    = totalClasses > 0 ? Math.round((totalPresent / totalClasses) * 100) : 0;
+      const row          = matrix[sid] || {};
+      const monthPresent = Object.values(row).filter(v => v === 'P').length;
+      const monthTotal   = dateColumns.length;
+      const semPresent   = presentAllMap.get(sid) || monthPresent;
+      const semTotal     = totalHeldAll || monthTotal;
+      const percentage   = semTotal > 0 ? Math.round((semPresent / semTotal) * 100) : 0;
       students.push({
-        id: sid,
-        name: info.name,
-        usn:  info.usn,
+        id: sid, name: info.name, usn: info.usn,
         attendance: row,
-        totalPresent,
-        totalClasses,
+        totalPresent:  semPresent,
+        totalClasses:  semTotal,
+        monthPresent,
+        monthTotal,
         percentage
       });
     }
     students.sort((a, b) => (a.usn || a.name).localeCompare(b.usn || b.name));
 
+    // Available months for the filter dropdown
+    const monthsSet = new Map();
+    for (const col of dateColumns) {
+      if (!monthsSet.has(col.isoMonth)) monthsSet.set(col.isoMonth, col.monthLabel);
+    }
+    // Also scan ALL sessions for month options even when filtered
+    const allMonthsSet = new Map(monthsSet);
+    if (month) {
+      const allCols = await AttendanceSession.find(allSessionsQuery).select('sessionDate').lean();
+      for (const s of allCols) {
+        const d = new Date(s.sessionDate);
+        const k = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+        if (!allMonthsSet.has(k)) allMonthsSet.set(k, d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }));
+      }
+    }
+    const availableMonths = Array.from(allMonthsSet.entries())
+      .map(([k, v]) => ({ value: k, label: v }))
+      .sort((a, b) => a.value.localeCompare(b.value));
+
     return res.json({
-      success: true,
-      course: { id: course._id, code: course.code, title: course.title, teacher: course.teacher?.name || '' },
-      division: div,
+      success:         true,
+      course:          { id: course._id, code: course.code, title: course.title, teacher: course.teacher?.name || '' },
+      division:        div,
       dateColumns,
-      students
+      students,
+      availableMonths,
+      selectedMonth:   month || null
     });
   } catch (error) {
     console.error('getAttendanceRegister error:', error);
@@ -941,6 +1000,35 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
     });
   } catch (error) {
     console.error('DeepFace classroom analysis error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ─── Admin: list all courses for register (sem/div/sub filter) ───────────────
+exports.getAdminRegisterCourses = async (req, res) => {
+  try {
+    const tenantAdminId = getTenantAdminId(req.user);
+    if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Admin access required.' });
+    const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
+    const { semester, division, branch, standard, pucYear } = req.query;
+
+    const filter = {
+      createdByAdmin: tenantAdminId,
+      institutionType: getInstitutionTypeFilter(actorType)
+    };
+    if (semester) filter.semester = Number(semester);
+    if (branch)   filter.branch   = branch;
+    if (standard) filter.standard = standard;
+    if (pucYear)  filter.pucYear  = pucYear;
+
+    const courses = await Course.find(filter)
+      .select('code title branch semester standard pucYear pucDept section teacher')
+      .populate('teacher', 'name')
+      .sort({ semester: 1, code: 1 })
+      .lean();
+
+    return res.json({ success: true, courses });
+  } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };

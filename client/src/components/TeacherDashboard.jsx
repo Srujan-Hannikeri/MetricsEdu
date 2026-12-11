@@ -34,70 +34,140 @@ function getLocalAttendanceDate() {
 
 // ── Inline Attendance Register ────────────────────────────────────────────────
 // Shows the full date-wise attendance table inside the Take Attendance page.
-// Re-fetches whenever courseId, division, or refreshKey changes.
+// - Shows last 4 sessions by default; month filter shows all sessions that month
+// - CSV includes ALL dates month-wise; PDF prints one month per page
+// - Only shows the teacher's assigned course+division
 function AttendanceRegisterInline({ courseId, division, refreshKey }) {
-  const [register, setRegister]   = React.useState(null);
-  const [loading, setLoading]     = React.useState(false);
-  const [error, setError]         = React.useState('');
-  const tableRef                  = React.useRef(null);
+  const [register,     setRegister]     = React.useState(null);
+  const [loading,      setLoading]      = React.useState(false);
+  const [error,        setError]        = React.useState('');
+  const [selectedMonth, setSelectedMonth] = React.useState(''); // '' = show last 4
+  const tableRef = React.useRef(null);
 
   React.useEffect(() => {
     if (!courseId) return;
     let cancelled = false;
     setLoading(true); setError('');
-    api.getAttendanceRegister(courseId, division || '')
-      .then(data => { if (!cancelled) setRegister(data); })
-      .catch(e  => { if (!cancelled) setError(e.message || 'Failed to load register'); })
+    api.getAttendanceRegister(courseId, division || '', selectedMonth || '')
+      .then(d  => { if (!cancelled) setRegister(d); })
+      .catch(e => { if (!cancelled) setError(e.message || 'Failed to load register'); })
       .finally(()=> { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [courseId, division, refreshKey]);
+  }, [courseId, division, refreshKey, selectedMonth]);
 
   const pctColor = p => p >= 75 ? 'text-emerald-400' : p >= 60 ? 'text-amber-400' : 'text-rose-400';
 
+  // Columns to show in the table: month filter → all; default → last 4
+  const visibleCols = React.useMemo(() => {
+    if (!register) return [];
+    return selectedMonth
+      ? register.dateColumns
+      : register.dateColumns.slice(-4);
+  }, [register, selectedMonth]);
+
+  // ── CSV: all dates, grouped by month ──────────────────────────────────────
   const downloadCSV = () => {
     if (!register) return;
     const { course, division: div, dateColumns, students } = register;
-    const header = ['#', 'USN', 'Name',
-      ...dateColumns.map(c => `${c.label}${c.type === 'online' ? '(Online)' : ''}`),
-      'Present', 'Total', '%'
-    ];
-    const rows = students.map((s, i) => [
-      i + 1, s.usn || '', s.name,
-      ...dateColumns.map(c => s.attendance[c.key] || '-'),
-      s.totalPresent, s.totalClasses, `${s.percentage}%`
-    ]);
     const lines = [
       `MetricsEdu Attendance Register`,
-      `Course: ${course.code} - ${course.title}  Division: ${div || 'All'}`,
+      `Course: ${course.code} - ${course.title}  |  Division: ${div || 'All'}  |  Teacher: ${course.teacher}`,
       `Generated: ${new Date().toLocaleString('en-IN')}`,
-      '',
-      header.map(h => `"${h}"`).join(','),
-      ...rows.map(r => r.map(v => `"${v}"`).join(','))
+      ''
     ];
+
+    // Group columns by month
+    const months = [...new Map(dateColumns.map(c => [c.isoMonth, c.monthLabel])).entries()];
+    for (const [iso, label] of months) {
+      const cols = dateColumns.filter(c => c.isoMonth === iso);
+      lines.push(`"Month: ${label}"`);
+      const header = ['#', 'USN', 'Name',
+        ...cols.map(c => `${c.label}${c.timeSlot && c.timeSlot !== 'Online' ? ' ' + c.timeSlot : c.type === 'online' ? ' (Online)' : ''}`),
+        'Monthly Present', 'Monthly Total', 'Sem % (Overall)'
+      ];
+      lines.push(header.map(h => `"${h}"`).join(','));
+      students.forEach((s, i) => {
+        const monthPresent = cols.filter(c => s.attendance[c.key] === 'P').length;
+        lines.push([
+          i+1, s.usn||'', s.name,
+          ...cols.map(c => s.attendance[c.key] || '-'),
+          monthPresent, cols.length, `${s.percentage}%`
+        ].map(v => `"${v}"`).join(','));
+      });
+      // Class total row
+      lines.push([
+        'Class Total', '', '',
+        ...cols.map(c => c.totalPresent),
+        '', '', ''
+      ].map(v => `"${v}"`).join(','));
+      lines.push('');
+    }
+
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' }));
-    a.download = `register_${course.code}_${div || 'all'}.csv`;
+    a.download = `register_${course.code}_${div||'all'}.csv`;
     a.click();
   };
 
+  // ── PDF: one month per page ────────────────────────────────────────────────
   const downloadPDF = () => {
-    if (!register || !tableRef.current) return;
-    const { course, division: div } = register;
+    if (!register) return;
+    const { course, division: div, dateColumns, students } = register;
+    const months = [...new Map(dateColumns.map(c => [c.isoMonth, c.monthLabel])).entries()];
+
+    let body = '';
+    months.forEach(([iso, label], mi) => {
+      const cols = dateColumns.filter(c => c.isoMonth === iso);
+      const pageBreak = mi > 0 ? 'page-break-before:always;' : '';
+      body += `<div style="${pageBreak}padding-top:${mi>0?'8mm':'0'}">
+        <h2 style="font-size:13px;margin:0 0 2px">${course.code}: ${course.title} — Div ${div||'All'}</h2>
+        <p style="font-size:9px;color:#555;margin:0 0 6px">Month: <b>${label}</b> | Teacher: ${course.teacher} | Generated: ${new Date().toLocaleString('en-IN')}</p>
+        <table style="border-collapse:collapse;width:100%;font-size:9px">
+          <thead>
+            <tr style="background:#1e3a5f;color:#fff">
+              <th style="border:1px solid #bbb;padding:3px 5px;text-align:left">#</th>
+              <th style="border:1px solid #bbb;padding:3px 5px;text-align:left">USN</th>
+              <th style="border:1px solid #bbb;padding:3px 5px;text-align:left">Name</th>
+              ${cols.map(c => `<th style="border:1px solid #bbb;padding:3px 5px;text-align:center">${c.label}${c.type==='online'?' 🌐':''}<br><span style="font-weight:normal;font-size:8px">${c.timeSlot!=='Online'?c.timeSlot:''}</span></th>`).join('')}
+              <th style="border:1px solid #bbb;padding:3px 5px;text-align:center">P</th>
+              <th style="border:1px solid #bbb;padding:3px 5px;text-align:center">Total</th>
+              <th style="border:1px solid #bbb;padding:3px 5px;text-align:center">Sem%</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${students.map((s, i) => {
+              const mp = cols.filter(c => s.attendance[c.key]==='P').length;
+              const pctStyle = s.percentage >= 75 ? 'color:#16a34a' : s.percentage >= 60 ? 'color:#d97706' : 'color:#dc2626';
+              return `<tr style="${i%2===0?'background:#f8fafc':''}">
+                <td style="border:1px solid #bbb;padding:2px 4px">${i+1}</td>
+                <td style="border:1px solid #bbb;padding:2px 4px;font-family:monospace">${s.usn||''}</td>
+                <td style="border:1px solid #bbb;padding:2px 4px">${s.name}</td>
+                ${cols.map(c => {
+                  const v = s.attendance[c.key];
+                  const style = v==='P' ? 'color:#16a34a;font-weight:700' : v==='A' ? 'color:#dc2626' : 'color:#aaa';
+                  return `<td style="border:1px solid #bbb;padding:2px 4px;text-align:center;${style}">${v||'—'}</td>`;
+                }).join('')}
+                <td style="border:1px solid #bbb;padding:2px 4px;text-align:center;font-weight:700">${mp}</td>
+                <td style="border:1px solid #bbb;padding:2px 4px;text-align:center;color:#666">${cols.length}</td>
+                <td style="border:1px solid #bbb;padding:2px 4px;text-align:center;font-weight:700;${pctStyle}">${s.percentage}%</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+          <tfoot>
+            <tr style="background:#e2e8f0;font-weight:700">
+              <td colspan="3" style="border:1px solid #bbb;padding:2px 5px">Class Total</td>
+              ${cols.map(c => `<td style="border:1px solid #bbb;padding:2px 4px;text-align:center;color:#16a34a">${c.totalPresent}</td>`).join('')}
+              <td colspan="3" style="border:1px solid #bbb;padding:2px 4px;text-align:center">—</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>`;
+    });
+
     const w = window.open('', '_blank');
-    w.document.write(`<!DOCTYPE html><html><head><title>Attendance Register</title>
-      <style>
-        body{font-family:sans-serif;font-size:10px;margin:12mm}
-        h2{font-size:13px;margin:0 0 2px}p{font-size:9px;color:#555;margin:0 0 7px}
-        table{border-collapse:collapse;width:100%}
-        th,td{border:1px solid #bbb;padding:3px 5px;text-align:center;white-space:nowrap}
-        th{background:#1e3a5f;color:#fff;font-size:9px}
-        td:nth-child(1),td:nth-child(2),td:nth-child(3){text-align:left}
-        tfoot td{font-weight:700;background:#f8fafc}
-      </style></head><body>
-      <h2>Attendance Register — ${course.code}: ${course.title}</h2>
-      <p>Division: ${div || 'All'} | Teacher: ${course.teacher} | ${new Date().toLocaleString('en-IN')}</p>
-      ${tableRef.current.outerHTML}
-      </body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>Attendance Register — ${course.code}</title>
+      <style>body{font-family:sans-serif;margin:12mm}@media print{@page{margin:10mm}}</style>
+      </head><body>${body}</body></html>`);
     w.document.close();
     setTimeout(() => w.print(), 400);
   };
@@ -108,104 +178,104 @@ function AttendanceRegisterInline({ courseId, division, refreshKey }) {
     <div className="bg-[#071b34]/95 border border-[#133966] rounded-3xl p-5 shadow-xl space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <ClipboardList className="w-4 h-4 text-[#00C49F]" />
-          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Attendance Register</h2>
-          <span className="text-xs text-slate-400 font-normal">— date-wise record for this course</span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <ClipboardList className="w-4 h-4 text-[#00C49F] shrink-0" />
+          <span className="text-sm font-bold text-white uppercase tracking-wider">Attendance Register</span>
+          {register && <span className="text-xs text-slate-400">{register.students.length} students · {register.dateColumns.length} sessions total</span>}
         </div>
-        {register && (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">{register.students.length} students · {register.dateColumns.length} sessions</span>
-            <button onClick={downloadCSV}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 transition">
-              <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
-            </button>
-            <button onClick={downloadPDF}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">
-              <FileText className="w-3.5 h-3.5" /> PDF
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Month filter */}
+          {register?.availableMonths?.length > 0 && (
+            <select
+              value={selectedMonth}
+              onChange={e => setSelectedMonth(e.target.value)}
+              className="bg-[#040d1a] border border-[#133966] text-white text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#00a896]"
+            >
+              <option value="">Last 4 sessions</option>
+              {register.availableMonths.map(m => (
+                <option key={m.value} value={m.value}>{m.label}</option>
+              ))}
+            </select>
+          )}
+          {register && (
+            <>
+              <button onClick={downloadCSV}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 transition">
+                <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
+              </button>
+              <button onClick={downloadPDF}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">
+                <FileText className="w-3.5 h-3.5" /> PDF
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Loading */}
-      {loading && (
-        <div className="flex items-center justify-center gap-2 py-10 text-slate-400 text-xs">
-          <RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" /> Loading register…
-        </div>
+      {!selectedMonth && register?.dateColumns?.length > 4 && (
+        <p className="text-[11px] text-slate-500 -mt-1">Showing last 4 sessions. Select a month above to see all.</p>
       )}
 
-      {/* Error */}
-      {error && !loading && (
-        <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
-          <AlertCircle className="w-4 h-4 shrink-0" />{error}
-        </div>
-      )}
+      {loading && <div className="flex items-center justify-center gap-2 py-10 text-slate-400 text-xs"><RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" /> Loading…</div>}
+      {error && !loading && <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs"><AlertCircle className="w-4 h-4 shrink-0" />{error}</div>}
 
-      {/* Table */}
       {register && !loading && (
         register.students.length === 0 ? (
-          <div className="py-10 text-center text-slate-500 text-sm">
-            No attendance sessions recorded yet for this course.
-          </div>
+          <div className="py-10 text-center text-slate-500 text-sm">No attendance sessions recorded yet.</div>
         ) : (
           <div className="overflow-auto max-h-[60vh] rounded-xl border border-slate-800">
             <table ref={tableRef} className="text-xs w-full border-collapse">
               <thead className="sticky top-0 z-10">
                 <tr>
-                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2 text-left border-b border-r border-slate-700 sticky left-0 z-20">#</th>
-                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2 text-left border-b border-r border-slate-700 sticky left-6 z-20 min-w-[76px]">USN</th>
-                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2 text-left border-b border-r border-slate-700 sticky left-[106px] z-20 min-w-[120px]">Name</th>
-                  {register.dateColumns.map(col => (
+                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2.5 text-left border-b border-r border-slate-700 sticky left-0 z-20 w-8">#</th>
+                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2.5 text-left border-b border-r border-slate-700 sticky left-8 z-20 min-w-[76px]">USN</th>
+                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2.5 text-left border-b border-r border-slate-700 sticky left-[108px] z-20 min-w-[130px]">Name</th>
+                  {visibleCols.map(col => (
                     <th key={col.key}
-                      className={`bg-[#0a2540] px-2 py-2 border-b border-r border-slate-700 min-w-[58px] text-center ${col.type === 'online' ? 'text-blue-300' : 'text-[#00C49F]'}`}>
+                      className={`bg-[#0a2540] px-2 py-2.5 border-b border-r border-slate-700 min-w-[64px] text-center ${col.type==='online' ? 'text-blue-300' : 'text-[#00C49F]'}`}>
                       <div className="flex flex-col items-center gap-0.5">
-                        {col.type === 'online'
-                          ? <Wifi className="w-3 h-3 text-blue-400" />
-                          : <Camera className="w-3 h-3 text-[#00C49F]" />}
-                        <span className="text-[10px] font-semibold">{col.label}</span>
+                        {col.type==='online' ? <Wifi className="w-3 h-3 text-blue-400"/> : <Camera className="w-3 h-3 text-[#00C49F]"/>}
+                        <span className="font-semibold text-[11px]">{col.label}</span>
                         {col.timeSlot && col.timeSlot !== 'Online' && (
                           <span className="text-slate-500 font-normal text-[9px] leading-none">{col.timeSlot}</span>
                         )}
                       </div>
                     </th>
                   ))}
-                  <th className="bg-[#0a2540] text-amber-300 px-3 py-2 border-b border-r border-slate-700 min-w-[52px] text-center">P</th>
-                  <th className="bg-[#0a2540] text-amber-300 px-3 py-2 border-b border-r border-slate-700 min-w-[52px] text-center">Tot</th>
-                  <th className="bg-[#0a2540] text-amber-300 px-3 py-2 border-b border-slate-700 min-w-[52px] text-center">%</th>
+                  <th className="bg-[#0a2540] text-amber-300 px-2 py-2.5 border-b border-r border-slate-700 w-10 text-center">P</th>
+                  <th className="bg-[#0a2540] text-amber-300 px-2 py-2.5 border-b border-r border-slate-700 w-10 text-center">Tot</th>
+                  <th className="bg-[#0a2540] text-amber-300 px-2 py-2.5 border-b border-slate-700 w-12 text-center">%</th>
                 </tr>
               </thead>
               <tbody>
                 {register.students.map((s, i) => (
                   <tr key={s.id} className="border-b border-slate-800/60 hover:bg-white/[0.02]">
-                    <td className="px-3 py-1.5 text-slate-500 border-r border-slate-800 sticky left-0 bg-[#071b34]">{i+1}</td>
-                    <td className="px-3 py-1.5 text-slate-300 font-mono border-r border-slate-800 sticky left-6 bg-[#071b34]">{s.usn||'—'}</td>
-                    <td className="px-3 py-1.5 text-white font-medium border-r border-slate-800 sticky left-[106px] bg-[#071b34]">{s.name}</td>
-                    {register.dateColumns.map(col => {
+                    <td className="px-3 py-2 text-slate-500 border-r border-slate-800 sticky left-0 bg-[#071b34]">{i+1}</td>
+                    <td className="px-3 py-2 text-slate-300 font-mono text-[11px] border-r border-slate-800 sticky left-8 bg-[#071b34]">{s.usn||'—'}</td>
+                    <td className="px-3 py-2 text-white font-medium border-r border-slate-800 sticky left-[108px] bg-[#071b34]">{s.name}</td>
+                    {visibleCols.map(col => {
                       const v = s.attendance[col.key];
                       return (
-                        <td key={col.key} className="px-2 py-1.5 text-center border-r border-slate-800">
+                        <td key={col.key} className="px-2 py-2 text-center border-r border-slate-800">
                           {v==='P' ? <span className="text-emerald-400 font-bold">P</span>
                             : v==='A' ? <span className="text-rose-400">A</span>
                             : <span className="text-slate-600">—</span>}
                         </td>
                       );
                     })}
-                    <td className="px-3 py-1.5 text-center font-semibold text-white border-r border-slate-800">{s.totalPresent}</td>
-                    <td className="px-3 py-1.5 text-center text-slate-400 border-r border-slate-800">{s.totalClasses}</td>
-                    <td className={`px-3 py-1.5 text-center font-bold ${pctColor(s.percentage)}`}>{s.percentage}%</td>
+                    <td className="px-2 py-2 text-center font-bold text-white border-r border-slate-800">{s.totalPresent}</td>
+                    <td className="px-2 py-2 text-center text-slate-400 border-r border-slate-800">{s.totalClasses}</td>
+                    <td className={`px-2 py-2 text-center font-bold ${pctColor(s.percentage)}`}>{s.percentage}%</td>
                   </tr>
                 ))}
               </tbody>
               <tfoot className="sticky bottom-0">
                 <tr className="bg-[#0a2540] border-t-2 border-slate-600">
-                  <td colSpan={3} className="px-3 py-1.5 text-slate-300 font-semibold text-left border-r border-slate-700 sticky left-0 bg-[#0a2540]">Class Total</td>
-                  {register.dateColumns.map(col => (
-                    <td key={col.key} className="px-2 py-1.5 text-center text-emerald-400 font-bold border-r border-slate-700">
-                      {col.totalPresent}
-                    </td>
+                  <td colSpan={3} className="px-3 py-2 text-slate-300 font-semibold text-left border-r border-slate-700 sticky left-0 bg-[#0a2540]">Class Total</td>
+                  {visibleCols.map(col => (
+                    <td key={col.key} className="px-2 py-2 text-center text-emerald-400 font-bold border-r border-slate-700">{col.totalPresent}</td>
                   ))}
-                  <td colSpan={3} className="px-3 py-1.5 text-center text-amber-300 font-bold">—</td>
+                  <td colSpan={3} className="px-2 py-2 text-center text-amber-300 font-bold">—</td>
                 </tr>
               </tfoot>
             </table>

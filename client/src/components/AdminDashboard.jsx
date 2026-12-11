@@ -4,11 +4,12 @@ import {
   BarChart3, CheckCircle2, XCircle, Plus, Sparkles, RefreshCw, Eye,
   Calendar, Clock, LayoutGrid, UserPlus, Lock, Unlock, ArrowRight, Trash2, Edit3,
   FileText, FileSpreadsheet, Download, Camera, UserCheck, ChevronRight,
-  Building2, Layers, Tag, AlertTriangle, Megaphone, Award
+  Building2, Layers, Tag, AlertTriangle, Megaphone, Award, ClipboardList
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
-const TimetableTable = React.lazy(() => import('./TimetableTable'));
-const FacultyTrackerPage = React.lazy(() => import('./FacultyTrackerPage'));
+const TimetableTable       = React.lazy(() => import('./TimetableTable'));
+const FacultyTrackerPage   = React.lazy(() => import('./FacultyTrackerPage'));
+const AdminAttendanceRegister = React.lazy(() => import('./AdminAttendanceRegister'));
 const AcademicHub = React.lazy(() => import('./AcademicHub'));
 const MarksOverviewPage = React.lazy(() => import('./MarksOverviewPage'));
 const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
@@ -2027,6 +2028,12 @@ export default function AdminDashboard({ user }) {
 
       {(activePage === 'marks' || activePage === 'marks-overview') && (
         <MarksOverviewPage user={user} isAdmin={true} />
+      )}
+
+      {activePage === 'attendance-registers' && (
+        <React.Suspense fallback={<div className="py-16 flex items-center justify-center gap-2 text-slate-400 text-sm"><RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]"/>Loading…</div>}>
+          <AdminAttendanceRegister user={user} />
+        </React.Suspense>
       )}
 
       {['calendar', 'announcements'].includes(activePage) && (

@@ -244,11 +244,26 @@ export const api = {
   },
   analyzeClassroomDeepFace: (formData, signal) => request('/attendance/deepface-analyze', { method: 'POST', body: formData, signal }),
   submitClassroomAttendance: (formData) => request('/attendance/process-photo', { method: 'POST', body: formData }),
-  getAttendanceRegister: (courseId, division) => {
-    const q = division ? `?division=${encodeURIComponent(division)}` : '';
-    return request(`/attendance/register/${courseId}${q}`);
+  getAttendanceRegister: (courseId, division, month) => {
+    const q = new URLSearchParams([
+      division ? ['division', division] : null,
+      month    ? ['month', month]       : null
+    ].filter(Boolean)).toString();
+    return request(`/attendance/register/${courseId}${q ? '?' + q : ''}`);
   },
   getStudentAttendanceSummary: (studentId) => request(`/attendance/student/${studentId}/summary`),
+  // Admin register
+  getAdminRegisterCourses: (params = {}) => {
+    const q = new URLSearchParams(Object.entries(params).filter(([,v]) => v)).toString();
+    return request(`/attendance/admin/register-courses${q ? '?' + q : ''}`);
+  },
+  getAdminAttendanceRegister: (courseId, division, month) => {
+    const q = new URLSearchParams([
+      division ? ['division', division] : null,
+      month    ? ['month', month]       : null
+    ].filter(Boolean)).toString();
+    return request(`/attendance/admin/register/${courseId}${q ? '?' + q : ''}`);
+  },
   learnDescriptor: (studentId, descriptor) => request('/student/learn-descriptor', {
     method: 'POST',
     body: JSON.stringify({ studentId, descriptor })

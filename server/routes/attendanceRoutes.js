@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const attendanceController = require('../controllers/attendanceController');
-const { requireAuth, isTeacher } = require('../middleware/auth');
+const { requireAuth, isTeacher, isAdmin } = require('../middleware/auth');
 const { uploadClassroom } = require('../middleware/upload');
 
 // Teacher routes
@@ -18,10 +18,14 @@ router.get('/session/:sessionId/export-csv', requireAuth, attendanceController.e
 // Check if attendance window is open for a specific course right now
 router.get('/window-check/:courseId', requireAuth, isTeacher, attendanceController.checkWindowForCourse);
 
-// Full semester/year attendance register (classroom + online sessions)
+// Full semester/year attendance register — teacher sees only own courses+division
 router.get('/register/:courseId', requireAuth, isTeacher, attendanceController.getAttendanceRegister);
 
 // Per-student attendance summary (teacher/admin marks overview)
 router.get('/student/:studentId/summary', requireAuth, isTeacher, attendanceController.getStudentAttendanceSummary);
+
+// Admin routes
+router.get('/admin/register-courses', requireAuth, isAdmin, attendanceController.getAdminRegisterCourses);
+router.get('/admin/register/:courseId', requireAuth, isAdmin, attendanceController.getAttendanceRegister);
 
 module.exports = router;

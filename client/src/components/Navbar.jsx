@@ -217,6 +217,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
         { id: 'courses', label: 'Department Courses', desc: 'Curriculum & subject codes', icon: BookOpen, color: 'text-amber-400 bg-amber-500/15 border-amber-500/30' },
         { id: 'users', label: 'User Directory', desc: 'Students, teachers & credentials', icon: UserCheck, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
         { id: 'marks-overview', label: 'Marks Analytics', desc: 'Student standings & stats', icon: TrendingUp, color: 'text-pink-400 bg-pink-500/15 border-pink-500/30' },
+        { id: 'attendance-registers', label: 'Attendance Registers', desc: 'Sem/div/sub date-wise registers', icon: ClipboardList, color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30' },
         { id: 'calendar', label: 'Academic Calendar', desc: 'Campus events & holidays', icon: Calendar, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' }
       ];
     }
