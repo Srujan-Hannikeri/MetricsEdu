@@ -126,6 +126,7 @@ export async function loadFaceModels() {
         Promise.all([
           faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
           faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+          faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
           faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
         ]),
         new Promise((_, r) => setTimeout(() => r(new Error('model load timeout')), 25000))
@@ -136,10 +137,11 @@ export async function loadFaceModels() {
       await Promise.all([
         faceapi.nets.ssdMobilenetv1.loadFromUri(CDN),
         faceapi.nets.tinyFaceDetector.loadFromUri(CDN),
+        faceapi.nets.faceLandmark68Net.loadFromUri(CDN),
         faceapi.nets.faceRecognitionNet.loadFromUri(CDN),
       ]);
     }
-    console.info('[AI Vision] face-api models loaded (SSD + TinyFace + Recognition)');
+    console.info('[AI Vision] face-api models loaded (SSD + TinyFace + Landmarks + Recognition)');
   })().catch(err => { faceApiLoadPromise = null; throw err; });
   return faceApiLoadPromise;
 }
@@ -234,7 +236,7 @@ export async function detectStudentFace(imageOrVideoElement) {
     await loadFaceModels();
     const det = await faceapi
       .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 1 }))
-      .withFaceLandmarks(false)
+      .withFaceLandmarks()
       .withFaceDescriptor();
     if (!det) return null;
 
@@ -277,7 +279,7 @@ async function getStudentDescriptors(student) {
       const img = await loadImage(student.profileImage, 8000);
       const d = await faceapi
         .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4, maxResults: 1 }))
-        .withFaceLandmarks(false)
+        .withFaceLandmarks()
         .withFaceDescriptor();
       if (hasValid128D(d?.descriptor)) descs.push(Array.from(d.descriptor));
     } catch {}
@@ -381,7 +383,7 @@ export async function detectClassroomFaces(
   // SSD with descriptor extraction — returns box + 128D per face, one shot
   let rawDetections = await faceapi
     .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4, maxResults: 50 }))
-    .withFaceLandmarks(false)
+    .withFaceLandmarks()
     .withFaceDescriptors();
 
   console.info(`[AI Vision] SSD primary: ${rawDetections.length} face(s)`);
@@ -390,7 +392,7 @@ export async function detectClassroomFaces(
   if (rawDetections.length === 0) {
     rawDetections = await faceapi
       .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }))
-      .withFaceLandmarks(false)
+      .withFaceLandmarks()
       .withFaceDescriptors();
     console.info(`[AI Vision] TinyFace fallback: ${rawDetections.length} face(s)`);
   }
@@ -399,7 +401,7 @@ export async function detectClassroomFaces(
   if (rawDetections.length === 0) {
     rawDetections = await faceapi
       .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.2, maxResults: 50 }))
-      .withFaceLandmarks(false)
+      .withFaceLandmarks()
       .withFaceDescriptors();
     console.info(`[AI Vision] SSD low-threshold retry: ${rawDetections.length} face(s)`);
   }
