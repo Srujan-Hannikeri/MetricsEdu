@@ -18,4 +18,7 @@ router.get('/session/:sessionId/export-csv', requireAuth, attendanceController.e
 // Check if attendance window is open for a specific course right now
 router.get('/window-check/:courseId', requireAuth, isTeacher, attendanceController.checkWindowForCourse);
 
+// Full semester/year attendance register (classroom + online sessions)
+router.get('/register/:courseId', requireAuth, isTeacher, attendanceController.getAttendanceRegister);
+
 module.exports = router;

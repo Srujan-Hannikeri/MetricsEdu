@@ -651,6 +651,138 @@ exports.checkWindowForCourse = async (req, res) => {
   }
 };
 
+// ─── Attendance Register (full semester/year view) ───────────────────────────
+// Aggregates all classroom + online sessions for a course into a student × date matrix.
+exports.getAttendanceRegister = async (req, res) => {
+  try {
+    const { courseId } = req.params;
+    const { division } = req.query;
+    const tenantAdminId = getTenantAdminId(req.user);
+    if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership required.' });
+
+    const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
+    const courseFilter = {
+      _id: courseId,
+      createdByAdmin: tenantAdminId,
+      institutionType: getInstitutionTypeFilter(actorType)
+    };
+    if (req.user.role === 'teacher') courseFilter.teacher = req.user._id;
+    const course = await Course.findOne(courseFilter)
+      .select('code title branch semester standard pucYear pucDept section teacher')
+      .populate('teacher', 'name')
+      .lean();
+    if (!course) return res.status(404).json({ success: false, message: 'Course not found.' });
+
+    const div = String(division || course.section || '').toUpperCase();
+
+    // Fetch all classroom sessions for this course + division
+    const sessionQuery = { course: courseId };
+    if (div) sessionQuery.division = div;
+    const sessions = await AttendanceSession.find(sessionQuery)
+      .select('sessionDate timeSlot division records totalPresent totalEnrolled')
+      .lean();
+
+    // Fetch all online class sessions for this course
+    const OnlineClass = require('../models/OnlineClass');
+    const onlineSessions = await OnlineClass.find({ course: courseId, status: { $in: ['active', 'ended'] } })
+      .select('startedAt endedAt attendees division courseTitle')
+      .lean();
+
+    // Build roster — all students who appear in any session record
+    const studentMap = new Map(); // id → { name, usn }
+    for (const s of sessions) {
+      for (const r of (s.records || [])) {
+        const sid = r.student?.toString();
+        if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: r.name || '', usn: r.usn || '' });
+      }
+    }
+    // Also add attendees from online sessions
+    for (const os of onlineSessions) {
+      for (const a of (os.attendees || [])) {
+        const sid = a.student?.toString();
+        if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: '', usn: '' });
+      }
+    }
+
+    // Build date columns — one per session, sorted ascending
+    // Classroom sessions
+    const dateColumns = sessions.map(s => ({
+      key: s._id.toString(),
+      date: new Date(s.sessionDate),
+      label: new Date(s.sessionDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }),
+      timeSlot: s.timeSlot || '',
+      type: 'classroom',
+      totalPresent: s.totalPresent || 0,
+      totalEnrolled: s.totalEnrolled || 0
+    }));
+    // Online sessions
+    for (const os of onlineSessions) {
+      const d = new Date(os.startedAt || os.endedAt);
+      dateColumns.push({
+        key: os._id.toString(),
+        date: d,
+        label: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }),
+        timeSlot: 'Online',
+        type: 'online',
+        totalPresent: (os.attendees || []).filter(a => a.attendedEightyPercent).length,
+        totalEnrolled: (os.attendees || []).length
+      });
+    }
+    dateColumns.sort((a, b) => a.date - b.date);
+
+    // Build attendance matrix: studentId → { [sessionKey]: 'P' | 'A' | '-' }
+    const matrix = {};
+    for (const [sid] of studentMap) matrix[sid] = {};
+
+    for (const s of sessions) {
+      const key = s._id.toString();
+      for (const r of (s.records || [])) {
+        const sid = r.student?.toString();
+        if (sid) matrix[sid] = matrix[sid] || {};
+        if (sid) matrix[sid][key] = r.status === 'Present' ? 'P' : 'A';
+      }
+    }
+    for (const os of onlineSessions) {
+      const key = os._id.toString();
+      for (const a of (os.attendees || [])) {
+        const sid = a.student?.toString();
+        if (sid) matrix[sid] = matrix[sid] || {};
+        if (sid) matrix[sid][key] = a.attendedEightyPercent ? 'P' : 'A';
+      }
+    }
+
+    // Build student rows with totals
+    const students = [];
+    for (const [sid, info] of studentMap) {
+      const row = matrix[sid] || {};
+      const totalClasses  = dateColumns.length;
+      const totalPresent  = Object.values(row).filter(v => v === 'P').length;
+      const percentage    = totalClasses > 0 ? Math.round((totalPresent / totalClasses) * 100) : 0;
+      students.push({
+        id: sid,
+        name: info.name,
+        usn:  info.usn,
+        attendance: row,
+        totalPresent,
+        totalClasses,
+        percentage
+      });
+    }
+    students.sort((a, b) => (a.usn || a.name).localeCompare(b.usn || b.name));
+
+    return res.json({
+      success: true,
+      course: { id: course._id, code: course.code, title: course.title, teacher: course.teacher?.name || '' },
+      division: div,
+      dateColumns,
+      students
+    });
+  } catch (error) {
+    console.error('getAttendanceRegister error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 // Real-Time DeepFace API Classroom Analysis
 exports.analyzeClassroomDeepFace = async (req, res) => {
   try {

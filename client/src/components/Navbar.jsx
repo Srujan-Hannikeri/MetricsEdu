@@ -5,7 +5,7 @@ import { compressProfilePhoto } from '../utils/imageUtils';
 import { 
   ShieldCheck, GraduationCap, School, LogOut, Sparkles, UserCheck, 
   X, Mail, User, BookOpen, CheckCircle2, ChevronRight, Clock, Bug,
-  Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Users, Pencil, LoaderCircle
+  Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Users, Pencil, LoaderCircle, ClipboardList
 } from 'lucide-react';
 
 // Live clock hook
@@ -194,7 +194,8 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
         { id: 'calendar', label: 'Academic Calendar', desc: 'Events & holidays schedule', icon: Calendar, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
         { id: 'announcements', label: 'Announcements', desc: 'Campus bulletins & alerts', icon: Megaphone, color: 'text-yellow-400 bg-yellow-500/15 border-yellow-500/30' },
         { id: 'materials', label: 'Study Materials', desc: 'Upload notes & syllabi', icon: BookOpen, color: 'text-teal-400 bg-teal-500/15 border-teal-500/30' },
-        { id: 'history', label: 'Attendance Sessions', desc: 'Past logs & PDF / CSV export', icon: Clock, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' }
+        { id: 'history', label: 'Attendance Sessions', desc: 'Past logs & PDF / CSV export', icon: Clock, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
+        { id: 'register', label: 'Attendance Register', desc: 'Full semester register with CSV & PDF', icon: ClipboardList, color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30' }
       ];
     } else if (user?.role === 'student') {
       return [

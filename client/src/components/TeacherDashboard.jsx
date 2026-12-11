@@ -3,7 +3,7 @@ import {
   Camera, Upload, CheckCircle2, XCircle, AlertCircle, Users,
   Sparkles, Download, RefreshCw, Eye, BookOpen, Clock, FileSpreadsheet,
   FileText, Calendar, Lock, Unlock, UserCheck, ShieldCheck, Info, ChevronRight, Megaphone,
-  Award, TrendingUp, Video
+  Award, TrendingUp, Video, ClipboardList, Wifi, Save
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { downloadAttendance } from '../utils/exportUtils';
@@ -14,6 +14,7 @@ const TeacherMarksEntry = React.lazy(() => import('./TeacherMarksEntry'));
 const MarksOverviewPage = React.lazy(() => import('./MarksOverviewPage'));
 const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
 const OnlineClassRoom = React.lazy(() => import('./OnlineClassRoom'));
+const AttendanceRegisterPage = React.lazy(() => import('./AttendanceRegisterPage'));
 
 const TIME_SLOTS = [
   '08:30 AM - 09:25 AM', '09:25 AM - 10:20 AM', '10:50 AM - 11:45 AM',
@@ -429,8 +430,19 @@ export default function TeacherDashboard({ user }) {
       else if (imageFile)                        formData.append('classroomPhoto',    imageFile);
       else if (isSamplePhoto && imagePreview)    formData.append('samplePhotoUrl',    imagePreview);
 
-      if (detectionResults?.detections)
-        formData.append('detections',      JSON.stringify(detectionResults.detections));
+      if (detectionResults?.detections) {
+        // Strip descriptor arrays before sending — server only needs box/isMatch/student/confidence.
+        // Descriptors are 128-float arrays that can be 50KB+ for a full class — removing them
+        // cuts the POST body by ~90% and is the main cause of slow saves.
+        const slimDetections = detectionResults.detections.map(d => ({
+          faceIndex: d.faceIndex,
+          box:       d.box,
+          isMatch:   d.isMatch,
+          student:   d.student ? { _id: d.student._id || d.student.id, name: d.student.name, usn: d.student.usn } : null,
+          confidence: d.confidence
+        }));
+        formData.append('detections', JSON.stringify(slimDetections));
+      }
       formData.append('manualOverrides',   JSON.stringify(studentStatusMap));
 
       const res = await api.submitClassroomAttendance(formData);
@@ -438,6 +450,66 @@ export default function TeacherDashboard({ user }) {
       setSuccessBanner(`Attendance saved! ${res.session.totalPresent}/${res.session.totalEnrolled} present.`);
       loadPastSessions();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      // ── Background face learning ──────────────────────────────────────────
+      // For each student who was manually overridden to Present but had NO
+      // face match (or was matched to wrong box), extract a descriptor from
+      // the classroom photo and add it as a new variant — trains the system
+      // for future scans. Runs entirely in the background, never blocks save.
+      try {
+        const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
+        const detections = detectionResults?.detections || [];
+
+        // Find students who were overridden to Present
+        const overriddenPresent = Object.entries(overriddenMap)
+          .filter(([, wasOverridden]) => wasOverridden)
+          .map(([sid]) => sid)
+          .filter(sid => studentStatusMap[sid] === 'Present');
+
+        // Load the classroom image for descriptor extraction
+        let classroomImg = null;
+        if (imagePreview) {
+          try {
+            classroomImg = new Image();
+            classroomImg.crossOrigin = 'anonymous';
+            classroomImg.src = imagePreview;
+            await new Promise((res, rej) => {
+              const t = setTimeout(() => rej(new Error('timeout')), 10000);
+              classroomImg.onload = () => { clearTimeout(t); res(); };
+              classroomImg.onerror = () => { clearTimeout(t); rej(); };
+            });
+          } catch { classroomImg = null; }
+        }
+
+        if (classroomImg && overriddenPresent.length > 0) {
+          for (const sid of overriddenPresent) {
+            // Find the best face box to use for this student:
+            // 1. A detection already matched to this student
+            // 2. An unmatched face box (if only one unrecognized face, it must be them)
+            const matched = detections.find(d => d.isMatch && (d.student?._id || d.student?.id || d.student)?.toString() === sid);
+            const unmatched = detections.filter(d => !d.isMatch);
+            const box = matched?.box || (unmatched.length === 1 ? unmatched[0].box : null);
+
+            if (!box) continue; // Can't pinpoint which face region to use
+
+            const descriptor = await extractDescriptorFromRegion(classroomImg, box);
+            if (!descriptor) continue;
+
+            try {
+              const result = await api.learnDescriptor(sid, descriptor);
+              if (result.learned) {
+                invalidateStudentCache(sid);
+                console.info(`[Face Learning] Learned new variant for student ${sid} (total: ${result.variantCount})`);
+              }
+            } catch (learningErr) {
+              console.warn('[Face Learning] Could not save descriptor:', learningErr.message);
+            }
+          }
+        }
+      } catch (learningErr) {
+        // Learning errors must never surface to the teacher — save already succeeded
+        console.warn('[Face Learning] Background learning failed silently:', learningErr.message);
+      }
     } catch (e) { alert('Failed to save: ' + e.message); }
     finally { setSavingAttendance(false); }
   };
@@ -913,6 +985,28 @@ export default function TeacherDashboard({ user }) {
                   })}
                 </div>
               )}
+
+              {/* ── Save button after the student list ── */}
+              {!loadingStudents && students.length > 0 && (
+                <div className="mt-5 flex items-center justify-between gap-3 pt-4 border-t border-[#133966]">
+                  <div className="text-xs text-slate-400">
+                    <span className="text-[#00C49F] font-bold">{presentCount}</span> present ·{' '}
+                    <span className="text-rose-400 font-bold">{students.length - presentCount}</span> absent ·{' '}
+                    <span className={attendanceRate >= 75 ? 'text-[#00C49F] font-bold' : 'text-amber-400 font-bold'}>{attendanceRate}%</span>
+                  </div>
+                  <button
+                    onClick={handleSaveAttendance}
+                    disabled={savingAttendance || !isWindowOpen}
+                    className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black uppercase transition-all ${isWindowOpen
+                      ? 'bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] shadow-lg hover:opacity-95 active:scale-95'
+                      : 'bg-[#133966] text-slate-500 cursor-not-allowed'} disabled:opacity-50`}
+                  >
+                    {savingAttendance
+                      ? <><RefreshCw className="w-4 h-4 animate-spin" /> Saving…</>
+                      : <><Save className="w-4 h-4" /> Save Attendance</>}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1137,6 +1231,22 @@ export default function TeacherDashboard({ user }) {
       {activeTab === 'calendar' && <AcademicHub user={user} page="calendar" />}
       {activeTab === 'announcements' && <AcademicHub user={user} page="announcements" />}
       {activeTab === 'materials' && <AcademicHub user={user} page="materials" />}
+
+      {/* ====================================================================
+          TAB: ATTENDANCE REGISTER
+      ==================================================================== */}
+      {activeTab === 'register' && (
+        <div className="bg-[#071b34]/95 border border-[#133966] rounded-3xl p-4 sm:p-6 shadow-xl">
+          <div className="flex items-center gap-2 mb-5">
+            <ClipboardList className="w-5 h-5 text-[#00C49F]" />
+            <h2 className="text-base font-bold text-white">Attendance Register</h2>
+            <span className="text-xs text-slate-400 font-normal">— full semester / year view with CSV &amp; PDF export</span>
+          </div>
+          <React.Suspense fallback={<div className="py-16 text-center text-slate-400 text-sm flex items-center justify-center gap-2"><RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" />Loading register…</div>}>
+            <AttendanceRegisterPage courses={courses} user={user} />
+          </React.Suspense>
+        </div>
+      )}
 
       {/* Photo lightbox */}
       {previewPhotoModal && (

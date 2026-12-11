@@ -694,6 +694,52 @@ function roundBox(b) {
   return { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
 }
 
+// Extract a 128D descriptor from an image element cropped to a specific box region.
+// Used by the dashboard to learn from manually-overridden faces.
+export async function extractDescriptorFromRegion(imageElement, box) {
+  try {
+    await loadFaceModels();
+    const iw = imageElement.naturalWidth  || imageElement.width  || 800;
+    const ih = imageElement.naturalHeight || imageElement.height || 600;
+    // Crop with 20% padding
+    const pad = 0.20;
+    const sx  = Math.max(0, Math.floor(box.x - box.width  * pad));
+    const sy  = Math.max(0, Math.floor(box.y - box.height * pad));
+    const sw  = Math.min(iw - sx, Math.ceil(box.width  * (1 + 2 * pad)));
+    const sh  = Math.min(ih - sy, Math.ceil(box.height * (1 + 2 * pad)));
+    const crop = document.createElement('canvas');
+    crop.width = 224; crop.height = 224;
+    const ctx = crop.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(imageElement, sx, sy, sw, sh, 0, 0, 224, 224);
+    const det = await faceapi
+      .detectSingleFace(crop, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.1, maxResults: 1 }))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+    if (hasValid128D(det?.descriptor)) return Array.from(det.descriptor);
+    // Fallback: use TinyFace on the crop
+    const det2 = await faceapi
+      .detectSingleFace(crop, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.1 }))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+    return hasValid128D(det2?.descriptor) ? Array.from(det2.descriptor) : null;
+  } catch (err) {
+    console.warn('[AI Vision] extractDescriptorFromRegion failed:', err.message);
+    return null;
+  }
+}
+
+// Invalidate cached descriptors for a specific student so the next scan
+// re-fetches their updated variants from the server.
+export function invalidateStudentCache(studentId) {
+  for (const key of studentDescriptorCache.keys()) {
+    if (key.startsWith(studentId + ':')) studentDescriptorCache.delete(key);
+  }
+  for (const key of studentHumanDescriptorCache.keys()) {
+    if (key.startsWith(studentId + ':')) studentHumanDescriptorCache.delete(key);
+  }
+}
+
 // ── Canvas drawing ─────────────────────────────────────────────────────────────
 
 export function drawClassroomCanvas(canvas, image, detections) {

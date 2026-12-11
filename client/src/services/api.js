@@ -244,6 +244,14 @@ export const api = {
   },
   analyzeClassroomDeepFace: (formData, signal) => request('/attendance/deepface-analyze', { method: 'POST', body: formData, signal }),
   submitClassroomAttendance: (formData) => request('/attendance/process-photo', { method: 'POST', body: formData }),
+  getAttendanceRegister: (courseId, division) => {
+    const q = division ? `?division=${encodeURIComponent(division)}` : '';
+    return request(`/attendance/register/${courseId}${q}`);
+  },
+  learnDescriptor: (studentId, descriptor) => request('/student/learn-descriptor', {
+    method: 'POST',
+    body: JSON.stringify({ studentId, descriptor })
+  }),
   getTeacherSessions: (filters = {}) => {
     const params = new URLSearchParams();
     if (filters.courseId) params.append('courseId', filters.courseId);

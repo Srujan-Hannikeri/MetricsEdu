@@ -7,6 +7,77 @@ const deepfaceService = require('../services/deepfaceService');
 const emailService = require('../services/emailService');
 const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 
+// Teacher-triggered descriptor learning: appends a new 128D variant extracted from
+// a classroom photo to a student's faceDescriptorVariants. Called after a manual
+// override so the system recognises that face pose in future scans.
+exports.learnDescriptor = async (req, res) => {
+  try {
+    if (!['teacher', 'admin'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Only teachers can submit face learning data.' });
+    }
+
+    const { studentId, descriptor } = req.body;
+    if (!studentId) return res.status(400).json({ success: false, message: 'studentId is required.' });
+
+    // Parse and validate the 128D descriptor
+    let parsed = [];
+    try { parsed = typeof descriptor === 'string' ? JSON.parse(descriptor) : descriptor; } catch {}
+    if (!Array.isArray(parsed) || parsed.length !== 128) {
+      return res.status(400).json({ success: false, message: 'descriptor must be a 128-element array.' });
+    }
+    parsed = parsed.map(Number);
+    if (!parsed.every(Number.isFinite)) {
+      return res.status(400).json({ success: false, message: 'descriptor contains non-numeric values.' });
+    }
+
+    // Verify student belongs to the same institution as the teacher
+    const { getTenantAdminId } = require('../config/institutions');
+    const tenantAdminId = getTenantAdminId(req.user);
+    const student = await User.findOne({
+      _id: studentId,
+      role: 'student',
+      ...(tenantAdminId ? { createdByAdmin: tenantAdminId } : {})
+    }).select('faceDescriptorVariants faceDescriptor faceRegistered name').lean();
+
+    if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
+
+    // Compute Euclidean distance to deduplicate: only add if sufficiently different
+    // from every existing stored variant (threshold 0.08 — same as matching margin)
+    const existing = [
+      ...(student.faceDescriptorVariants || []),
+      ...(student.faceDescriptor?.length === 128 ? [student.faceDescriptor] : [])
+    ];
+    const isDuplicate = existing.some(v => {
+      if (!Array.isArray(v) || v.length !== 128) return false;
+      let s = 0;
+      for (let i = 0; i < 128; i++) { const d = parsed[i] - v[i]; s += d * d; }
+      return Math.sqrt(s) < 0.08;
+    });
+
+    if (isDuplicate) {
+      return res.json({ success: true, learned: false, message: 'Descriptor already represented in stored variants.' });
+    }
+
+    // Cap variants at 10 — drop the oldest if over limit
+    const MAX_VARIANTS = 10;
+    const currentVariants = student.faceDescriptorVariants || [];
+    const updatedVariants = currentVariants.length >= MAX_VARIANTS
+      ? [...currentVariants.slice(currentVariants.length - (MAX_VARIANTS - 1)), parsed]
+      : [...currentVariants, parsed];
+
+    await User.updateOne(
+      { _id: studentId },
+      { $set: { faceDescriptorVariants: updatedVariants, faceRegistered: true } }
+    );
+
+    console.info(`[Face Learning] Added variant for student ${studentId} (${student.name}). Total variants: ${updatedVariants.length}`);
+    return res.json({ success: true, learned: true, variantCount: updatedVariants.length });
+  } catch (error) {
+    console.error('learnDescriptor error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 // Register or Update Student Face Profile (128D neural descriptor + optional DeepFace embedding)
 exports.registerFace = async (req, res) => {
   try {
