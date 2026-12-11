@@ -404,13 +404,33 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   let rawDetections = [];
 
-  // TinyFaceDetector is better for small, distant, or dense classroom faces.
+  // SSD is the primary group-photo detector. It consistently returns the correct
+  // number of people in the bundled classroom images; TinyFace is only used as
+  // a fallback for small/distant faces.
   try {
-    for (const inputSize of [160, 224, 320, 416, 608]) {
+    const ssdDetections = await faceapi
+      .detectAllFaces(analysisCanvas, new faceapi.SsdMobilenetv1Options({
+        minConfidence: 0.35,
+        maxResults: 100
+      }));
+    for (const det of ssdDetections || []) {
+      const box = getDetectorBox(det);
+      if (!box) continue;
+      rawDetections.push({
+        descriptor: null,
+        detection: { box, score: getDetectorScore(det) }
+      });
+    }
+  } catch (ssdError) {
+    console.warn('[AI Vision] SSD detector failed:', ssdError.message);
+  }
+
+  if (rawDetections.length === 0) {
+    try {
       const tinyDetections = await faceapi
         .detectAllFaces(analysisCanvas, new faceapi.TinyFaceDetectorOptions({
-          inputSize,
-          scoreThreshold: 0.01
+          inputSize: 416,
+          scoreThreshold: 0.35
         }));
       for (const det of tinyDetections || []) {
         const box = getDetectorBox(det);
@@ -420,9 +440,9 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
           detection: { box, score: getDetectorScore(det) }
         });
       }
+    } catch (tinyError) {
+      console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);
     }
-  } catch (tinyError) {
-    console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);
   }
 
   // Native browser detection is available in modern Chrome/Edge and is especially
@@ -567,39 +587,49 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   // Filter out non-face false positives (e.g. tiny artifacts or extreme aspect ratios)
   const scaleX = sourceWidth / analysisCanvas.width;
   const scaleY = sourceHeight / analysisCanvas.height;
-  const detections = [];
+  const accepted = [];
   for (const det of rawDetections || []) {
     if (!det?.detection?.box) continue;
     const b = det.detection.box;
     const ratio = b.width / Math.max(1, b.height);
     const sourceBoxWidth = b.width * scaleX;
     const sourceBoxHeight = b.height * scaleY;
-    if (sourceBoxWidth < 12 || sourceBoxHeight < 12 || ratio < 0.45 || ratio > 1.65) {
+    if (sourceBoxWidth < 48 || sourceBoxHeight < 48 || ratio < 0.55 || ratio > 1.45) {
       continue;
     }
+    const score = getDetectorScore(det);
+    if (score > 0 && score < 0.35) continue;
     const normalizedBox = {
       x: b.x * scaleX,
       y: b.y * scaleY,
       width: sourceBoxWidth,
       height: sourceBoxHeight
     };
-    const centerX = normalizedBox.x + normalizedBox.width / 2;
-    const centerY = normalizedBox.y + normalizedBox.height / 2;
-    const duplicate = detections.some(existing => {
-      const existingBox = existing.detection.box;
-      const existingX = existingBox.x + existingBox.width / 2;
-      const existingY = existingBox.y + existingBox.height / 2;
-      const distance = Math.hypot(centerX - existingX, centerY - existingY);
-      return distance < Math.max(normalizedBox.width, existingBox.width) * 0.35;
-    });
-    if (duplicate) continue;
-    detections.push({
+    accepted.push({
       descriptor: det.descriptor,
       detection: {
         box: normalizedBox,
-        score: det.detection.score
+        score
       }
     });
+  }
+
+  // IoU non-maximum suppression removes overlapping crops from the same face.
+  accepted.sort((a, b) => (b.detection.score || 0) - (a.detection.score || 0));
+  const detections = [];
+  for (const candidate of accepted) {
+    const box = candidate.detection.box;
+    const overlapped = detections.some(existing => {
+      const other = existing.detection.box;
+      const x1 = Math.max(box.x, other.x);
+      const y1 = Math.max(box.y, other.y);
+      const x2 = Math.min(box.x + box.width, other.x + other.width);
+      const y2 = Math.min(box.y + box.height, other.y + other.height);
+      const intersection = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      const union = box.width * box.height + other.width * other.height - intersection;
+      return union > 0 && intersection / union > 0.30;
+    });
+    if (!overlapped) detections.push(candidate);
   }
 
   if (!detections || detections.length === 0) {
@@ -650,7 +680,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (!faceDesc || !detections[i]?.detection?.box) continue;
     const box = detections[i].detection.box;
     const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
-    const faceThreshold = isSmallOrBlurred ? 0.62 : 0.56;
+    const faceThreshold = isSmallOrBlurred ? 0.56 : 0.50;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -665,6 +695,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const best = faceCandidates[0];
     const secondBest = faceCandidates[1];
     if (!best || best.dist > faceThreshold) continue;
+    if (secondBest && best.dist + 0.04 > secondBest.dist) continue;
 
     for (const cand of faceCandidates) {
       if (cand.dist <= faceThreshold) {
