@@ -154,6 +154,10 @@ const userSchema = new mongoose.Schema({
     type: [Number], // 128-dimensional embedding from facial recognition net
     default: []
   },
+  faceDescriptorVariants: {
+    type: [[Number]],
+    default: []
+  },
   faceRegisteredAt: {
     type: Date
   },
@@ -208,6 +212,7 @@ userSchema.methods.toSafeObject = function () {
   const obj = this.toObject();
   delete obj.password;
   delete obj.faceDescriptor;
+  delete obj.faceDescriptorVariants;
   delete obj.faceppToken;
   delete obj.resetPasswordOTP;
   delete obj.resetPasswordExpires;

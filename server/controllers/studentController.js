@@ -11,7 +11,7 @@ const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 exports.registerFace = async (req, res) => {
   try {
     const studentId = req.user._id;
-    const { faceDescriptor, facePhotoBase64 } = req.body;
+    const { faceDescriptor, faceDescriptorVariants, facePhotoBase64 } = req.body;
     let profileImagePath = req.body.profileImageUrl || '';
     let confidenceScore = 98;
 
@@ -39,6 +39,21 @@ exports.registerFace = async (req, res) => {
       parsedDescriptor = faceDescriptor;
     }
 
+    let parsedVariants = [];
+    if (typeof faceDescriptorVariants === 'string' && faceDescriptorVariants.trim()) {
+      try {
+        parsedVariants = JSON.parse(faceDescriptorVariants);
+      } catch {
+        parsedVariants = [];
+      }
+    } else if (Array.isArray(faceDescriptorVariants)) {
+      parsedVariants = faceDescriptorVariants;
+    }
+    parsedVariants = parsedVariants
+      .filter(descriptor => Array.isArray(descriptor) && descriptor.length === 128)
+      .map(descriptor => descriptor.map(Number))
+      .filter(descriptor => descriptor.every(Number.isFinite));
+
     // If no descriptor was sent and DeepFace Python API is online, extract 512D embedding
     if ((!parsedDescriptor || parsedDescriptor.length === 0)) {
       const photoInput = req.file?.buffer || facePhotoBase64 || profileImagePath;
@@ -54,6 +69,7 @@ exports.registerFace = async (req, res) => {
     const updateFields = {
       faceRegistered: true,
       faceDescriptor: parsedDescriptor,
+      faceDescriptorVariants: parsedVariants,
       faceRegisteredAt: new Date(),
       photoUpdateRequired: false,
       lastConfidenceScore: confidenceScore

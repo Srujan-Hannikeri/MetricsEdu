@@ -112,6 +112,9 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
           throw new Error('No face detected. Choose a clear, front-facing photo.');
         }
         formData.append('faceDescriptor', JSON.stringify(detection.descriptor));
+        if (Array.isArray(detection.descriptorVariants)) {
+          formData.append('faceDescriptorVariants', JSON.stringify(detection.descriptorVariants));
+        }
         formData.append('facePhoto', uploadFile);
         response = await api.registerStudentFace(formData);
       } else if (['student', 'teacher', 'admin'].includes(user?.role)) {

@@ -132,7 +132,8 @@ export async function detectStudentFace(imageOrVideoElement) {
 
     if (!det) return null;
 
-    let descriptor = Array.from(det.descriptor);
+    const variants = [Array.from(det.descriptor)];
+    let descriptor = variants[0];
     try {
       const w = el.naturalWidth || el.width || 224;
       const h = el.naturalHeight || el.height || 224;
@@ -148,7 +149,9 @@ export async function detectStudentFace(imageOrVideoElement) {
         .withFaceLandmarks(false)
         .withFaceDescriptor();
       if (flipDet?.descriptor?.length === descriptor.length) {
-        descriptor = descriptor.map((value, index) => (value + flipDet.descriptor[index]) / 2);
+        const flipDescriptor = Array.from(flipDet.descriptor);
+        variants.push(flipDescriptor);
+        descriptor = descriptor.map((value, index) => (value + flipDescriptor[index]) / 2);
       }
     } catch {
       // The original descriptor is sufficient when augmentation fails.
@@ -158,6 +161,7 @@ export async function detectStudentFace(imageOrVideoElement) {
       success: true,
       engine: 'DeepFace Vision',
       descriptor,
+      descriptorVariants: variants,
       box: {
         x: Math.round(det.detection.box.x),
         y: Math.round(det.detection.box.y),
@@ -218,16 +222,28 @@ async function extractMultiViewDescriptors(img) {
 }
 
 async function getStudentDescriptors(student) {
-  if (hasValidDescriptor(student.faceDescriptor)) {
-    return [student.faceDescriptor];
-  }
   const sid = student._id?.toString() || student.usn;
   const cacheKey = `${sid}:${student.profileImage || ''}`;
   if (studentDescriptorCache.has(cacheKey)) {
     return studentDescriptorCache.get(cacheKey);
   }
+
+  const descriptors = [];
+  if (hasValidDescriptor(student.faceDescriptor)) {
+    descriptors.push(Array.from(student.faceDescriptor));
+  }
+  if (Array.isArray(student.faceDescriptorVariants)) {
+    for (const variant of student.faceDescriptorVariants) {
+      if (hasValidDescriptor(variant) && !descriptors.some(existing =>
+        calculateEuclideanDistance(existing, variant) < 0.001
+      )) descriptors.push(Array.from(variant));
+    }
+  }
+
   if (!student.profileImage || student.profileImage.includes('logo.jpg')) {
-    return null;
+    const result = descriptors.length > 0 ? descriptors : null;
+    cacheStudentDescriptors(cacheKey, result);
+    return result;
   }
   try {
     let img = new Image();
@@ -268,7 +284,12 @@ async function getStudentDescriptors(student) {
       });
     }
     const descs = await extractMultiViewDescriptors(img);
-    const result = descs.length > 0 ? descs : null;
+    for (const desc of descs) {
+      if (hasValidDescriptor(desc) && !descriptors.some(existing =>
+        calculateEuclideanDistance(existing, desc) < 0.001
+      )) descriptors.push(desc);
+    }
+    const result = descriptors.length > 0 ? descriptors : null;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     cacheStudentDescriptors(cacheKey, result);
     return result;
@@ -680,7 +701,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (!faceDesc || !detections[i]?.detection?.box) continue;
     const box = detections[i].detection.box;
     const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
-    const faceThreshold = isSmallOrBlurred ? 0.56 : 0.50;
+    const faceThreshold = isSmallOrBlurred ? 0.50 : 0.44;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -695,7 +716,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const best = faceCandidates[0];
     const secondBest = faceCandidates[1];
     if (!best || best.dist > faceThreshold) continue;
-    if (secondBest && best.dist + 0.04 > secondBest.dist) continue;
+    if (secondBest && best.dist + 0.07 >= secondBest.dist) continue;
 
     for (const cand of faceCandidates) {
       if (cand.dist <= faceThreshold) {
