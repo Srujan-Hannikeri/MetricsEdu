@@ -157,6 +157,39 @@ export async function detectStudentFace(imageOrVideoElement) {
       // The original descriptor is sufficient when augmentation fails.
     }
 
+    try {
+      const box = det.detection?.box;
+      if (box?.width > 0 && box?.height > 0) {
+        const w = el.naturalWidth || el.width || 224;
+        const h = el.naturalHeight || el.height || 224;
+        const padX = box.width * 0.28;
+        const padY = box.height * 0.28;
+        const sx = Math.max(0, Math.floor(box.x - padX));
+        const sy = Math.max(0, Math.floor(box.y - padY));
+        const sw = Math.min(w - sx, Math.ceil(box.width + padX * 2));
+        const sh = Math.min(h - sy, Math.ceil(box.height + padY * 2));
+        const crop = document.createElement('canvas');
+        crop.width = 224;
+        crop.height = 224;
+        const ctx = crop.getContext('2d', { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(el, sx, sy, sw, sh, 0, 0, 224, 224);
+        const cropDet = await faceapi
+          .detectSingleFace(crop, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25, maxResults: 1 }))
+          .withFaceLandmarks(false)
+          .withFaceDescriptor();
+        if (hasValidDescriptor(cropDet?.descriptor)) {
+          const cropDescriptor = Array.from(cropDet.descriptor);
+          variants.push(cropDescriptor);
+          const average = descriptor.map((value, index) => (value + cropDescriptor[index]) / 2);
+          descriptor = average;
+        }
+      }
+    } catch {
+      // The full-image descriptor remains available when face crop augmentation fails.
+    }
+
     return {
       success: true,
       engine: 'DeepFace Vision',
@@ -337,7 +370,13 @@ async function getRefinedFaceDescriptor(targetImg, det) {
       .detectSingleFace(cropCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.20 }))
       .withFaceLandmarks(false)
       .withFaceDescriptor();
-    return refined ? refined.descriptor : det.descriptor;
+    if (refined) return refined.descriptor;
+
+    const ssdRefined = await faceapi
+      .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
+      .withFaceLandmarks(false)
+      .withFaceDescriptor();
+    return ssdRefined?.descriptor || det.descriptor;
   } catch {
     return det.descriptor;
   }
@@ -701,7 +740,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (!faceDesc || !detections[i]?.detection?.box) continue;
     const box = detections[i].detection.box;
     const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
-    const faceThreshold = isSmallOrBlurred ? 0.50 : 0.44;
+    const faceThreshold = isSmallOrBlurred ? 0.64 : 0.58;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -716,15 +755,11 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const best = faceCandidates[0];
     const secondBest = faceCandidates[1];
     if (!best || best.dist > faceThreshold) continue;
-    if (secondBest && best.dist + 0.07 >= secondBest.dist) continue;
 
-    for (const cand of faceCandidates) {
-      if (cand.dist <= faceThreshold) {
-        pairs.push(cand);
-      } else {
-        break;
-      }
-    }
+    // Do not treat a close pair of people as a match unless the chosen student
+    // is measurably closer than every alternative.
+    if (secondBest && best.dist + 0.035 >= secondBest.dist) continue;
+    pairs.push(best);
   }
 
   pairs.sort((a, b) => a.dist - b.dist);
