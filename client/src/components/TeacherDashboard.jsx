@@ -377,7 +377,11 @@ export default function TeacherDashboard({ user }) {
       } else if (result.totalFaces === 0) {
         setSuccessBanner('⚠️ No human face detected in the photo. All students remain Absent.');
       } else if (result.matchedCount === 0) {
-        setSuccessBanner('⚠️ Face(s) detected, but none match any student enrolled in this class roster. 0 students marked Present.');
+        if ((result.registeredProfileCount || 0) === 0) {
+          setSuccessBanner('⚠️ Faces detected, but no enrolled student has a registered profile photo or face descriptor. Re-register profile photos to enable recognition.');
+        } else {
+          setSuccessBanner('⚠️ Faces detected, but the matches were not reliable enough to name. 0 students marked Present.');
+        }
       } else {
         setSuccessBanner(`✓ AI Vision recognized ${result.matchedCount} out of ${result.totalFaces} face(s) in the photo!`);
       }

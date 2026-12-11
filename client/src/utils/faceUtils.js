@@ -266,7 +266,10 @@ async function extractMultiViewDescriptors(img) {
 
 async function getStudentDescriptors(student) {
   const sid = student._id?.toString() || student.usn;
-  const cacheKey = `${sid}:${student.profileImage || ''}`;
+  const variantCount = Array.isArray(student.faceDescriptorVariants)
+    ? student.faceDescriptorVariants.length
+    : 0;
+  const cacheKey = `${sid}:${student.profileImage || ''}:${variantCount}`;
   if (studentDescriptorCache.has(cacheKey)) {
     return studentDescriptorCache.get(cacheKey);
   }
@@ -687,7 +690,6 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       continue;
     }
     const score = getDetectorScore(det);
-    if (score > 0 && score < 0.35) continue;
     const normalizedBox = {
       x: b.x * scaleX,
       y: b.y * scaleY,
@@ -716,7 +718,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       const y2 = Math.min(box.y + box.height, other.y + other.height);
       const intersection = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
       const union = box.width * box.height + other.width * other.height - intersection;
-      return union > 0 && intersection / union > 0.30;
+      return union > 0 && intersection / union > 0.18;
     });
     if (!overlapped) detections.push(candidate);
   }
@@ -735,6 +737,10 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   // Extract/resolve multi-view 128D descriptors for all enrolled students with registered photos
   const studentsWithDescriptors = [];
+  const registeredProfileCount = enrolledStudents.filter(student =>
+    student?.faceRegistered === true ||
+    (hasValidDescriptor(student?.faceDescriptor) && student.profileImage)
+  ).length;
   const batchSize = 10;
   for (let i = 0; i < enrolledStudents.length; i += batchSize) {
     const batch = enrolledStudents.slice(i, i + batchSize);
@@ -769,10 +775,10 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
     // Very distant faces cannot be identified reliably. They remain visible,
     // but are not assigned to a student name.
-    if (faceSize < 64) continue;
+    if (faceSize < 48) continue;
 
-    const faceThreshold = faceSize < 110 ? 0.56 : faceSize < 160 ? 0.58 : 0.60;
-    const ambiguityMargin = faceSize < 110 ? 0.055 : 0.035;
+    const faceThreshold = faceSize < 110 ? 0.58 : faceSize < 160 ? 0.60 : 0.62;
+    const ambiguityMargin = faceSize < 110 ? 0.06 : 0.04;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -848,6 +854,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     detections: results,
     matchedCount: matchedStudentIds.size,
     totalFaces: results.length,
+    registeredProfileCount,
+    enrolledProfileCount: enrolledStudents.length,
     noFaceDetected: false
   };
   } catch (error) {
