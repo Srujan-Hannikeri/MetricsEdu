@@ -16,6 +16,10 @@ function cacheStudentDescriptors(key, descriptors) {
     const oldestKey = studentDescriptorCache.keys().next().value;
     if (oldestKey) studentDescriptorCache.delete(oldestKey);
   }
+
+  function hasValidDescriptor(value) {
+    return Array.isArray(value) && value.length === 128 && value.every(item => Number.isFinite(item));
+  }
   studentDescriptorCache.set(key, descriptors);
 }
 
@@ -24,10 +28,13 @@ export async function loadFaceModels() {
   modelsLoadPromise = (async () => {
     const MODEL_URL = '/models';
     try {
-      await Promise.all([
+      await Promise.race([
+        Promise.all([
         faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
         faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
         faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+        ]),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Local face models timed out')), 20000))
       ]);
     } catch (err) {
       console.warn('[AI Vision] Local /models load failed, trying CDN:', err.message);
@@ -155,7 +162,7 @@ async function extractMultiViewDescriptors(img) {
 }
 
 async function getStudentDescriptors(student) {
-  if (Array.isArray(student.faceDescriptor) && student.faceDescriptor.length === 128) {
+  if (hasValidDescriptor(student.faceDescriptor)) {
     return [student.faceDescriptor];
   }
   const sid = student._id?.toString() || student.usn;
@@ -171,8 +178,15 @@ async function getStudentDescriptors(student) {
     img.crossOrigin = 'anonymous';
     img.src = student.profileImage;
     await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = reject;
+      const timeoutId = setTimeout(() => reject(new Error('Profile photo timed out')), 8000);
+      img.onload = () => {
+        clearTimeout(timeoutId);
+        resolve();
+      };
+      img.onerror = () => {
+        clearTimeout(timeoutId);
+        reject(new Error('Profile photo could not be loaded'));
+      };
     });
     const descs = await extractMultiViewDescriptors(img);
     const result = descs.length > 0 ? descs : null;
@@ -226,6 +240,7 @@ async function getRefinedFaceDescriptor(targetImg, det) {
 export async function detectClassroomFaces(photoParam, enrolledStudents = [], courseId = null, division = null, imageElement = null, timeSlot = null) {
   // Run recognition locally so classroom scanning does not wait for a cold DeepFace server.
   // This avoids duplicate network analysis and keeps the 128D browser flow responsive.
+  try {
   await loadFaceModels();
 
   let targetImg = imageElement;
@@ -241,8 +256,15 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     }
     if (!targetImg.complete) {
       await new Promise((resolve, reject) => {
-        targetImg.onload = resolve;
-        targetImg.onerror = reject;
+        const timeoutId = setTimeout(() => reject(new Error('The classroom photo took too long to load')), 15000);
+        targetImg.onload = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+        targetImg.onerror = () => {
+          clearTimeout(timeoutId);
+          reject(new Error('The classroom photo could not be loaded'));
+        };
       });
     }
   }
@@ -269,18 +291,26 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   // Filter out non-face false positives (e.g. tiny artifacts or extreme aspect ratios)
   const scaleX = sourceWidth / analysisCanvas.width;
   const scaleY = sourceHeight / analysisCanvas.height;
-  const detections = (rawDetections || []).filter(det => {
+  const detections = (rawDetections || []).flatMap(det => {
     const b = det.detection.box;
     const ratio = b.width / Math.max(1, b.height);
     const sourceBoxWidth = b.width * scaleX;
     const sourceBoxHeight = b.height * scaleY;
-    det.detection.box = {
-      x: b.x * scaleX,
-      y: b.y * scaleY,
-      width: sourceBoxWidth,
-      height: sourceBoxHeight
-    };
-    return sourceBoxWidth >= 12 && sourceBoxHeight >= 12 && ratio >= 0.45 && ratio <= 1.65;
+    if (sourceBoxWidth < 12 || sourceBoxHeight < 12 || ratio < 0.45 || ratio > 1.65) {
+      return [];
+    }
+    return [{
+      descriptor: det.descriptor,
+      detection: {
+        box: {
+          x: b.x * scaleX,
+          y: b.y * scaleY,
+          width: sourceBoxWidth,
+          height: sourceBoxHeight
+        },
+        score: det.detection.score
+      }
+    }];
   });
 
   if (!detections || detections.length === 0) {
@@ -394,6 +424,20 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     totalFaces: results.length,
     noFaceDetected: false
   };
+  } catch (error) {
+    console.error('[AI Vision] Group face scan failed:', error);
+    return {
+      success: false,
+      engine: 'AI Vision',
+      detections: [],
+      matchedCount: 0,
+      totalFaces: 0,
+      noFaceDetected: true,
+      message: error?.message
+        ? `Face scan could not run: ${error.message}`
+        : 'Face scan could not run in this browser.'
+    };
+  }
 }
 
 /**
