@@ -72,38 +72,45 @@ async function represent(imageInput, options = {}) {
   const base64Img = toBase64Image(imageInput);
   if (!base64Img) return null;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(`${DEEPFACE_API_URL}/represent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        img: base64Img,
-        model_name: options.model_name || DEFAULT_MODEL,
-        detector_backend: options.detector_backend || DEFAULT_DETECTOR,
-        enforce_detection: false
-      })
-    });
-    clearTimeout(timer);
-    if (!response.ok) return null;
-    const data = await response.json();
-    const results = Array.isArray(data) ? data : (data.results || []);
-    return results.map(item => ({
-      embedding: item.embedding || [],
-      facial_area: {
-        x: item.facial_area?.x ?? item.facial_area?.left ?? 0,
-        y: item.facial_area?.y ?? item.facial_area?.top ?? 0,
-        w: item.facial_area?.w ?? item.facial_area?.width ?? 60,
-        h: item.facial_area?.h ?? item.facial_area?.height ?? 60
-      },
-      face_confidence: item.face_confidence ?? 0.98
-    }));
-  } catch {
-    clearTimeout(timer);
-    return null;
+  const configuredBackend = options.detector_backend || DEFAULT_DETECTOR;
+  const backends = [...new Set([configuredBackend, 'retinaface', 'scrfd', 'ssd', 'mtcnn', 'opencv'])];
+
+  for (const backend of backends) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(`${DEEPFACE_API_URL}/represent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          img: base64Img,
+          model_name: options.model_name || DEFAULT_MODEL,
+          detector_backend: backend,
+          enforce_detection: false
+        })
+      });
+      clearTimeout(timer);
+      if (!response.ok) continue;
+      const data = await response.json();
+      const results = Array.isArray(data) ? data : (data.results || []);
+      if (results.length === 0) continue;
+      return results.map(item => ({
+        embedding: item.embedding || [],
+        facial_area: {
+          x: item.facial_area?.x ?? item.facial_area?.left ?? 0,
+          y: item.facial_area?.y ?? item.facial_area?.top ?? 0,
+          w: item.facial_area?.w ?? item.facial_area?.width ?? 60,
+          h: item.facial_area?.h ?? item.facial_area?.height ?? 60
+        },
+        face_confidence: item.face_confidence ?? 0.98
+      }));
+    } catch {
+      clearTimeout(timer);
+    }
   }
+
+  return [];
 }
 
 async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = {}) {

@@ -19,7 +19,14 @@ function cacheStudentDescriptors(key, descriptors) {
   }
 
   function hasValidDescriptor(value) {
-    return Array.isArray(value) && value.length === 128 && value.every(item => Number.isFinite(item));
+    if (!Array.isArray(value) && !(value instanceof Float32Array)) return false;
+    if (value.length !== 128) return false;
+    let total = 0;
+    for (const item of value) {
+      if (!Number.isFinite(item)) return false;
+      total += Math.abs(item);
+    }
+    return total > 0.001;
   }
   studentDescriptorCache.set(key, descriptors);
 }
@@ -323,11 +330,11 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   // TinyFaceDetector is better for small, distant, or dense classroom faces.
   try {
-    for (const inputSize of [416, 608]) {
+    for (const inputSize of [160, 224, 320, 416, 608]) {
       const tinyDetections = await faceapi
         .detectAllFaces(analysisCanvas, new faceapi.TinyFaceDetectorOptions({
           inputSize,
-          scoreThreshold: 0.08
+          scoreThreshold: 0.01
         }))
         .withFaceLandmarks(false)
         .withFaceDescriptors();
@@ -335,7 +342,6 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         descriptor: det.descriptor,
         detection: det.detection
       })));
-      if (rawDetections.length >= 3) break;
     }
   } catch (tinyError) {
     console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);

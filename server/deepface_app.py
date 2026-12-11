@@ -89,12 +89,27 @@ def represent_endpoint():
         return jsonify({"error": "Invalid image payload.", "results": []}), 400
 
     try:
-        representations = DeepFace.represent(
-            img_path=temp_path,
-            model_name=model_name,
-            detector_backend=detector_backend,
-            enforce_detection=enforce_detection
-        )
+        backends = list(dict.fromkeys([
+            detector_backend,
+            "retinaface",
+            "scrfd",
+            "ssd",
+            "mtcnn",
+            "opencv",
+        ]))
+        representations = []
+        for backend in backends:
+            try:
+                representations = DeepFace.represent(
+                    img_path=temp_path,
+                    model_name=model_name,
+                    detector_backend=backend,
+                    enforce_detection=False
+                )
+                if representations:
+                    break
+            except Exception as backend_error:
+                print(f"[DeepFace API] Detector '{backend}' failed: {backend_error}")
         results = []
         for rep in representations:
             area = rep.get("facial_area", {})
