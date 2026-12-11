@@ -651,7 +651,93 @@ exports.checkWindowForCourse = async (req, res) => {
   }
 };
 
-// ─── Attendance Register (full semester/year view) ───────────────────────────
+// ─── Per-student attendance summary (for teacher/admin marks overview) ───────
+// Returns attendance % per course for a single student.
+exports.getStudentAttendanceSummary = async (req, res) => {
+  try {
+    const { studentId } = req.params;
+    const tenantAdminId = getTenantAdminId(req.user);
+    if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership required.' });
+
+    // Verify the student belongs to this institution
+    const student = await User.findOne({ _id: studentId, role: 'student', createdByAdmin: tenantAdminId })
+      .select('name usn branch semester section division standard pucYear institutionType')
+      .lean();
+    if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
+
+    // All classroom sessions that contain this student
+    const sessions = await AttendanceSession.find({
+      'records.student': studentId,
+      course: { $exists: true }
+    })
+      .select('course sessionDate records.student records.status')
+      .populate('course', 'code title')
+      .lean();
+
+    // Aggregate by course
+    const byCourse = new Map();
+    for (const session of sessions) {
+      const cid  = session.course?._id?.toString();
+      if (!cid) continue;
+      if (!byCourse.has(cid)) {
+        byCourse.set(cid, {
+          courseId:  cid,
+          code:  session.course?.code  || '',
+          title: session.course?.title || '',
+          held:  0,
+          present: 0
+        });
+      }
+      const rec = session.records?.find(r => r.student?.toString() === studentId);
+      if (rec) {
+        byCourse.get(cid).held++;
+        if (rec.status === 'Present') byCourse.get(cid).present++;
+      }
+    }
+
+    // Also include online class attendance
+    const OnlineClass = require('../models/OnlineClass');
+    const onlineClasses = await OnlineClass.find({
+      'attendees.student': studentId,
+      status: { $in: ['active', 'ended'] }
+    }).select('course courseCode courseTitle attendees').lean();
+
+    for (const oc of onlineClasses) {
+      const cid = oc.course?.toString();
+      if (!cid) continue;
+      if (!byCourse.has(cid)) {
+        byCourse.set(cid, { courseId: cid, code: oc.courseCode || '', title: oc.courseTitle || '', held: 0, present: 0 });
+      }
+      const att = oc.attendees?.find(a => a.student?.toString() === studentId);
+      if (att) {
+        byCourse.get(cid).held++;
+        if (att.attendedEightyPercent) byCourse.get(cid).present++;
+      }
+    }
+
+    const courses = Array.from(byCourse.values()).map(c => ({
+      ...c,
+      absent:     c.held - c.present,
+      percentage: c.held > 0 ? Math.round((c.present / c.held) * 100) : null
+    }));
+
+    const totalHeld    = courses.reduce((s, c) => s + c.held, 0);
+    const totalPresent = courses.reduce((s, c) => s + c.present, 0);
+    const overall      = totalHeld > 0 ? Math.round((totalPresent / totalHeld) * 100) : null;
+
+    return res.json({
+      success: true,
+      student: { id: studentId, name: student.name, usn: student.usn },
+      courses,
+      overall,
+      totalHeld,
+      totalPresent
+    });
+  } catch (error) {
+    console.error('getStudentAttendanceSummary error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
 // Aggregates all classroom + online sessions for a course into a student × date matrix.
 exports.getAttendanceRegister = async (req, res) => {
   try {

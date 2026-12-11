@@ -34,6 +34,8 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
   });
 
   const [activeStudentForAnalytics, setActiveStudentForAnalytics] = useState(null);
+  // Map of studentId → overall attendance %
+  const [attendanceSummaries, setAttendanceSummaries] = useState({});
 
   // Institution config for admins (branches, standards, etc.)
   const [branches, setBranches] = useState([]);
@@ -84,6 +86,18 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
       const res = await api.getMarksOverview(params);
       if (res.success) {
         setOverviewData(res);
+        // Fetch attendance summaries for all students in background
+        if (res.students?.length > 0) {
+          const summaries = {};
+          await Promise.all(res.students.map(async s => {
+            if (!s.studentId) return;
+            try {
+              const att = await api.getStudentAttendanceSummary(s.studentId);
+              if (att.success) summaries[s.studentId] = att.overall;
+            } catch {}
+          }));
+          setAttendanceSummaries(summaries);
+        }
       }
     } catch (err) {
       console.error('Failed to load marks overview:', err);
@@ -381,6 +395,7 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
                   <th className="p-3 w-24 text-center">Tests Taken</th>
                   <th className="p-3 w-32 text-center">Average %</th>
                   <th className="p-3 w-24 text-center">Grade</th>
+                  <th className="p-3 w-28 text-center">Attendance</th>
                   <th className="p-3">Recent Assessments</th>
                   <th className="p-3 w-32 text-center">Action</th>
                 </tr>
@@ -395,7 +410,7 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
                     <td className="p-3">
                       <button
                         type="button"
-                        onClick={() => setActiveStudentForAnalytics(s)}
+                        onClick={() => setActiveStudentForAnalytics({ ...s, attendancePct: attendanceSummaries[s.studentId] })}
                         className="text-left group flex items-center gap-2.5"
                         title="Click to view full marks history and graphs"
                       >
@@ -456,6 +471,23 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
                       </span>
                     </td>
 
+                    {/* Attendance % column */}
+                    <td className="p-3 text-center">
+                      {attendanceSummaries[s.studentId] !== undefined ? (() => {
+                        const pct = attendanceSummaries[s.studentId];
+                        if (pct === null) return <span className="text-slate-500 text-[11px]">—</span>;
+                        const color = pct >= 75 ? 'text-emerald-400' : pct >= 60 ? 'text-amber-400' : 'text-rose-400';
+                        const bg    = pct >= 75 ? 'bg-emerald-500/10 border-emerald-500/30' : pct >= 60 ? 'bg-amber-500/10 border-amber-500/30' : 'bg-rose-500/10 border-rose-500/30';
+                        return (
+                          <span className={`px-2 py-0.5 rounded-md text-xs font-bold border ${bg} ${color}`}>
+                            {pct}%
+                          </span>
+                        );
+                      })() : (
+                        <span className="text-slate-600 text-[10px]">…</span>
+                      )}
+                    </td>
+
                     <td className="p-3">
                       <div className="flex items-center gap-1.5 flex-wrap max-w-xs">
                         {(s.recentMarks || []).slice(0, 3).map((m, mIdx) => (
@@ -486,7 +518,9 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
                     <td className="p-3 text-center">
                       <button
                         type="button"
-                        onClick={() => setActiveStudentForAnalytics(s)}
+                      <button
+                        type="button"
+                        onClick={() => setActiveStudentForAnalytics({ ...s, attendancePct: attendanceSummaries[s.studentId] })}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#00a896]/20 to-[#00C49F]/20 hover:from-[#00a896] hover:to-[#00C49F] text-[#00C49F] hover:text-[#040d1a] border border-[#00a896]/40 text-xs font-bold transition shadow-sm"
                       >
                         <TrendingUp className="w-3.5 h-3.5" />

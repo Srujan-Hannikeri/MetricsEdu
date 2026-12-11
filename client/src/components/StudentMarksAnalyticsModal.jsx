@@ -21,15 +21,38 @@ export default function StudentMarksAnalyticsModal({ studentId, studentInfo, onC
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [data, setData] = useState(null);
-  const [activeTab, setActiveTab] = useState('analytics'); // 'analytics' | 'history'
+  const [activeTab, setActiveTab] = useState('analytics'); // 'analytics' | 'history' | 'attendance'
   const [selectedHoverPoint, setSelectedHoverPoint] = useState(null);
   const [historySearch, setHistorySearch] = useState('');
   const [historySubjectFilter, setHistorySubjectFilter] = useState('ALL');
+
+  // Attendance data
+  const [attendanceData, setAttendanceData] = useState(null);
+  const [attendanceLoading, setAttendanceLoading] = useState(false);
 
   useEffect(() => {
     if (!studentId) return;
     loadStudentHistory();
   }, [studentId]);
+
+  // Load attendance when that tab is first opened
+  useEffect(() => {
+    if (activeTab === 'attendance' && studentId && !attendanceData && !attendanceLoading) {
+      loadAttendance();
+    }
+  }, [activeTab, studentId]);
+
+  const loadAttendance = async () => {
+    setAttendanceLoading(true);
+    try {
+      const res = await api.getStudentAttendanceSummary(studentId);
+      if (res.success) setAttendanceData(res);
+    } catch (err) {
+      console.warn('Could not load attendance:', err.message);
+    } finally {
+      setAttendanceLoading(false);
+    }
+  };
 
   const loadStudentHistory = async () => {
     setLoading(true);
@@ -240,6 +263,24 @@ export default function StudentMarksAnalyticsModal({ studentId, studentInfo, onC
           >
             <FileText className="w-4 h-4" />
             Full Marks History ({allMarks.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('attendance')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition ${
+              activeTab === 'attendance'
+                ? 'bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-bold shadow'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Calendar className="w-4 h-4" />
+            Attendance
+            {studentInfo?.attendancePct !== undefined && studentInfo.attendancePct !== null && (
+              <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                studentInfo.attendancePct >= 75 ? 'bg-emerald-500/20 text-emerald-300' :
+                studentInfo.attendancePct >= 60 ? 'bg-amber-500/20 text-amber-300' :
+                'bg-rose-500/20 text-rose-300'
+              }`}>{studentInfo.attendancePct}%</span>
+            )}
           </button>
         </div>
 
@@ -670,6 +711,95 @@ export default function StudentMarksAnalyticsModal({ studentId, studentInfo, onC
                 </div>
               )}
             </>
+          )}
+
+          {/* ── Attendance Tab ─────────────────────────────────────────── */}
+          {activeTab === 'attendance' && (
+            <div className="space-y-4">
+              {attendanceLoading ? (
+                <div className="py-16 flex flex-col items-center gap-3 text-slate-400">
+                  <div className="w-8 h-8 border-4 border-[#00C49F] border-t-transparent rounded-full animate-spin" />
+                  <p className="text-sm">Loading attendance data…</p>
+                </div>
+              ) : !attendanceData ? (
+                <div className="py-16 text-center text-slate-500 text-sm">
+                  No attendance records found for this student.
+                </div>
+              ) : (
+                <>
+                  {/* Overall summary */}
+                  <div className="grid grid-cols-3 gap-3">
+                    {[
+                      { label: 'Overall Attendance', value: attendanceData.overall !== null ? `${attendanceData.overall}%` : '—',
+                        color: attendanceData.overall >= 75 ? 'text-emerald-400' : attendanceData.overall >= 60 ? 'text-amber-400' : 'text-rose-400' },
+                      { label: 'Classes Present', value: attendanceData.totalPresent, color: 'text-[#00C49F]' },
+                      { label: 'Total Classes', value: attendanceData.totalHeld, color: 'text-slate-300' }
+                    ].map(c => (
+                      <div key={c.label} className="p-4 rounded-2xl bg-[#0b2444] border border-[#133966] text-center">
+                        <div className={`text-2xl font-extrabold ${c.color}`}>{c.value}</div>
+                        <div className="text-[11px] text-slate-400 mt-1">{c.label}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Per-subject breakdown */}
+                  <div className="rounded-2xl border border-[#133966] overflow-hidden">
+                    <div className="px-4 py-3 bg-[#0b2444] border-b border-[#133966]">
+                      <h4 className="text-xs font-bold text-white">Subject-wise Attendance</h4>
+                    </div>
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="bg-[#05152a] text-slate-400 border-b border-[#133966]">
+                          <th className="p-3 text-left">Subject</th>
+                          <th className="p-3 text-center w-20">Present</th>
+                          <th className="p-3 text-center w-20">Total</th>
+                          <th className="p-3 text-center w-28">Attendance %</th>
+                          <th className="p-3 text-center w-20">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#133966]/60">
+                        {attendanceData.courses.length === 0 ? (
+                          <tr><td colSpan={5} className="p-6 text-center text-slate-500">No subject records yet.</td></tr>
+                        ) : attendanceData.courses.map(c => {
+                          const pct = c.percentage;
+                          const pctColor = pct === null ? 'text-slate-500' : pct >= 75 ? 'text-emerald-400' : pct >= 60 ? 'text-amber-400' : 'text-rose-400';
+                          const barColor = pct === null ? 'bg-slate-700' : pct >= 75 ? 'bg-emerald-400' : pct >= 60 ? 'bg-amber-400' : 'bg-rose-400';
+                          return (
+                            <tr key={c.courseId} className="hover:bg-[#0c2b52]/40 transition">
+                              <td className="p-3">
+                                <div className="font-semibold text-white">{c.code}</div>
+                                <div className="text-[11px] text-slate-400">{c.title}</div>
+                              </td>
+                              <td className="p-3 text-center font-mono font-bold text-[#00C49F]">{c.present}</td>
+                              <td className="p-3 text-center font-mono text-slate-400">{c.held}</td>
+                              <td className="p-3 text-center">
+                                <div className={`font-bold ${pctColor}`}>{pct !== null ? `${pct}%` : '—'}</div>
+                                {pct !== null && (
+                                  <div className="w-20 mx-auto h-1.5 rounded-full bg-[#071b34] overflow-hidden mt-1">
+                                    <div className={`h-full rounded-full ${barColor}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-3 text-center">
+                                {pct === null ? (
+                                  <span className="text-slate-500 text-[10px]">—</span>
+                                ) : pct >= 75 ? (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">OK</span>
+                                ) : pct >= 60 ? (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">Low</span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">Critical</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
           )}
         </div>
 

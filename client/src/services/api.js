@@ -248,6 +248,7 @@ export const api = {
     const q = division ? `?division=${encodeURIComponent(division)}` : '';
     return request(`/attendance/register/${courseId}${q}`);
   },
+  getStudentAttendanceSummary: (studentId) => request(`/attendance/student/${studentId}/summary`),
   learnDescriptor: (studentId, descriptor) => request('/student/learn-descriptor', {
     method: 'POST',
     body: JSON.stringify({ studentId, descriptor })

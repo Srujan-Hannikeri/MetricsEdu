@@ -21,4 +21,7 @@ router.get('/window-check/:courseId', requireAuth, isTeacher, attendanceControll
 // Full semester/year attendance register (classroom + online sessions)
 router.get('/register/:courseId', requireAuth, isTeacher, attendanceController.getAttendanceRegister);
 
+// Per-student attendance summary (teacher/admin marks overview)
+router.get('/student/:studentId/summary', requireAuth, isTeacher, attendanceController.getStudentAttendanceSummary);
+
 module.exports = router;
