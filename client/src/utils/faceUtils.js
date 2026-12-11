@@ -31,6 +31,23 @@ function hasValidDescriptor(value) {
   return total > 0.001;
 }
 
+function getDetectorBox(det) {
+  if (!det) return null;
+  const box = det.detection?.box || det.box || det._box;
+  if (!box) return null;
+  return {
+    x: Number(box.x ?? box.left ?? box._x ?? 0),
+    y: Number(box.y ?? box.top ?? box._y ?? 0),
+    width: Number(box.width ?? box._width ?? 0),
+    height: Number(box.height ?? box._height ?? 0)
+  };
+}
+
+function getDetectorScore(det) {
+  if (!det) return 0;
+  return Number(det.detection?.score || det.score || det._score || det._classScore || 0);
+}
+
 export async function loadFaceModels() {
   if (modelsLoadPromise) return modelsLoadPromise;
   modelsLoadPromise = (async () => {
@@ -99,12 +116,14 @@ export async function detectStudentFace(imageOrVideoElement) {
 
     let det = await faceapi
       .detectSingleFace(el, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
 
     if (!det) {
       try {
         det = await faceapi
           .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
+          .withFaceLandmarks(false)
           .withFaceDescriptor();
       } catch {
         det = null;
@@ -126,6 +145,7 @@ export async function detectStudentFace(imageOrVideoElement) {
       ctx.drawImage(el, 0, 0, w, h);
       const flipDet = await faceapi
         .detectSingleFace(flipCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.25 }))
+        .withFaceLandmarks(false)
         .withFaceDescriptor();
       if (flipDet?.descriptor?.length === descriptor.length) {
         descriptor = descriptor.map((value, index) => (value + flipDet.descriptor[index]) / 2);
@@ -156,11 +176,13 @@ async function extractMultiViewDescriptors(img) {
   const descriptors = [];
   let det = await faceapi
     .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
+    .withFaceLandmarks(false)
     .withFaceDescriptor();
   if (!det) {
     try {
       det = await faceapi
         .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
+        .withFaceLandmarks(false)
         .withFaceDescriptor();
     } catch {
       det = null;
@@ -183,6 +205,7 @@ async function extractMultiViewDescriptors(img) {
     fctx.drawImage(img, 0, 0, w, h);
     const flipDet = await faceapi
       .detectSingleFace(flipCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
     if (flipDet) {
       descriptors.push(Array.from(flipDet.descriptor));
@@ -291,6 +314,7 @@ async function getRefinedFaceDescriptor(targetImg, det) {
 
     const refined = await faceapi
       .detectSingleFace(cropCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.20 }))
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
     return refined ? refined.descriptor : det.descriptor;
   } catch {
@@ -388,12 +412,14 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
           inputSize,
           scoreThreshold: 0.01
         }));
-      rawDetections.push(...(tinyDetections || [])
-        .filter(det => det?.detection?.box)
-        .map(det => ({
+      for (const det of tinyDetections || []) {
+        const box = getDetectorBox(det);
+        if (!box) continue;
+        rawDetections.push({
           descriptor: null,
-          detection: det.detection
-        })));
+          detection: { box, score: getDetectorScore(det) }
+        });
+      }
     }
   } catch (tinyError) {
     console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);
@@ -425,6 +451,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         ctx.drawImage(analysisCanvas, sx, sy, sw, sh, 0, 0, 224, 224);
         const descriptorResult = await faceapi
           .detectSingleFace(crop, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.05 }))
+          .withFaceLandmarks(false)
           .withFaceDescriptor();
         rawDetections.push({
           descriptor: descriptorResult?.descriptor || new Float32Array(128),
@@ -462,12 +489,14 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
             minConfidence: 0.05,
             maxResults: 300
           }));
-        rawDetections.push(...(passDetections || [])
-          .filter(det => det?.detection?.box)
-          .map(det => ({
+        for (const det of passDetections || []) {
+          const box = getDetectorBox(det);
+          if (!box) continue;
+          rawDetections.push({
             descriptor: null,
-            detection: det.detection
-          })));
+            detection: { box, score: getDetectorScore(det) }
+          });
+        }
         if (rawDetections.length > 0) break;
       } catch (detectorError) {
         console.warn('[AI Vision] SSD face pass failed:', detectorError.message);
@@ -512,8 +541,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
                 maxResults: 100
               }));
             for (const det of tileDetections || []) {
-              if (!det?.detection?.box) continue;
-              const box = det.detection.box;
+              const box = getDetectorBox(det);
+              if (!box) continue;
               rawDetections.push({
                 descriptor: det.descriptor,
                 detection: {
@@ -523,7 +552,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
                     width: box.width,
                     height: box.height
                   },
-                  score: det.detection.score
+                  score: getDetectorScore(det)
                 }
               });
             }
