@@ -175,12 +175,19 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     };
   }
 
-  const threshold = options.threshold || 0.30;
+  // Facenet512 published EER threshold is 0.30 cosine distance.
+  // Tighten to 0.25 to cut false positives and require a 0.08 ambiguity margin.
+  const threshold = options.threshold || 0.25;
   const allPairs = [];
 
   for (let i = 0; i < detectedFaces.length; i++) {
     const face = detectedFaces[i];
     if (!Array.isArray(face.embedding) || face.embedding.length === 0) continue;
+
+    const faceVec = face.embedding;
+    let faceNorm = 0;
+    for (let k = 0; k < faceVec.length; k++) faceNorm += faceVec[k] * faceVec[k];
+    faceNorm = Math.sqrt(faceNorm);
 
     for (const student of enrolledStudents) {
       let studentEmbedding = null;
@@ -198,6 +205,16 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     }
   }
 
+  // Group pairs by face index to enforce ambiguity check
+  const pairsByFace = new Map();
+  for (const pair of allPairs) {
+    if (!pairsByFace.has(pair.faceIndex)) pairsByFace.set(pair.faceIndex, []);
+    pairsByFace.get(pair.faceIndex).push(pair);
+  }
+  for (const [, facePairs] of pairsByFace) {
+    facePairs.sort((a, b) => a.dist - b.dist);
+  }
+
   allPairs.sort((a, b) => a.dist - b.dist);
   const assignedFaces = new Set();
   const matchedStudentIds = new Set();
@@ -206,11 +223,18 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   for (const pair of allPairs) {
     const sid = pair.student._id.toString();
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
+
+    // Ambiguity check: best must beat 2nd-best by at least 0.08 cosine distance
+    const facePairs = pairsByFace.get(pair.faceIndex) || [];
+    const secondBest = facePairs.find(p => p.student._id.toString() !== sid);
+    if (secondBest && pair.dist + 0.08 >= secondBest.dist) continue;
+
     assignedFaces.add(pair.faceIndex);
     matchedStudentIds.add(sid);
     assignments[pair.faceIndex] = {
       student: pair.student,
-      confidence: Math.min(99.5, Math.max(75, Math.round((1 - pair.dist / (threshold * 1.5)) * 100)))
+      // Scale: dist=0 → 99.5%, dist=threshold → 85%, clamped to [85, 99.5]
+      confidence: Math.min(99.5, Math.max(85, Math.round(99.5 - (pair.dist / threshold) * 14.5)))
     };
   }
 

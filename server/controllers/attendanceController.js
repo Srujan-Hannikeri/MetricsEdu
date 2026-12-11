@@ -424,7 +424,7 @@ exports.processClassroomAttendance = async (req, res) => {
           update: {
             $set: {
               lastConfidenceScore: rec.confidence,
-              photoUpdateRequired: rec.confidence < 40
+              photoUpdateRequired: rec.confidence < 70
             }
           }
         }
