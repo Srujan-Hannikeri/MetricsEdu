@@ -38,7 +38,18 @@ echo [*] Starting Node.js / Express API Server on http://localhost:5000...
 cd /d "%~dp0server"
 start "MetricsEdu Backend API" cmd /k "title MetricsEdu API Server (Port 5000) && node server.js"
 
-:: 3. Launch React / Vite Frontend Client (:5173)
+:: 3. Launch the optional DeepFace recognition service (:5005)
+echo [*] Starting DeepFace AI Recognition Service on http://localhost:5005...
+cd /d "%~dp0server"
+python -c "import deepface" >nul 2>&1
+if %errorlevel% equ 0 (
+    start "MetricsEdu DeepFace AI" cmd /k "title MetricsEdu DeepFace AI (Port 5005) && python deepface_app.py"
+) else (
+    echo [!] DeepFace Python package is not installed. Browser face recognition will remain available.
+    echo     Install it with: cd server ^&^& pip install -r requirements.txt
+)
+
+:: 4. Launch React / Vite Frontend Client (:5173)
 echo [*] Starting React 18 / Vite Frontend Client on http://localhost:5173...
 cd /d "%~dp0client"
 start "MetricsEdu Web Client" cmd /k "title MetricsEdu Vite Client (Port 5173) && npm run dev -- --host 0.0.0.0"

@@ -67,10 +67,13 @@ function toBase64Image(imageInput) {
     if (imageInput.startsWith('data:image/')) return imageInput;
     if (imageInput.startsWith('http://') || imageInput.startsWith('https://')) return imageInput;
     const clean = imageInput.replace(/^\//, '');
+    const serverRoot = path.join(__dirname, '..');
     const candidates = [
       imageInput,
-      path.join(__dirname, '..', clean),
+      path.join(serverRoot, clean),
       path.join(process.cwd(), 'server', clean),
+      path.join(process.cwd(), clean),
+      path.join(serverRoot, 'uploads', clean),
       path.join(__dirname, '..', '..', 'client', 'public', clean)
     ];
     for (const p of candidates) {
@@ -172,7 +175,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     };
   }
 
-  const threshold = options.threshold || 0.32;
+  const threshold = options.threshold || 0.30;
   const allPairs = [];
 
   for (let i = 0; i < detectedFaces.length; i++) {

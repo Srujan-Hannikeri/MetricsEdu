@@ -38,10 +38,9 @@ export async function loadFaceModels() {
     try {
       await Promise.race([
         Promise.all([
-        faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
-        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+          faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+          faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+          faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
         ]),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Local face models timed out')), 20000))
       ]);
@@ -49,11 +48,20 @@ export async function loadFaceModels() {
       console.warn('[AI Vision] Local /models load failed, trying CDN:', err.message);
       const CDN = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model';
       await Promise.all([
-        faceapi.nets.ssdMobilenetv1.loadFromUri(CDN),
         faceapi.nets.tinyFaceDetector.loadFromUri(CDN),
         faceapi.nets.faceLandmark68Net.loadFromUri(CDN),
         faceapi.nets.faceRecognitionNet.loadFromUri(CDN)
       ]);
+    }
+
+    // SSD is optional. It is only used as a later group-photo fallback.
+    try {
+      await Promise.race([
+        faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('SSD model timed out')), 8000))
+      ]);
+    } catch {
+      console.warn('[AI Vision] Optional SSD model unavailable; using TinyFace and native/browser fallbacks.');
     }
   })().catch(err => {
     modelsLoadPromise = null;
@@ -89,9 +97,19 @@ export async function detectStudentFace(imageOrVideoElement) {
       });
     }
 
-    const det = await faceapi
-      .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+    let det = await faceapi
+      .detectSingleFace(el, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
       .withFaceDescriptor();
+
+    if (!det) {
+      try {
+        det = await faceapi
+          .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
+          .withFaceDescriptor();
+      } catch {
+        det = null;
+      }
+    }
 
     if (!det) return null;
 
@@ -107,7 +125,7 @@ export async function detectStudentFace(imageOrVideoElement) {
       ctx.scale(-1, 1);
       ctx.drawImage(el, 0, 0, w, h);
       const flipDet = await faceapi
-        .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+        .detectSingleFace(flipCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.25 }))
         .withFaceDescriptor();
       if (flipDet?.descriptor?.length === descriptor.length) {
         descriptor = descriptor.map((value, index) => (value + flipDet.descriptor[index]) / 2);
@@ -136,9 +154,18 @@ export async function detectStudentFace(imageOrVideoElement) {
 
 async function extractMultiViewDescriptors(img) {
   const descriptors = [];
-  const det = await faceapi
-    .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+  let det = await faceapi
+    .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
     .withFaceDescriptor();
+  if (!det) {
+    try {
+      det = await faceapi
+        .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
+        .withFaceDescriptor();
+    } catch {
+      det = null;
+    }
+  }
   if (det) {
     descriptors.push(Array.from(det.descriptor));
   }
@@ -155,7 +182,7 @@ async function extractMultiViewDescriptors(img) {
     fctx.scale(-1, 1);
     fctx.drawImage(img, 0, 0, w, h);
     const flipDet = await faceapi
-      .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+      .detectSingleFace(flipCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
       .withFaceDescriptor();
     if (flipDet) {
       descriptors.push(Array.from(flipDet.descriptor));
@@ -180,23 +207,47 @@ async function getStudentDescriptors(student) {
     return null;
   }
   try {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.src = student.profileImage;
-    await new Promise((resolve, reject) => {
-      const timeoutId = setTimeout(() => reject(new Error('Profile photo timed out')), 8000);
-      img.onload = () => {
-        clearTimeout(timeoutId);
-        resolve();
-      };
-      img.onerror = () => {
-        clearTimeout(timeoutId);
-        reject(new Error('Profile photo could not be loaded'));
-      };
-    });
+    let img = new Image();
+    let objectUrl = '';
+    try {
+      img.crossOrigin = 'anonymous';
+      img.src = student.profileImage;
+      await new Promise((resolve, reject) => {
+        const timeoutId = setTimeout(() => reject(new Error('Profile photo timed out')), 8000);
+        img.onload = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+        img.onerror = () => {
+          clearTimeout(timeoutId);
+          reject(new Error('Profile photo could not be loaded'));
+        };
+      });
+    } catch {
+      // Some hosted/static/CDN image hosts block cross-origin image decoration.
+      // Fetching and converting a public image to a local object URL works on Vercel.
+      const response = await fetch(student.profileImage);
+      if (!response.ok) throw new Error('Profile photo fetch failed');
+      const blob = await response.blob();
+      objectUrl = URL.createObjectURL(blob);
+      img = new Image();
+      img.src = objectUrl;
+      await new Promise((resolve, reject) => {
+        const timeoutId = setTimeout(() => reject(new Error('Profile photo timed out')), 8000);
+        img.onload = () => {
+          clearTimeout(timeoutId);
+          resolve();
+        };
+        img.onerror = () => {
+          clearTimeout(timeoutId);
+          reject(new Error('Profile photo could not be decoded'));
+        };
+      });
+    }
     const descs = await extractMultiViewDescriptors(img);
     const result = descs.length > 0 ? descs : null;
-      cacheStudentDescriptors(cacheKey, result);
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    cacheStudentDescriptors(cacheKey, result);
     return result;
   } catch {
     cacheStudentDescriptors(cacheKey, null);
@@ -239,7 +290,7 @@ async function getRefinedFaceDescriptor(targetImg, det) {
     ctx.filter = 'none';
 
     const refined = await faceapi
-      .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
+      .detectSingleFace(cropCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.20 }))
       .withFaceDescriptor();
     return refined ? refined.descriptor : det.descriptor;
   } catch {
@@ -270,7 +321,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       try {
         const deepFaceResult = await api.analyzeClassroomDeepFace(deepFaceForm, controller.signal);
         if (!deepFaceResult?.unavailable && Array.isArray(deepFaceResult.detections)) {
-          if (deepFaceResult.detections.length > 0) {
+          if (deepFaceResult.detections.length > 0 && (deepFaceResult.matchedCount || 0) > 0) {
             return {
               success: true,
               engine: 'DeepFace',
@@ -373,7 +424,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(analysisCanvas, sx, sy, sw, sh, 0, 0, 224, 224);
         const descriptorResult = await faceapi
-          .detectSingleFace(crop, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.05 }))
+          .detectSingleFace(crop, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.05 }))
           .withFaceDescriptor();
         rawDetections.push({
           descriptor: descriptorResult?.descriptor || new Float32Array(128),
