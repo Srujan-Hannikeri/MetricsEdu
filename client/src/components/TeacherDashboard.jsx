@@ -32,6 +32,190 @@ function getLocalAttendanceDate() {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
+// ── Inline Attendance Register ────────────────────────────────────────────────
+// Shows the full date-wise attendance table inside the Take Attendance page.
+// Re-fetches whenever courseId, division, or refreshKey changes.
+function AttendanceRegisterInline({ courseId, division, refreshKey }) {
+  const [register, setRegister]   = React.useState(null);
+  const [loading, setLoading]     = React.useState(false);
+  const [error, setError]         = React.useState('');
+  const tableRef                  = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!courseId) return;
+    let cancelled = false;
+    setLoading(true); setError('');
+    api.getAttendanceRegister(courseId, division || '')
+      .then(data => { if (!cancelled) setRegister(data); })
+      .catch(e  => { if (!cancelled) setError(e.message || 'Failed to load register'); })
+      .finally(()=> { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [courseId, division, refreshKey]);
+
+  const pctColor = p => p >= 75 ? 'text-emerald-400' : p >= 60 ? 'text-amber-400' : 'text-rose-400';
+
+  const downloadCSV = () => {
+    if (!register) return;
+    const { course, division: div, dateColumns, students } = register;
+    const header = ['#', 'USN', 'Name',
+      ...dateColumns.map(c => `${c.label}${c.type === 'online' ? '(Online)' : ''}`),
+      'Present', 'Total', '%'
+    ];
+    const rows = students.map((s, i) => [
+      i + 1, s.usn || '', s.name,
+      ...dateColumns.map(c => s.attendance[c.key] || '-'),
+      s.totalPresent, s.totalClasses, `${s.percentage}%`
+    ]);
+    const lines = [
+      `MetricsEdu Attendance Register`,
+      `Course: ${course.code} - ${course.title}  Division: ${div || 'All'}`,
+      `Generated: ${new Date().toLocaleString('en-IN')}`,
+      '',
+      header.map(h => `"${h}"`).join(','),
+      ...rows.map(r => r.map(v => `"${v}"`).join(','))
+    ];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' }));
+    a.download = `register_${course.code}_${div || 'all'}.csv`;
+    a.click();
+  };
+
+  const downloadPDF = () => {
+    if (!register || !tableRef.current) return;
+    const { course, division: div } = register;
+    const w = window.open('', '_blank');
+    w.document.write(`<!DOCTYPE html><html><head><title>Attendance Register</title>
+      <style>
+        body{font-family:sans-serif;font-size:10px;margin:12mm}
+        h2{font-size:13px;margin:0 0 2px}p{font-size:9px;color:#555;margin:0 0 7px}
+        table{border-collapse:collapse;width:100%}
+        th,td{border:1px solid #bbb;padding:3px 5px;text-align:center;white-space:nowrap}
+        th{background:#1e3a5f;color:#fff;font-size:9px}
+        td:nth-child(1),td:nth-child(2),td:nth-child(3){text-align:left}
+        tfoot td{font-weight:700;background:#f8fafc}
+      </style></head><body>
+      <h2>Attendance Register — ${course.code}: ${course.title}</h2>
+      <p>Division: ${div || 'All'} | Teacher: ${course.teacher} | ${new Date().toLocaleString('en-IN')}</p>
+      ${tableRef.current.outerHTML}
+      </body></html>`);
+    w.document.close();
+    setTimeout(() => w.print(), 400);
+  };
+
+  if (!courseId) return null;
+
+  return (
+    <div className="bg-[#071b34]/95 border border-[#133966] rounded-3xl p-5 shadow-xl space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <ClipboardList className="w-4 h-4 text-[#00C49F]" />
+          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Attendance Register</h2>
+          <span className="text-xs text-slate-400 font-normal">— date-wise record for this course</span>
+        </div>
+        {register && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400">{register.students.length} students · {register.dateColumns.length} sessions</span>
+            <button onClick={downloadCSV}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 transition">
+              <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button onClick={downloadPDF}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">
+              <FileText className="w-3.5 h-3.5" /> PDF
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Loading */}
+      {loading && (
+        <div className="flex items-center justify-center gap-2 py-10 text-slate-400 text-xs">
+          <RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" /> Loading register…
+        </div>
+      )}
+
+      {/* Error */}
+      {error && !loading && (
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0" />{error}
+        </div>
+      )}
+
+      {/* Table */}
+      {register && !loading && (
+        register.students.length === 0 ? (
+          <div className="py-10 text-center text-slate-500 text-sm">
+            No attendance sessions recorded yet for this course.
+          </div>
+        ) : (
+          <div className="overflow-auto max-h-[60vh] rounded-xl border border-slate-800">
+            <table ref={tableRef} className="text-xs w-full border-collapse">
+              <thead className="sticky top-0 z-10">
+                <tr>
+                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2 text-left border-b border-r border-slate-700 sticky left-0 z-20">#</th>
+                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2 text-left border-b border-r border-slate-700 sticky left-6 z-20 min-w-[76px]">USN</th>
+                  <th className="bg-[#0a2540] text-slate-300 px-3 py-2 text-left border-b border-r border-slate-700 sticky left-[106px] z-20 min-w-[120px]">Name</th>
+                  {register.dateColumns.map(col => (
+                    <th key={col.key}
+                      className={`bg-[#0a2540] px-2 py-2 border-b border-r border-slate-700 min-w-[58px] text-center ${col.type === 'online' ? 'text-blue-300' : 'text-[#00C49F]'}`}>
+                      <div className="flex flex-col items-center gap-0.5">
+                        {col.type === 'online'
+                          ? <Wifi className="w-3 h-3 text-blue-400" />
+                          : <Camera className="w-3 h-3 text-[#00C49F]" />}
+                        <span className="text-[10px] font-semibold">{col.label}</span>
+                        {col.timeSlot && col.timeSlot !== 'Online' && (
+                          <span className="text-slate-500 font-normal text-[9px] leading-none">{col.timeSlot}</span>
+                        )}
+                      </div>
+                    </th>
+                  ))}
+                  <th className="bg-[#0a2540] text-amber-300 px-3 py-2 border-b border-r border-slate-700 min-w-[52px] text-center">P</th>
+                  <th className="bg-[#0a2540] text-amber-300 px-3 py-2 border-b border-r border-slate-700 min-w-[52px] text-center">Tot</th>
+                  <th className="bg-[#0a2540] text-amber-300 px-3 py-2 border-b border-slate-700 min-w-[52px] text-center">%</th>
+                </tr>
+              </thead>
+              <tbody>
+                {register.students.map((s, i) => (
+                  <tr key={s.id} className="border-b border-slate-800/60 hover:bg-white/[0.02]">
+                    <td className="px-3 py-1.5 text-slate-500 border-r border-slate-800 sticky left-0 bg-[#071b34]">{i+1}</td>
+                    <td className="px-3 py-1.5 text-slate-300 font-mono border-r border-slate-800 sticky left-6 bg-[#071b34]">{s.usn||'—'}</td>
+                    <td className="px-3 py-1.5 text-white font-medium border-r border-slate-800 sticky left-[106px] bg-[#071b34]">{s.name}</td>
+                    {register.dateColumns.map(col => {
+                      const v = s.attendance[col.key];
+                      return (
+                        <td key={col.key} className="px-2 py-1.5 text-center border-r border-slate-800">
+                          {v==='P' ? <span className="text-emerald-400 font-bold">P</span>
+                            : v==='A' ? <span className="text-rose-400">A</span>
+                            : <span className="text-slate-600">—</span>}
+                        </td>
+                      );
+                    })}
+                    <td className="px-3 py-1.5 text-center font-semibold text-white border-r border-slate-800">{s.totalPresent}</td>
+                    <td className="px-3 py-1.5 text-center text-slate-400 border-r border-slate-800">{s.totalClasses}</td>
+                    <td className={`px-3 py-1.5 text-center font-bold ${pctColor(s.percentage)}`}>{s.percentage}%</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="sticky bottom-0">
+                <tr className="bg-[#0a2540] border-t-2 border-slate-600">
+                  <td colSpan={3} className="px-3 py-1.5 text-slate-300 font-semibold text-left border-r border-slate-700 sticky left-0 bg-[#0a2540]">Class Total</td>
+                  {register.dateColumns.map(col => (
+                    <td key={col.key} className="px-2 py-1.5 text-center text-emerald-400 font-bold border-r border-slate-700">
+                      {col.totalPresent}
+                    </td>
+                  ))}
+                  <td colSpan={3} className="px-3 py-1.5 text-center text-amber-300 font-bold">—</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 export default function TeacherDashboard({ user }) {
   const [activeTab, setActiveTab] = useState(() => getSavedTab(user?.role, 'my-classes'));
   const [liveOnlineRoom, setLiveOnlineRoom] = useState(null);
@@ -1001,6 +1185,12 @@ export default function TeacherDashboard({ user }) {
               )}
             </div>
           )}
+
+          {/* ── Attendance Register ──────────────────────────────────────────
+              Date-wise record for the selected course. Loads automatically
+              when a course is selected, refreshes after each save.
+          ──────────────────────────────────────────────────────────────────── */}
+          {selectedCourseId && <AttendanceRegisterInline courseId={selectedCourseId} division={selectedSlot?.division || ''} refreshKey={lastSavedSession?._id} />}
         </div>
       )}
 
