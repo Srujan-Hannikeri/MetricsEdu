@@ -1,4 +1,3 @@
-import * as faceapi from '@vladmandic/face-api';
 import * as HumanModule from '@vladmandic/human';
 import { api } from '../services/api';
 
@@ -12,6 +11,7 @@ import { api } from '../services/api';
 let modelsLoadPromise = null;
 let humanInstance = null;
 let humanLoadPromise = null;
+let faceapi = null;
 const studentDescriptorCache = new Map();
 const studentHumanDescriptorCache = new Map();
 const MAX_DESCRIPTOR_CACHE_ENTRIES = 80;
@@ -55,6 +55,17 @@ function getDetectorScore(det) {
 export async function loadFaceModels() {
   if (modelsLoadPromise) return modelsLoadPromise;
   modelsLoadPromise = (async () => {
+    if (!faceapi) {
+      faceapi = await import('@vladmandic/face-api');
+    }
+    try {
+      if (faceapi.tf) {
+        await faceapi.tf.setBackend('cpu');
+        await faceapi.tf.ready();
+      }
+    } catch (backendError) {
+      console.warn('[AI Vision] Face-api CPU backend initialization failed:', backendError.message);
+    }
     const MODEL_URL = '/models';
     try {
       await Promise.race([
@@ -98,7 +109,7 @@ export async function loadHumanFaceEngine() {
     const Human = HumanModule.Human || HumanModule.default;
     if (!Human) throw new Error('Human face engine unavailable');
     humanInstance = new Human({
-      backend: 'webgl',
+      backend: 'cpu',
       modelBasePath: '/models/human',
       filter: { enabled: true, equalization: true },
       face: {
@@ -116,6 +127,7 @@ export async function loadHumanFaceEngine() {
       object: { enabled: false },
       gesture: { enabled: false }
     });
+    await humanInstance.init();
     await humanInstance.load();
     await humanInstance.warmup();
     return humanInstance;
@@ -161,7 +173,6 @@ function cosineSimilarity(desc1, desc2) {
  */
 export async function detectStudentFace(imageOrVideoElement) {
   try {
-    await loadFaceModels();
     let el = imageOrVideoElement;
     if (typeof imageOrVideoElement === 'string') {
       el = new Image();
@@ -206,20 +217,28 @@ export async function detectStudentFace(imageOrVideoElement) {
       console.warn('[AI Vision] Human enrollment engine unavailable:', humanError.message);
     }
 
-    let det = await faceapi
-      .detectSingleFace(el, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
-      .withFaceLandmarks(false)
-      .withFaceDescriptor();
+    if (humanDescriptor) {
+      return {
+        success: true,
+        engine: 'Human Vision',
+        descriptor: humanDescriptor,
+        descriptorVariants: [],
+        humanDescriptor,
+        humanDescriptorVariants,
+        box: { x: 0, y: 0, width: 224, height: 224 },
+        score: 96
+      };
+    }
 
-    if (!det) {
-      try {
-        det = await faceapi
-          .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
-          .withFaceLandmarks(false)
-          .withFaceDescriptor();
-      } catch {
-        det = null;
-      }
+    let det = null;
+    try {
+      await loadFaceModels();
+      det = await faceapi
+        .detectSingleFace(el, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
+        .withFaceLandmarks(false)
+        .withFaceDescriptor();
+    } catch (legacyError) {
+      console.warn('[AI Vision] Legacy profile detector unavailable:', legacyError.message);
     }
 
     if (!det) return null;
@@ -576,7 +595,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   // Run recognition locally so classroom scanning does not wait for a cold DeepFace server.
   // This avoids duplicate network analysis and keeps the 128D browser flow responsive.
   try {
-  await loadFaceModels();
+  // Human is the primary engine and initializes its own supported TensorFlow backend.
 
   // Prefer DeepFace when its Python service is available. It is most reliable for
   // crowded photos; browser engines remain as immediate fallbacks.
@@ -655,7 +674,15 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   // embeddings. Use it as the primary classroom detector before legacy engines.
   try {
     const human = await loadHumanFaceEngine();
-    const humanResult = await human.detect(analysisCanvas);
+    let humanResult = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        humanResult = await human.detect(analysisCanvas);
+        if ((humanResult?.face || []).length > 0) break;
+      } catch {
+        await human.init();
+      }
+    }
     for (const face of getHumanFaces(humanResult)) {
       const boxArray = Array.isArray(face?.box) ? face.box : null;
       const box = boxArray && boxArray.length >= 4
@@ -698,7 +725,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     console.warn('[AI Vision] SSD detector failed:', ssdError.message);
   }
 
-  if (rawDetections.length === 0) {
+  if (rawDetections.length === 0 && faceapi) {
     for (const inputSize of [160, 224, 320, 416, 608]) {
       try {
         const tinyDetections = await faceapi
@@ -722,7 +749,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   // Native browser detection is available in modern Chrome/Edge and is especially
   // reliable for crowded photos. It is used before the SSD fallback.
-  if (typeof window !== 'undefined' && 'FaceDetector' in window) {
+  if (rawDetections.length === 0 && typeof window !== 'undefined' && 'FaceDetector' in window) {
     try {
       const nativeDetector = new window.FaceDetector({
         fastMode: false,
@@ -767,7 +794,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   }
 
   // SSD fallback passes: normal image first, then a contrast-enhanced copy.
-  if (rawDetections.length === 0) {
+  if (rawDetections.length === 0 && faceapi) {
     const passCanvases = [analysisCanvas];
     const enhancedCanvas = document.createElement('canvas');
     enhancedCanvas.width = analysisCanvas.width;
@@ -869,7 +896,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const ratio = b.width / Math.max(1, b.height);
     const sourceBoxWidth = b.width * scaleX;
     const sourceBoxHeight = b.height * scaleY;
-    if (sourceBoxWidth < 28 || sourceBoxHeight < 28 || ratio < 0.45 || ratio > 1.55) {
+    if (sourceBoxWidth < 20 || sourceBoxHeight < 20 || ratio < 0.40 || ratio > 1.70) {
       continue;
     }
     const score = getDetectorScore(det);
@@ -954,7 +981,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   const refinedDescriptors = await Promise.all(
     detections.map(det => {
       if (!det?.detection?.box) return null;
-      const box = det.detection.box;
+      if (det.humanDescriptor?.length >= 512) return det.humanDescriptor;
       return getRefinedFaceDescriptor(targetImg, det);
     })
   );
