@@ -406,27 +406,33 @@ export default function TeacherDashboard({ user }) {
     if (!isWindowOpen) { alert(windowStatus.reason); return; }
     setSavingAttendance(true); setSuccessBanner('');
     try {
+      // Upload both photos in parallel to cut wait time in half
+      const [teacherPhotoUrl, classroomPhotoUrl] = await Promise.all([
+        teacherSelfieFile ? api.uploadBlob(teacherSelfieFile, 'classroom') : Promise.resolve(null),
+        imageFile         ? api.uploadBlob(imageFile,         'classroom') : Promise.resolve(null)
+      ]);
+
       const formData = new FormData();
-      formData.append('courseId', selectedCourseId);
-      formData.append('classroom', classroomName);
-      formData.append('timeSlot', timeSlot);
-      if (selectedSlot?.course?._id === selectedCourseId) {
+      formData.append('courseId',   selectedCourseId);
+      formData.append('classroom',  classroomName);
+      formData.append('timeSlot',   timeSlot);
+      if (selectedSlot?.course?._id === selectedCourseId)
         formData.append('division', selectedSlot.division);
-      }
-      if (teacherSelfieFile) {
-        const teacherPhotoUrl = await api.uploadBlob(teacherSelfieFile, 'classroom');
-        if (teacherPhotoUrl) formData.append('teacherPhotoUrl', teacherPhotoUrl);
-        else formData.append('teacherPhoto', teacherSelfieFile);
-      }
+
+      // Teacher photo
+      if (teacherPhotoUrl)        formData.append('teacherPhotoUrl', teacherPhotoUrl);
+      else if (teacherSelfieFile) formData.append('teacherPhoto',    teacherSelfieFile);
       else if (teacherSelfiePreview) formData.append('teacherPhoto', teacherSelfiePreview);
-      if (imageFile) {
-        const classroomPhotoUrl = await api.uploadBlob(imageFile, 'classroom');
-        if (classroomPhotoUrl) formData.append('classroomPhotoUrl', classroomPhotoUrl);
-        else formData.append('classroomPhoto', imageFile);
-      }
-      else if (isSamplePhoto && imagePreview) formData.append('samplePhotoUrl', imagePreview);
-      if (detectionResults?.detections) formData.append('detections', JSON.stringify(detectionResults.detections));
-      formData.append('manualOverrides', JSON.stringify(studentStatusMap));
+
+      // Classroom photo
+      if (classroomPhotoUrl)                    formData.append('classroomPhotoUrl', classroomPhotoUrl);
+      else if (imageFile)                        formData.append('classroomPhoto',    imageFile);
+      else if (isSamplePhoto && imagePreview)    formData.append('samplePhotoUrl',    imagePreview);
+
+      if (detectionResults?.detections)
+        formData.append('detections',      JSON.stringify(detectionResults.detections));
+      formData.append('manualOverrides',   JSON.stringify(studentStatusMap));
+
       const res = await api.submitClassroomAttendance(formData);
       setLastSavedSession(res.session);
       setSuccessBanner(`Attendance saved! ${res.session.totalPresent}/${res.session.totalEnrolled} present.`);

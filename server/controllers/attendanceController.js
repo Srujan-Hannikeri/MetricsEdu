@@ -300,14 +300,16 @@ exports.processClassroomAttendance = async (req, res) => {
         ? req.files
         : Object.values(req.files || {}).flat())
     ];
-    for (const file of uploadedPhotos) {
+    // Upload all files in parallel instead of sequentially
+    await Promise.all(uploadedPhotos.map(async file => {
       const uploadedUrl = await saveUploadedFile(file, 'classroom');
       if (file.fieldname === 'teacherPhoto') teacherPhotoUrl = uploadedUrl;
       else photoUrl = uploadedUrl;
-    }
+    }));
     if (!photoUrl) {
       photoUrl = req.body.classroomPhotoUrl || req.body.classroomPhoto || req.body.samplePhotoUrl || '/classroom_60_divA.jpg';
     }
+    // Only fetch teacher profile image when no photo was sent at all
     if (!teacherPhotoUrl) {
       const teacher = await User.findById(teacherId).select('profileImage').lean();
       teacherPhotoUrl = teacher?.profileImage || '';
@@ -415,24 +417,19 @@ exports.processClassroomAttendance = async (req, res) => {
 
     await newSession.save();
 
-    // Check if any matched student had recognition confidence below 40%
+    // Run post-save updates in parallel — don't block the response on these
     const presentRecords = records.filter(rec => rec.status === 'Present');
-    if (presentRecords.length > 0) {
-      await User.bulkWrite(presentRecords.map(rec => ({
-        updateOne: {
-          filter: { _id: rec.student },
-          update: {
-            $set: {
-              lastConfidenceScore: rec.confidence,
-              photoUpdateRequired: rec.confidence < 70
+    await Promise.all([
+      presentRecords.length > 0
+        ? User.bulkWrite(presentRecords.map(rec => ({
+            updateOne: {
+              filter: { _id: rec.student },
+              update: { $set: { lastConfidenceScore: rec.confidence, photoUpdateRequired: rec.confidence < 70 } }
             }
-          }
-        }
-      })), { ordered: false });
-    }
-
-    // Increment classes held count on course
-    await Course.findByIdAndUpdate(course._id, { $inc: { totalClassesHeld: 1 } });
+          })), { ordered: false })
+        : Promise.resolve(),
+      Course.findByIdAndUpdate(course._id, { $inc: { totalClassesHeld: 1 } })
+    ]);
 
     return res.status(201).json({
       success: true,
