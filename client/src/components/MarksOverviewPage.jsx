@@ -518,8 +518,6 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
                     <td className="p-3 text-center">
                       <button
                         type="button"
-                      <button
-                        type="button"
                         onClick={() => setActiveStudentForAnalytics({ ...s, attendancePct: attendanceSummaries[s.studentId] })}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#00a896]/20 to-[#00C49F]/20 hover:from-[#00a896] hover:to-[#00C49F] text-[#00C49F] hover:text-[#040d1a] border border-[#00a896]/40 text-xs font-bold transition shadow-sm"
                       >
