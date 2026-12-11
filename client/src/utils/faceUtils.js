@@ -760,8 +760,15 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const faceDesc = refinedDescriptors[i];
     if (!faceDesc || !detections[i]?.detection?.box) continue;
     const box = detections[i].detection.box;
-    const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
-    const faceThreshold = isSmallOrBlurred ? 0.68 : 0.62;
+    const faceSize = Math.min(box.width, box.height);
+
+    // A small or distant face cannot provide enough biometric detail for a
+    // reliable automatic identity decision. Leaving it unrecognized is safer
+    // than repeatedly assigning the wrong student.
+    if (faceSize < 58) continue;
+
+    const faceThreshold = faceSize < 90 ? 0.48 : faceSize < 140 ? 0.52 : 0.56;
+    const ambiguityMargin = faceSize < 90 ? 0.10 : 0.08;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -779,7 +786,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
     // Do not treat a close pair of people as a match unless the chosen student
     // is measurably closer than every alternative.
-    if (secondBest && best.dist + 0.020 >= secondBest.dist) continue;
+    if (secondBest && best.dist + ambiguityMargin >= secondBest.dist) continue;
     pairs.push(best);
   }
 
@@ -793,7 +800,12 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
     assignedFaces.add(pair.faceIndex);
     matchedStudentIds.add(sid);
-    const conf = Math.min(99.5, Math.max(78, Number((100 - (pair.dist / pair.threshold) * 22).toFixed(1))));
+    const faceSize = detections[pair.faceIndex]?.detection?.box
+      ? Math.min(detections[pair.faceIndex].detection.box.width, detections[pair.faceIndex].detection.box.height)
+      : 0;
+    const sizePenalty = faceSize < 90 ? 8 : faceSize < 140 ? 4 : 0;
+    const confidence = Math.round(Math.max(0, 96 - pair.dist * 55 - sizePenalty));
+    const conf = Math.max(0, Math.min(99.5, confidence));
     assignments[pair.faceIndex] = { student: pair.student, confidence: conf };
   }
 
