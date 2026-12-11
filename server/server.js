@@ -6,131 +6,164 @@ const path = require('path');
 const mongoose = require('mongoose');
 
 // Import Route handlers
-const authRoutes = require('./routes/authRoutes');
+const authRoutes       = require('./routes/authRoutes');
 const attendanceRoutes = require('./routes/attendanceRoutes');
-const studentRoutes = require('./routes/studentRoutes');
-const adminRoutes = require('./routes/adminRoutes');
-const semesterRoutes = require('./routes/semesterRoutes');
-const campusRoutes = require('./routes/campusRoutes');
-const devRoutes = require('./routes/devRoutes');
-const marksRoutes = require('./routes/marksRoutes');
-const onlineClassRoutes = require('./routes/onlineClassRoutes');
-const testingModeRoutes = require('./routes/testingModeRoutes');
+const studentRoutes    = require('./routes/studentRoutes');
+const adminRoutes      = require('./routes/adminRoutes');
+const semesterRoutes   = require('./routes/semesterRoutes');
+const campusRoutes     = require('./routes/campusRoutes');
+const devRoutes        = require('./routes/devRoutes');
+const marksRoutes      = require('./routes/marksRoutes');
+const onlineClassRoutes  = require('./routes/onlineClassRoutes');
+const testingModeRoutes  = require('./routes/testingModeRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 const DATABASE_NAME = 'metricsedu';
 
-// Middlewares
+// ─── Body size limits ─────────────────────────────────────────────────────────
+// 50 MB only where actually needed (file uploads use multipart, not JSON).
+// Most API routes need <1 MB. Keeping the global limit at 10 MB saves memory
+// on Vercel serverless functions and reduces garbage-collection pressure.
 app.use(cors());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Serve static uploaded files (Classroom photos & student faces) with 1-day cache
+// Serve static uploaded files with 1-day cache
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { maxAge: '1d' }));
 
-// Health check / info
-app.get('/api/health', (req, res) => {
+// Health check
+app.get('/api/health', (_req, res) => {
   res.json({
     status: 'online',
     platform: 'MetricsEdu',
     tagline: 'One Connected Platform. One Smart Classroom',
-    timestamp: new Date().toISOString()
+    timestamp: new Date().toISOString(),
+    mongoState: mongoose.connection.readyState
   });
 });
 
-let cachedMongoose = global._metricsedu_mongoose;
-if (!cachedMongoose) {
-  cachedMongoose = global._metricsedu_mongoose = { conn: null, promise: null };
+// ─── MongoDB connection — optimised for Vercel M0 ────────────────────────────
+//
+// Vercel runs each API route as an isolated serverless function.
+// Every cold start creates a NEW Node.js process with its own memory — `global`
+// is NOT shared across concurrent instances. This means:
+//
+//   concurrent instances × maxPoolSize = total Atlas connections
+//
+// MongoDB Atlas M0 hard limit = 500 connections.
+// Vercel free plan can spawn up to 100 concurrent function instances.
+// Therefore:  maxPoolSize MUST be ≤ 500 / 100 = 5
+//
+// We use maxPoolSize: 2 to give headroom for bursts and admin operations.
+// minPoolSize: 0 — never keep idle connections open (critical for serverless).
+// maxIdleTimeMS: 10 000 — close a connection after 10 s of inactivity.
+//
+// The global cache on `global._metricsedu_mongoose` reuses the connection
+// within the same warm function instance (same process lifetime), so
+// subsequent requests in the same instance don't pay the connect overhead.
+
+if (!global._metricsedu_mongoose) {
+  global._metricsedu_mongoose = { conn: null, promise: null };
 }
+const mongoCache = global._metricsedu_mongoose;
+
+// Disable Mongoose's internal command buffering — if the connection isn't ready,
+// fail immediately rather than queuing operations and holding resources.
+mongoose.set('bufferCommands', false);
 
 const connectDatabase = async () => {
-  if (mongoose.connection.readyState === 1) {
-    return mongoose.connection;
+  // Already connected in this process — reuse it
+  if (mongoCache.conn && mongoose.connection.readyState === 1) {
+    return mongoCache.conn;
   }
-  const mongoUri = process.env.MONGODB_URI || process.env.MONGO_URI;
-  if (!mongoUri) throw new Error('MONGODB_URI or MONGO_URI is required to connect to the database.');
 
-  if (!cachedMongoose.promise) {
-    const opts = {
-      dbName: DATABASE_NAME,
-      // M0 free tier has a hard limit of 500 connections across ALL processes.
-      // Vercel spawns many serverless instances — keep the pool very small.
-      maxPoolSize: 5,        // max 5 connections per process (was 10)
-      minPoolSize: 0,        // don't hold idle connections open between requests
-      // Fail fast rather than queuing indefinitely
-      serverSelectionTimeoutMS: 5000,
+  const mongoUri = process.env.MONGODB_URI || process.env.MONGO_URI;
+  if (!mongoUri) throw new Error('MONGODB_URI env var is required.');
+
+  // If a connection attempt is in progress, wait for it
+  if (!mongoCache.promise) {
+    mongoCache.promise = mongoose.connect(mongoUri, {
+      dbName:                   DATABASE_NAME,
+      maxPoolSize:              2,      // ← key: 2 connections per instance
+      minPoolSize:              0,      // ← never hold idle connections open
+      serverSelectionTimeoutMS: 5000,   // fail fast if Atlas is unreachable
       socketTimeoutMS:          30000,
-      connectTimeoutMS:         10000,
-      // Don't buffer Mongoose operations — fail immediately if not connected
-      bufferCommands: false,
-      // Detect and drop stale connections quickly
-      heartbeatFrequencyMS: 10000,
-      // Reduce monitor connection overhead on Atlas M0
-      maxIdleTimeMS: 10000,
-    };
-    cachedMongoose.promise = mongoose.connect(mongoUri, opts).then(conn => {
-      // Log connection count changes to help debug future spikes
-      mongoose.connection.on('connected', () =>
-        console.log('[DB] MongoDB connected — pool size:', opts.maxPoolSize)
+      connectTimeoutMS:         8000,
+      heartbeatFrequencyMS:     30000,  // was 10 000 — reduces monitor traffic
+      maxIdleTimeMS:            10000,  // close idle connections after 10 s
+    }).then(m => {
+      console.log('[DB] MongoDB connected — readyState:', mongoose.connection.readyState);
+      mongoCache.conn = m.connection;
+
+      mongoose.connection.on('error', err =>
+        console.error('[DB] MongoDB connection error:', err.message)
       );
-      mongoose.connection.on('disconnected', () =>
-        console.warn('[DB] MongoDB disconnected')
-      );
-      return conn;
-    }).catch(error => {
-      cachedMongoose.promise = null;
-      throw error;
+      mongoose.connection.on('disconnected', () => {
+        console.warn('[DB] MongoDB disconnected — will reconnect on next request');
+        // Clear cache so the next request triggers a fresh connect
+        mongoCache.conn    = null;
+        mongoCache.promise = null;
+      });
+
+      return m.connection;
+    }).catch(err => {
+      // Clear promise so the next request retries
+      mongoCache.promise = null;
+      throw err;
     });
   }
-  await cachedMongoose.promise;
-  cachedMongoose.conn = mongoose.connection;
-  return mongoose.connection;
+
+  mongoCache.conn = await mongoCache.promise;
+  return mongoCache.conn;
 };
 
+// Connect before every API request
 app.use('/api', async (req, res, next) => {
   try {
     await connectDatabase();
     next();
-  } catch (error) {
-    next(error);
+  } catch (err) {
+    console.error('[DB] Could not connect to MongoDB:', err.message);
+    res.status(503).json({ success: false, message: 'Database temporarily unavailable. Please retry.' });
   }
 });
 
-// Mount API routes
-app.use('/api/test-mode', testingModeRoutes);
-app.use('/api/auth', authRoutes);
-app.use('/api/attendance', attendanceRoutes);
-app.use('/api/student', studentRoutes);
-app.use('/api/admin', adminRoutes);
-app.use('/api/semesters', semesterRoutes);
-app.use('/api/campus', campusRoutes);
-app.use('/api/dev', devRoutes);
-app.use('/api/marks', marksRoutes);
+// ─── API Routes ───────────────────────────────────────────────────────────────
+app.use('/api/test-mode',   testingModeRoutes);
+app.use('/api/auth',        authRoutes);
+app.use('/api/attendance',  attendanceRoutes);
+app.use('/api/student',     studentRoutes);
+app.use('/api/admin',       adminRoutes);
+app.use('/api/semesters',   semesterRoutes);
+app.use('/api/campus',      campusRoutes);
+app.use('/api/dev',         devRoutes);
+app.use('/api/marks',       marksRoutes);
 app.use('/api/online-class', onlineClassRoutes);
 
-// Global Error Handler
+// ─── Global error handler ─────────────────────────────────────────────────────
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
     return res.status(413).json({
       success: false,
-      message: 'Uploaded photo exceeds the 10 MB limit. Choose a smaller image.'
+      message: 'Uploaded file exceeds the size limit. Choose a smaller file.'
     });
   }
-  if (err.status && err.status >= 400 && err.status < 500) {
+  if (err.status >= 400 && err.status < 500) {
     return res.status(err.status).json({ success: false, message: err.message });
   }
-  console.error('Unhandled Server Error:', err);
+  console.error('Unhandled server error:', err);
   res.status(err.status || 500).json({
     success: false,
     message: err.message || 'Internal Server Error'
   });
 });
 
+// ─── Local dev server ─────────────────────────────────────────────────────────
 if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`MetricsEdu Server running on http://localhost:${PORT}`);
-  });
+  app.listen(PORT, () =>
+    console.log(`MetricsEdu Server running on http://localhost:${PORT}`)
+  );
 }
 
 module.exports = app;
