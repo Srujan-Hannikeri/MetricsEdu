@@ -91,7 +91,6 @@ export async function detectStudentFace(imageOrVideoElement) {
 
     const det = await faceapi
       .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
-      .withFaceLandmarks(true)
       .withFaceDescriptor();
 
     if (!det) return null;
@@ -109,7 +108,6 @@ export async function detectStudentFace(imageOrVideoElement) {
       ctx.drawImage(el, 0, 0, w, h);
       const flipDet = await faceapi
         .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
-        .withFaceLandmarks(true)
         .withFaceDescriptor();
       if (flipDet?.descriptor?.length === descriptor.length) {
         descriptor = descriptor.map((value, index) => (value + flipDet.descriptor[index]) / 2);
@@ -140,7 +138,6 @@ async function extractMultiViewDescriptors(img) {
   const descriptors = [];
   const det = await faceapi
     .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
-    .withFaceLandmarks(true)
     .withFaceDescriptor();
   if (det) {
     descriptors.push(Array.from(det.descriptor));
@@ -159,7 +156,6 @@ async function extractMultiViewDescriptors(img) {
     fctx.drawImage(img, 0, 0, w, h);
     const flipDet = await faceapi
       .detectSingleFace(flipCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
-      .withFaceLandmarks(true)
       .withFaceDescriptor();
     if (flipDet) {
       descriptors.push(Array.from(flipDet.descriptor));
@@ -238,7 +234,6 @@ async function getRefinedFaceDescriptor(targetImg, det) {
 
     const refined = await faceapi
       .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 }))
-      .withFaceLandmarks(true)
       .withFaceDescriptor();
     return refined ? refined.descriptor : det.descriptor;
   } catch {
@@ -335,9 +330,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         .detectAllFaces(analysisCanvas, new faceapi.TinyFaceDetectorOptions({
           inputSize,
           scoreThreshold: 0.01
-        }))
-        .withFaceLandmarks(false)
-        .withFaceDescriptors();
+        }));
       rawDetections.push(...(tinyDetections || []).map(det => ({
         descriptor: det.descriptor,
         detection: det.detection
@@ -409,9 +402,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
           .detectAllFaces(passCanvas, new faceapi.SsdMobilenetv1Options({
             minConfidence: 0.05,
             maxResults: 300
-          }))
-          .withFaceLandmarks(false)
-          .withFaceDescriptors();
+          }));
         rawDetections.push(...(passDetections || []).map(det => ({
           descriptor: det.descriptor,
           detection: det.detection
@@ -458,9 +449,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
               .detectAllFaces(tileCanvas, new faceapi.SsdMobilenetv1Options({
                 minConfidence: 0.05,
                 maxResults: 100
-              }))
-              .withFaceLandmarks(false)
-              .withFaceDescriptors();
+              }));
             for (const det of tileDetections || []) {
               const box = det.detection.box;
               rawDetections.push({
