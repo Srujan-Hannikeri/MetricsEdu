@@ -1,4 +1,4 @@
-import * as HumanModule from '@vladmandic/human';
+import { Human } from '@vladmandic/human';
 import { api } from '../services/api';
 
 /**
@@ -122,31 +122,47 @@ export async function loadHumanFaceEngine() {
   if (humanInstance) return humanInstance;
   if (humanLoadPromise) return humanLoadPromise;
   humanLoadPromise = (async () => {
-    const Human = HumanModule.Human || HumanModule.default;
     if (!Human) throw new Error('Human face engine unavailable');
-    humanInstance = new Human({
-      backend: 'cpu',
-      modelBasePath: '/models/human',
-      filter: { enabled: true, equalization: true },
-      face: {
-        enabled: true,
-        detector: { rotation: true, return: true, maxDetected: 100, minConfidence: 0.35 },
-        mesh: { enabled: true },
-        iris: { enabled: false },
-        description: { enabled: true },
-        emotion: { enabled: false },
-        antispoof: { enabled: false },
-        liveness: { enabled: false }
-      },
-      body: { enabled: false },
-      hand: { enabled: false },
-      object: { enabled: false },
-      gesture: { enabled: false }
-    });
-    await humanInstance.init();
-    await humanInstance.load();
-    await humanInstance.warmup();
-    return humanInstance;
+
+    // Try preferred backends in order. 'webgl' is fastest in Chrome/Edge/Firefox.
+    // 'cpu' is the universal fallback but is 10–20× slower on large photos.
+    const backendsToTry = ['webgl', 'cpu'];
+    let lastError = null;
+
+    for (const backend of backendsToTry) {
+      try {
+        const instance = new Human({
+          backend,
+          modelBasePath: '/models/human',
+          filter: { enabled: true, equalization: true },
+          face: {
+            enabled: true,
+            detector: { rotation: true, return: true, maxDetected: 100, minConfidence: 0.35 },
+            mesh: { enabled: true },
+            iris: { enabled: false },
+            description: { enabled: true },
+            emotion: { enabled: false },
+            antispoof: { enabled: false },
+            liveness: { enabled: false }
+          },
+          body: { enabled: false },
+          hand: { enabled: false },
+          object: { enabled: false },
+          gesture: { enabled: false }
+        });
+        await instance.init();
+        await instance.load();
+        await instance.warmup();
+        console.info(`[AI Vision] Human engine ready (backend: ${backend})`);
+        humanInstance = instance;
+        return humanInstance;
+      } catch (err) {
+        console.warn(`[AI Vision] Human backend '${backend}' failed:`, err.message);
+        lastError = err;
+      }
+    }
+
+    throw lastError || new Error('Human face engine failed to initialize on all backends');
   })().catch(error => {
     humanLoadPromise = null;
     humanInstance = null;
