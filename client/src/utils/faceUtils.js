@@ -209,16 +209,16 @@ export async function detectStudentFace(imageOrVideoElement) {
       if (hasValidHigh(face?.embedding)) {
         const primary  = Array.from(face.embedding);
         const variants = [primary];
-        // Flip augmentation for a second variant
         const w = el.naturalWidth || el.width || 224;
         const h = el.naturalHeight || el.height || 224;
+        // Flip augmentation
         try {
           const fc = document.createElement('canvas');
           fc.width = w; fc.height = h;
           const fctx = fc.getContext('2d', { willReadFrequently: true });
           fctx.translate(w, 0); fctx.scale(-1, 1); fctx.drawImage(el, 0, 0, w, h);
-          const fr   = await human.detect(fc);
-          const ff   = getHumanFaces(fr)[0];
+          const fr = await human.detect(fc);
+          const ff = getHumanFaces(fr)[0];
           if (hasValidHigh(ff?.embedding)) variants.push(Array.from(ff.embedding));
         } catch {}
         return {
@@ -232,25 +232,70 @@ export async function detectStudentFace(imageOrVideoElement) {
       console.warn('[AI Vision] Human enrollment failed, falling back to face-api:', err.message);
     }
 
-    // face-api 128D fallback
+    // face-api 128D — extract multiple augmented variants for better side-angle coverage
     await loadFaceModels();
-    const det = await faceapi
-      .detectSingleFace(el, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 1 }))
-      .withFaceLandmarks()
-      .withFaceDescriptor();
-    if (!det) return null;
+    const w = el.naturalWidth || el.width || 224;
+    const h = el.naturalHeight || el.height || 224;
 
-    const descriptor = Array.from(det.descriptor);
-    const variants   = [descriptor];
+    const allVariants = [];
+
+    // Helper: run SSD on a canvas and push descriptor if found
+    const tryExtract = async (cvs) => {
+      try {
+        const d = await faceapi
+          .detectSingleFace(cvs, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3, maxResults: 1 }))
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+        if (hasValid128D(d?.descriptor)) {
+          const v = Array.from(d.descriptor);
+          // Only add if sufficiently different from existing variants (avoid near-duplicates)
+          if (!allVariants.some(e => calculateEuclideanDistance(e, v) < 0.05))
+            allVariants.push(v);
+        }
+      } catch {}
+    };
+
+    // 1. Original image
+    await tryExtract(el);
+
+    // 2. Horizontal flip (covers left-profile shots)
+    const flipC = document.createElement('canvas');
+    flipC.width = w; flipC.height = h;
+    const flipCtx = flipC.getContext('2d', { willReadFrequently: true });
+    flipCtx.translate(w, 0); flipCtx.scale(-1, 1); flipCtx.drawImage(el, 0, 0, w, h);
+    await tryExtract(flipC);
+
+    // 3. Brightness boost (covers dim photos)
+    const brightC = document.createElement('canvas');
+    brightC.width = w; brightC.height = h;
+    const brightCtx = brightC.getContext('2d', { willReadFrequently: true });
+    brightCtx.filter = 'brightness(1.2) contrast(1.1)';
+    brightCtx.drawImage(el, 0, 0, w, h);
+    brightCtx.filter = 'none';
+    await tryExtract(brightC);
+
+    // 4. Slight contrast reduction (handles over-exposed photos)
+    const softC = document.createElement('canvas');
+    softC.width = w; softC.height = h;
+    const softCtx = softC.getContext('2d', { willReadFrequently: true });
+    softCtx.filter = 'brightness(0.9) contrast(0.9)';
+    softCtx.drawImage(el, 0, 0, w, h);
+    softCtx.filter = 'none';
+    await tryExtract(softC);
+
+    if (allVariants.length === 0) return null;
+
+    // Primary descriptor = average of all variants (more stable than any single one)
+    const descriptor = allVariants[0].map((_, i) =>
+      allVariants.reduce((sum, v) => sum + v[i], 0) / allVariants.length
+    );
+
     return {
       success: true, engine: 'face-api',
-      descriptor, descriptorVariants: variants,
+      descriptor, descriptorVariants: allVariants,
       humanDescriptor: null, humanDescriptorVariants: [],
-      box: {
-        x: Math.round(det.detection.box.x), y: Math.round(det.detection.box.y),
-        width: Math.round(det.detection.box.width), height: Math.round(det.detection.box.height)
-      },
-      score: Math.round((det.detection.score || 0.9) * 100)
+      box: { x: 0, y: 0, width: w, height: h },
+      score: 90
     };
   } catch (err) {
     console.error('[AI Vision] detectStudentFace error:', err);
@@ -269,19 +314,48 @@ async function getStudentDescriptors(student) {
   const descs = [];
   if (hasValid128D(student.faceDescriptor)) descs.push(Array.from(student.faceDescriptor));
   for (const v of (student.faceDescriptorVariants || []))
-    if (hasValid128D(v) && !descs.some(e => calculateEuclideanDistance(e, v) < 0.001))
+    if (hasValid128D(v) && !descs.some(e => calculateEuclideanDistance(e, v) < 0.05))
       descs.push(Array.from(v));
 
-  // Re-extract from profile image if nothing stored
-  if (descs.length === 0 && student.profileImage && !student.profileImage.includes('logo.jpg')) {
+  // Always try to extract additional variants from profile image for better
+  // side-angle and lighting coverage — augmented variants significantly improve
+  // recognition of non-frontal classroom poses
+  if (student.profileImage && !student.profileImage.includes('logo.jpg')) {
     try {
       await loadFaceModels();
       const img = await loadImage(student.profileImage, 8000);
-      const d = await faceapi
-        .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4, maxResults: 1 }))
-        .withFaceLandmarks()
-        .withFaceDescriptor();
-      if (hasValid128D(d?.descriptor)) descs.push(Array.from(d.descriptor));
+      const iw  = img.naturalWidth  || img.width  || 224;
+      const ih  = img.naturalHeight || img.height || 224;
+
+      const tryAdd = async (cvs) => {
+        try {
+          const d = await faceapi
+            .detectSingleFace(cvs, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3, maxResults: 1 }))
+            .withFaceLandmarks()
+            .withFaceDescriptor();
+          if (hasValid128D(d?.descriptor)) {
+            const v = Array.from(d.descriptor);
+            if (!descs.some(e => calculateEuclideanDistance(e, v) < 0.05)) descs.push(v);
+          }
+        } catch {}
+      };
+
+      // Original
+      await tryAdd(img);
+
+      // Horizontal flip
+      const fc = document.createElement('canvas'); fc.width = iw; fc.height = ih;
+      const fctx = fc.getContext('2d', { willReadFrequently: true });
+      fctx.translate(iw, 0); fctx.scale(-1, 1); fctx.drawImage(img, 0, 0, iw, ih);
+      await tryAdd(fc);
+
+      // Brightness boost
+      const bc = document.createElement('canvas'); bc.width = iw; bc.height = ih;
+      const bctx = bc.getContext('2d', { willReadFrequently: true });
+      bctx.filter = 'brightness(1.2) contrast(1.1)'; bctx.drawImage(img, 0, 0, iw, ih);
+      bctx.filter = 'none';
+      await tryAdd(bc);
+
     } catch {}
   }
 
@@ -493,19 +567,51 @@ export async function detectClassroomFaces(
 
   const allPairs = [];
 
+  // Pre-compute flipped descriptor for each detection — covers people turned sideways
+  const flippedDescriptors = await Promise.all(detections.map(async (det) => {
+    try {
+      const b   = det.detection.box;
+      // Crop the face region from the analysis canvas (scaled coords)
+      const sx  = Math.max(0, Math.round(b.x * scale));
+      const sy  = Math.max(0, Math.round(b.y * scale));
+      const sw  = Math.min(canvas.width  - sx, Math.round(b.width  * scale));
+      const sh  = Math.min(canvas.height - sy, Math.round(b.height * scale));
+      const fc  = document.createElement('canvas'); fc.width = sw; fc.height = sh;
+      const fctx = fc.getContext('2d', { willReadFrequently: true });
+      fctx.translate(sw, 0); fctx.scale(-1, 1);
+      fctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      // Upscale to 224 for better descriptor quality
+      const uc  = document.createElement('canvas'); uc.width = 224; uc.height = 224;
+      uc.getContext('2d', { willReadFrequently: true }).drawImage(fc, 0, 0, 224, 224);
+      const fd  = await faceapi
+        .detectSingleFace(uc, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.1, maxResults: 1 }))
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+      return hasValid128D(fd?.descriptor) ? Array.from(fd.descriptor) : null;
+    } catch { return null; }
+  }));
+
   for (let i = 0; i < detections.length; i++) {
     const det    = detections[i];
     const fDesc  = det.descriptor;
+    const fDescF = flippedDescriptors[i]; // flipped variant, may be null
     const box    = det.detection.box;
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 30) continue;
 
-    const threshold = fSize < 90 ? 0.58 : 0.50;
+    // Wider threshold for small/distant faces (< 90px) and side-angle poses
+    const threshold = fSize < 70 ? 0.62 : fSize < 120 ? 0.56 : 0.50;
     const logCands  = [];
 
     for (const e of matchable) {
       if (e.student?.faceRegistered === false) continue;
-      const dist = bestEuclideanDist(fDesc, e.descs128);
+      // Best distance across: forward descriptor vs all variants,
+      //                        flipped descriptor vs all variants
+      let dist = bestEuclideanDist(fDesc, e.descs128);
+      if (fDescF) {
+        const distF = bestEuclideanDist(fDescF, e.descs128);
+        if (distF < dist) dist = distF;
+      }
       if (Number.isFinite(dist)) {
         logCands.push({ name: e.student.name, dist });
         if (dist <= threshold)
