@@ -200,10 +200,12 @@ async function getStudentDescriptors(student) {
 
 async function getRefinedFaceDescriptor(targetImg, det) {
   const box = det.detection.box;
-  // Upscale small faces (< 140px) onto a 224x224 padded crop for sharper 68-point landmark alignment
-  if (box.width >= 140 && box.height >= 140) {
-    return det.descriptor;
+  if (hasValidDescriptor(Array.from(det.descriptor || []))) {
+    if (box.width >= 140 && box.height >= 140) {
+      return det.descriptor;
+    }
   }
+  // Upscale small faces (< 140px) onto a 224x224 padded crop for sharper 68-point landmark alignment
   try {
     const imgW = targetImg.naturalWidth || targetImg.width;
     const imgH = targetImg.naturalHeight || targetImg.height;
@@ -280,38 +282,181 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   analysisCtx.imageSmoothingQuality = 'high';
   analysisCtx.drawImage(targetImg, 0, 0, analysisCanvas.width, analysisCanvas.height);
 
-  const rawDetections = await faceapi
-    .detectAllFaces(analysisCanvas, new faceapi.SsdMobilenetv1Options({
-      minConfidence: 0.22,
-      maxResults: 300
-    }))
-    .withFaceLandmarks(false)
-    .withFaceDescriptors();
+  let rawDetections = [];
+
+  // Native browser detection is available in modern Chrome/Edge and is especially
+  // reliable for crowded photos. It is used before the SSD fallback.
+  if (typeof window !== 'undefined' && 'FaceDetector' in window) {
+    try {
+      const nativeDetector = new window.FaceDetector({
+        fastMode: false,
+        maxDetectedFaces: 100
+      });
+      const nativeFaces = await nativeDetector.detect(analysisCanvas);
+      for (const nativeFace of nativeFaces || []) {
+        const box = nativeFace.boundingBox;
+        if (!box?.width || !box?.height) continue;
+        const padded = Math.round(Math.max(box.width, box.height) * 0.18);
+        const sx = Math.max(0, Math.floor(box.x - padded));
+        const sy = Math.max(0, Math.floor(box.y - padded));
+        const sw = Math.min(analysisCanvas.width - sx, Math.ceil(box.width + padded * 2));
+        const sh = Math.min(analysisCanvas.height - sy, Math.ceil(box.height + padded * 2));
+        const crop = document.createElement('canvas');
+        crop.width = 224;
+        crop.height = 224;
+        const ctx = crop.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(analysisCanvas, sx, sy, sw, sh, 0, 0, 224, 224);
+        const descriptorResult = await faceapi
+          .detectSingleFace(crop, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.05 }))
+          .withFaceDescriptor();
+        rawDetections.push({
+          descriptor: descriptorResult?.descriptor || new Float32Array(128),
+          detection: {
+            box: {
+              x: sx,
+              y: sy,
+              width: sw,
+              height: sh
+            },
+            score: nativeFace.landmarks ? 0.99 : 0.95
+          }
+        });
+      }
+    } catch (nativeError) {
+      console.warn('[AI Vision] Native face detection unavailable:', nativeError.message);
+    }
+  }
+
+  // SSD fallback passes: normal image first, then a contrast-enhanced copy.
+  if (rawDetections.length === 0) {
+    const passCanvases = [analysisCanvas];
+    const enhancedCanvas = document.createElement('canvas');
+    enhancedCanvas.width = analysisCanvas.width;
+    enhancedCanvas.height = analysisCanvas.height;
+    const enhancedCtx = enhancedCanvas.getContext('2d');
+    enhancedCtx.filter = 'contrast(1.18) brightness(1.06) saturate(1.08)';
+    enhancedCtx.drawImage(analysisCanvas, 0, 0);
+    passCanvases.push(enhancedCanvas);
+
+    for (const passCanvas of passCanvases) {
+      try {
+        const passDetections = await faceapi
+          .detectAllFaces(passCanvas, new faceapi.SsdMobilenetv1Options({
+            minConfidence: 0.05,
+            maxResults: 300
+          }))
+          .withFaceLandmarks(false)
+          .withFaceDescriptors();
+        rawDetections.push(...(passDetections || []).map(det => ({
+          descriptor: det.descriptor,
+          detection: det.detection
+        })));
+        if (rawDetections.length > 0) break;
+      } catch (detectorError) {
+        console.warn('[AI Vision] SSD face pass failed:', detectorError.message);
+      }
+    }
+
+    // Last resort for crowded or partially occluded groups: scan overlapping tiles.
+    // This catches faces missed by whole-image SSD detection.
+    if (rawDetections.length === 0) {
+      const columns = 3;
+      const rows = 2;
+      const overlap = 0.18;
+      const tileWidth = Math.ceil(analysisCanvas.width / columns * (1 + overlap));
+      const tileHeight = Math.ceil(analysisCanvas.height / rows * (1 + overlap));
+
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+          const startX = Math.max(0, Math.round(column * (analysisCanvas.width - tileWidth) / Math.max(1, columns - 1)));
+          const startY = Math.max(0, Math.round(row * (analysisCanvas.height - tileHeight) / Math.max(1, rows - 1)));
+          const cropWidth = Math.min(tileWidth, analysisCanvas.width - startX);
+          const cropHeight = Math.min(tileHeight, analysisCanvas.height - startY);
+          const tileCanvas = document.createElement('canvas');
+          tileCanvas.width = cropWidth;
+          tileCanvas.height = cropHeight;
+          const tileCtx = tileCanvas.getContext('2d');
+          tileCtx.drawImage(
+            analysisCanvas,
+            startX,
+            startY,
+            cropWidth,
+            cropHeight,
+            0,
+            0,
+            cropWidth,
+            cropHeight
+          );
+
+          try {
+            const tileDetections = await faceapi
+              .detectAllFaces(tileCanvas, new faceapi.SsdMobilenetv1Options({
+                minConfidence: 0.05,
+                maxResults: 100
+              }))
+              .withFaceLandmarks(false)
+              .withFaceDescriptors();
+            for (const det of tileDetections || []) {
+              const box = det.detection.box;
+              rawDetections.push({
+                descriptor: det.descriptor,
+                detection: {
+                  box: {
+                    x: startX + box.x,
+                    y: startY + box.y,
+                    width: box.width,
+                    height: box.height
+                  },
+                  score: det.detection.score
+                }
+              });
+            }
+          } catch (tileError) {
+            console.warn('[AI Vision] Tiled face pass failed:', tileError.message);
+          }
+        }
+      }
+    }
+  }
 
   // Filter out non-face false positives (e.g. tiny artifacts or extreme aspect ratios)
   const scaleX = sourceWidth / analysisCanvas.width;
   const scaleY = sourceHeight / analysisCanvas.height;
-  const detections = (rawDetections || []).flatMap(det => {
+  const detections = [];
+  for (const det of rawDetections || []) {
     const b = det.detection.box;
     const ratio = b.width / Math.max(1, b.height);
     const sourceBoxWidth = b.width * scaleX;
     const sourceBoxHeight = b.height * scaleY;
     if (sourceBoxWidth < 12 || sourceBoxHeight < 12 || ratio < 0.45 || ratio > 1.65) {
-      return [];
+      continue;
     }
-    return [{
+    const normalizedBox = {
+      x: b.x * scaleX,
+      y: b.y * scaleY,
+      width: sourceBoxWidth,
+      height: sourceBoxHeight
+    };
+    const centerX = normalizedBox.x + normalizedBox.width / 2;
+    const centerY = normalizedBox.y + normalizedBox.height / 2;
+    const duplicate = detections.some(existing => {
+      const existingBox = existing.detection.box;
+      const existingX = existingBox.x + existingBox.width / 2;
+      const existingY = existingBox.y + existingBox.height / 2;
+      const distance = Math.hypot(centerX - existingX, centerY - existingY);
+      return distance < Math.max(normalizedBox.width, existingBox.width) * 0.35;
+    });
+    if (duplicate) continue;
+    detections.push({
       descriptor: det.descriptor,
       detection: {
-        box: {
-          x: b.x * scaleX,
-          y: b.y * scaleY,
-          width: sourceBoxWidth,
-          height: sourceBoxHeight
-        },
+        box: normalizedBox,
         score: det.detection.score
       }
-    }];
-  });
+    });
+  }
 
   if (!detections || detections.length === 0) {
     return {
