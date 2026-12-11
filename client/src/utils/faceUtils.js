@@ -767,11 +767,12 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const box = detections[i].detection.box;
     const faceSize = Math.min(box.width, box.height);
 
-    // Far or partially resolved faces are deliberately left unrecognized.
-    if (faceSize < 72) continue;
+    // Very distant faces cannot be identified reliably. They remain visible,
+    // but are not assigned to a student name.
+    if (faceSize < 64) continue;
 
-    const faceThreshold = faceSize < 110 ? 0.44 : faceSize < 160 ? 0.42 : 0.40;
-    const ambiguityMargin = faceSize < 110 ? 0.14 : 0.12;
+    const faceThreshold = faceSize < 110 ? 0.56 : faceSize < 160 ? 0.58 : 0.60;
+    const ambiguityMargin = faceSize < 110 ? 0.055 : 0.035;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -782,11 +783,9 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         .sort((a, b) => a - b);
       if (distances.length === 0) continue;
 
-      // Require the face to agree with more than one profile variant when
-      // variants are available. This removes a single lucky crop match.
-      const bestStudentDist = distances.length >= 2
-        ? (distances[0] + distances[1]) / 2
-        : distances[0];
+      // A person should match on at least one valid view. Averaging the first
+      // two variants can punish a usable profile because of one poor angle.
+      const bestStudentDist = distances[0];
       faceCandidates.push({
         faceIndex: i,
         student: entry.student,
