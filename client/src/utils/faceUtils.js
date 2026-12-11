@@ -271,6 +271,11 @@ async function getStudentDescriptors(student) {
     return studentDescriptorCache.get(cacheKey);
   }
 
+  if (student.faceRegistered === false) {
+    cacheStudentDescriptors(cacheKey, null);
+    return null;
+  }
+
   const descriptors = [];
   if (hasValidDescriptor(student.faceDescriptor)) {
     descriptors.push(Array.from(student.faceDescriptor));
@@ -762,22 +767,32 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const box = detections[i].detection.box;
     const faceSize = Math.min(box.width, box.height);
 
-    // A small or distant face cannot provide enough biometric detail for a
-    // reliable automatic identity decision. Leaving it unrecognized is safer
-    // than repeatedly assigning the wrong student.
-    if (faceSize < 58) continue;
+    // Far or partially resolved faces are deliberately left unrecognized.
+    if (faceSize < 72) continue;
 
-    const faceThreshold = faceSize < 90 ? 0.48 : faceSize < 140 ? 0.52 : 0.56;
-    const ambiguityMargin = faceSize < 90 ? 0.10 : 0.08;
+    const faceThreshold = faceSize < 110 ? 0.44 : faceSize < 160 ? 0.42 : 0.40;
+    const ambiguityMargin = faceSize < 110 ? 0.14 : 0.12;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
-      let bestStudentDist = Infinity;
-      for (const refDesc of entry.descriptors) {
-        const dist = calculateEuclideanDistance(faceDesc, refDesc);
-        if (dist < bestStudentDist) bestStudentDist = dist;
-      }
-      faceCandidates.push({ faceIndex: i, student: entry.student, dist: bestStudentDist, threshold: faceThreshold });
+      if (entry.student?.faceRegistered === false) continue;
+      const distances = entry.descriptors
+        .map(refDesc => calculateEuclideanDistance(faceDesc, refDesc))
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+      if (distances.length === 0) continue;
+
+      // Require the face to agree with more than one profile variant when
+      // variants are available. This removes a single lucky crop match.
+      const bestStudentDist = distances.length >= 2
+        ? (distances[0] + distances[1]) / 2
+        : distances[0];
+      faceCandidates.push({
+        faceIndex: i,
+        student: entry.student,
+        dist: bestStudentDist,
+        threshold: faceThreshold
+      });
     }
     faceCandidates.sort((a, b) => a.dist - b.dist);
     const best = faceCandidates[0];
@@ -803,8 +818,8 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const faceSize = detections[pair.faceIndex]?.detection?.box
       ? Math.min(detections[pair.faceIndex].detection.box.width, detections[pair.faceIndex].detection.box.height)
       : 0;
-    const sizePenalty = faceSize < 90 ? 8 : faceSize < 140 ? 4 : 0;
-    const confidence = Math.round(Math.max(0, 96 - pair.dist * 55 - sizePenalty));
+    const sizePenalty = faceSize < 110 ? 12 : faceSize < 160 ? 7 : 3;
+    const confidence = Math.round(Math.max(0, 94 - pair.dist * 70 - sizePenalty));
     const conf = Math.max(0, Math.min(99.5, confidence));
     assignments[pair.faceIndex] = { student: pair.student, confidence: conf };
   }
