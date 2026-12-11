@@ -17,18 +17,18 @@ function cacheStudentDescriptors(key, descriptors) {
     const oldestKey = studentDescriptorCache.keys().next().value;
     if (oldestKey) studentDescriptorCache.delete(oldestKey);
   }
-
-  function hasValidDescriptor(value) {
-    if (!Array.isArray(value) && !(value instanceof Float32Array)) return false;
-    if (value.length !== 128) return false;
-    let total = 0;
-    for (const item of value) {
-      if (!Number.isFinite(item)) return false;
-      total += Math.abs(item);
-    }
-    return total > 0.001;
-  }
   studentDescriptorCache.set(key, descriptors);
+}
+
+function hasValidDescriptor(value) {
+  if (!Array.isArray(value) && !(value instanceof Float32Array)) return false;
+  if (value.length !== 128) return false;
+  let total = 0;
+  for (const item of value) {
+    if (!Number.isFinite(item)) return false;
+    total += Math.abs(item);
+  }
+  return total > 0.001;
 }
 
 export async function loadFaceModels() {
@@ -103,7 +103,7 @@ export async function detectStudentFace(imageOrVideoElement) {
       const flipCanvas = document.createElement('canvas');
       flipCanvas.width = w;
       flipCanvas.height = h;
-      const ctx = flipCanvas.getContext('2d');
+      const ctx = flipCanvas.getContext('2d', { willReadFrequently: true });
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
       ctx.drawImage(el, 0, 0, w, h);
@@ -153,7 +153,7 @@ async function extractMultiViewDescriptors(img) {
     const flipCanvas = document.createElement('canvas');
     flipCanvas.width = w;
     flipCanvas.height = h;
-    const fctx = flipCanvas.getContext('2d');
+    const fctx = flipCanvas.getContext('2d', { willReadFrequently: true });
     fctx.translate(w, 0);
     fctx.scale(-1, 1);
     fctx.drawImage(img, 0, 0, w, h);
@@ -229,7 +229,7 @@ async function getRefinedFaceDescriptor(targetImg, det) {
     const cropCanvas = document.createElement('canvas');
     cropCanvas.width = 224;
     cropCanvas.height = 224;
-    const ctx = cropCanvas.getContext('2d');
+    const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.filter = 'contrast(1.12) brightness(1.03)';
@@ -321,7 +321,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   const upscale = Math.min(1.5, Math.max(1, 1400 / Math.max(sourceWidth, sourceHeight)));
   analysisCanvas.width = Math.max(sourceWidth, Math.round(sourceWidth * upscale));
   analysisCanvas.height = Math.max(sourceHeight, Math.round(sourceHeight * upscale));
-  const analysisCtx = analysisCanvas.getContext('2d');
+  const analysisCtx = analysisCanvas.getContext('2d', { willReadFrequently: true });
   analysisCtx.imageSmoothingEnabled = true;
   analysisCtx.imageSmoothingQuality = 'high';
   analysisCtx.drawImage(targetImg, 0, 0, analysisCanvas.width, analysisCanvas.height);
@@ -367,7 +367,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         const crop = document.createElement('canvas');
         crop.width = 224;
         crop.height = 224;
-        const ctx = crop.getContext('2d');
+        const ctx = crop.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(analysisCanvas, sx, sy, sw, sh, 0, 0, 224, 224);
@@ -398,7 +398,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const enhancedCanvas = document.createElement('canvas');
     enhancedCanvas.width = analysisCanvas.width;
     enhancedCanvas.height = analysisCanvas.height;
-    const enhancedCtx = enhancedCanvas.getContext('2d');
+    const enhancedCtx = enhancedCanvas.getContext('2d', { willReadFrequently: true });
     enhancedCtx.filter = 'contrast(1.18) brightness(1.06) saturate(1.08)';
     enhancedCtx.drawImage(analysisCanvas, 0, 0);
     passCanvases.push(enhancedCanvas);
@@ -440,7 +440,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
           const tileCanvas = document.createElement('canvas');
           tileCanvas.width = cropWidth;
           tileCanvas.height = cropHeight;
-          const tileCtx = tileCanvas.getContext('2d');
+          const tileCtx = tileCanvas.getContext('2d', { willReadFrequently: true });
           tileCtx.drawImage(
             analysisCanvas,
             startX,
@@ -553,9 +553,10 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   const refinedDescriptors = await Promise.all(
     detections.map(det => {
       const box = det.detection.box;
-      return Math.min(box.width, box.height) < 140
-        ? getRefinedFaceDescriptor(targetImg, det)
-        : det.descriptor;
+      if (Math.min(box.width, box.height) < 140) {
+        return getRefinedFaceDescriptor(targetImg, det);
+      }
+      return hasValidDescriptor(det.descriptor) ? det.descriptor : getRefinedFaceDescriptor(targetImg, det);
     })
   );
 
@@ -654,7 +655,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
  */
 export function drawClassroomCanvas(canvas, image, detections) {
   if (!canvas || !image) return;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
   canvas.width = image.naturalWidth || image.width || 1200;
   canvas.height = image.naturalHeight || image.height || 700;

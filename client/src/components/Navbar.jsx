@@ -99,7 +99,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
       const uploadFile = await compressProfilePhoto(file);
       const formData = new FormData();
       let response;
-      if (user?.role === 'student' && !user?.faceRegistered) {
+      if (user?.role === 'student') {
         const previewUrl = URL.createObjectURL(uploadFile);
         const { detectStudentFace } = await import('../utils/faceUtils');
         let detection;

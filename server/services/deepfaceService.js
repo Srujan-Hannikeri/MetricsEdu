@@ -26,11 +26,43 @@ function cosineDistance(vec1, vec2) {
   return 1.0 - dot / (Math.sqrt(norm1) * Math.sqrt(norm2));
 }
 
+const profileEmbeddingCache = new Map();
+const MAX_PROFILE_EMBEDDING_CACHE_ENTRIES = 500;
+
+async function getProfileEmbedding(student) {
+  if (!student?.profileImage) return null;
+  const cacheKey = `${student._id || ''}:${student.profileImage}`;
+  if (profileEmbeddingCache.has(cacheKey)) {
+    return profileEmbeddingCache.get(cacheKey);
+  }
+
+  const embeddings = await represent(student.profileImage, {
+    model_name: DEFAULT_MODEL,
+    detector_backend: 'retinaface'
+  });
+  if (!Array.isArray(embeddings) || embeddings.length === 0) {
+    profileEmbeddingCache.set(cacheKey, null);
+    return null;
+  }
+
+  const embedding = embeddings.find(item =>
+    Array.isArray(item.embedding) && item.embedding.length > 128
+  )?.embedding || embeddings[0]?.embedding || null;
+
+  if (profileEmbeddingCache.size >= MAX_PROFILE_EMBEDDING_CACHE_ENTRIES) {
+    const oldestKey = profileEmbeddingCache.keys().next().value;
+    if (oldestKey) profileEmbeddingCache.delete(oldestKey);
+  }
+  profileEmbeddingCache.set(cacheKey, embedding);
+  return embedding;
+}
+
 function toBase64Image(imageInput) {
   if (!imageInput) return null;
   if (Buffer.isBuffer(imageInput)) {
     return `data:image/jpeg;base64,${imageInput.toString('base64')}`;
   }
+
   if (typeof imageInput === 'string') {
     if (imageInput.startsWith('data:image/')) return imageInput;
     if (imageInput.startsWith('http://') || imageInput.startsWith('https://')) return imageInput;
@@ -145,9 +177,18 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
 
   for (let i = 0; i < detectedFaces.length; i++) {
     const face = detectedFaces[i];
+    if (!Array.isArray(face.embedding) || face.embedding.length === 0) continue;
+
     for (const student of enrolledStudents) {
-      if (!student.faceDescriptor || student.faceDescriptor.length !== face.embedding.length) continue;
-      const dist = cosineDistance(face.embedding, student.faceDescriptor);
+      let studentEmbedding = null;
+      if (Array.isArray(student.faceDescriptor) &&
+          student.faceDescriptor.length === face.embedding.length) {
+        studentEmbedding = student.faceDescriptor;
+      } else {
+        studentEmbedding = await getProfileEmbedding(student);
+      }
+      if (!studentEmbedding || studentEmbedding.length !== face.embedding.length) continue;
+      const dist = cosineDistance(face.embedding, studentEmbedding);
       if (dist <= threshold) {
         allPairs.push({ faceIndex: i, student, dist });
       }
