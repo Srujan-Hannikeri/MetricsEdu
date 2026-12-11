@@ -211,28 +211,38 @@ export async function detectStudentFace(imageOrVideoElement) {
 
 async function extractMultiViewDescriptors(img) {
   const descriptors = [];
-  let det = await faceapi
-    .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }))
-    .withFaceLandmarks(false)
-    .withFaceDescriptor();
-  if (!det) {
+  const w = img.naturalWidth || img.width || 224;
+  const h = img.naturalHeight || img.height || 224;
+
+  const collectDescriptor = async (canvas, option) => {
     try {
-      det = await faceapi
-        .detectSingleFace(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
+      const det = await faceapi
+        .detectSingleFace(canvas, option)
         .withFaceLandmarks(false)
         .withFaceDescriptor();
-    } catch {
-      det = null;
-    }
-  }
-  if (det) {
-    descriptors.push(Array.from(det.descriptor));
-  }
+      if (hasValidDescriptor(det?.descriptor)) {
+        const desc = Array.from(det.descriptor);
+        if (!descriptors.some(existing =>
+          calculateEuclideanDistance(existing, desc) < 0.002
+        )) descriptors.push(desc);
+      }
+    } catch {}
+  };
+
+  await collectDescriptor(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.20 }));
+  await collectDescriptor(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }));
+
+  const fullCanvas = document.createElement('canvas');
+  fullCanvas.width = w;
+  fullCanvas.height = h;
+  const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
+  fullCtx.filter = 'contrast(1.08) brightness(1.04)';
+  fullCtx.drawImage(img, 0, 0, w, h);
+  fullCtx.filter = 'none';
+  await collectDescriptor(fullCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }));
 
   // Horizontal flip augmentation (improves accuracy for slight head turns)
   try {
-    const w = img.naturalWidth || img.width || 224;
-    const h = img.naturalHeight || img.height || 224;
     const flipCanvas = document.createElement('canvas');
     flipCanvas.width = w;
     flipCanvas.height = h;
@@ -339,11 +349,6 @@ async function getRefinedFaceDescriptor(targetImg, det) {
       box.width <= 0 || box.height <= 0) {
     return null;
   }
-  if (hasValidDescriptor(Array.from(det.descriptor || []))) {
-    if (box.width >= 140 && box.height >= 140) {
-      return det.descriptor;
-    }
-  }
   // Upscale small faces (< 140px) onto a 224x224 padded crop for sharper 68-point landmark alignment
   try {
     const imgW = targetImg.naturalWidth || targetImg.width;
@@ -365,18 +370,35 @@ async function getRefinedFaceDescriptor(targetImg, det) {
     ctx.filter = 'contrast(1.12) brightness(1.03)';
     ctx.drawImage(targetImg, sx, sy, sw, sh, 0, 0, 224, 224);
     ctx.filter = 'none';
+    const variants = [];
+    const collect = async (canvas, option) => {
+      try {
+        const refined = await faceapi
+          .detectSingleFace(canvas, option)
+          .withFaceLandmarks(false)
+          .withFaceDescriptor();
+        if (hasValidDescriptor(refined?.descriptor)) variants.push(Array.from(refined.descriptor));
+      } catch {}
+    };
+    await collect(cropCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.20 }));
+    await collect(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }));
 
-    const refined = await faceapi
-      .detectSingleFace(cropCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.20 }))
-      .withFaceLandmarks(false)
-      .withFaceDescriptor();
-    if (refined) return refined.descriptor;
+    const flipCanvas = document.createElement('canvas');
+    flipCanvas.width = 224;
+    flipCanvas.height = 224;
+    const flipCtx = flipCanvas.getContext('2d', { willReadFrequently: true });
+    flipCtx.translate(224, 0);
+    flipCtx.scale(-1, 1);
+    flipCtx.drawImage(cropCanvas, 0, 0, 224, 224);
+    await collect(flipCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.20 }));
 
-    const ssdRefined = await faceapi
-      .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.20, maxResults: 1 }))
-      .withFaceLandmarks(false)
-      .withFaceDescriptor();
-    return ssdRefined?.descriptor || det.descriptor;
+    if (variants.length > 0) {
+      const length = variants[0].length;
+      return variants[0].map((_, index) =>
+        variants.reduce((sum, variant) => sum + variant[index], 0) / variants.length
+      );
+    }
+    return det.descriptor;
   } catch {
     return det.descriptor;
   }
@@ -470,7 +492,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   try {
     const ssdDetections = await faceapi
       .detectAllFaces(analysisCanvas, new faceapi.SsdMobilenetv1Options({
-        minConfidence: 0.35,
+        minConfidence: 0.15,
         maxResults: 100
       }));
     for (const det of ssdDetections || []) {
@@ -486,22 +508,24 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   }
 
   if (rawDetections.length === 0) {
-    try {
-      const tinyDetections = await faceapi
-        .detectAllFaces(analysisCanvas, new faceapi.TinyFaceDetectorOptions({
-          inputSize: 416,
-          scoreThreshold: 0.35
-        }));
-      for (const det of tinyDetections || []) {
-        const box = getDetectorBox(det);
-        if (!box) continue;
-        rawDetections.push({
-          descriptor: null,
-          detection: { box, score: getDetectorScore(det) }
-        });
+    for (const inputSize of [160, 224, 320, 416, 608]) {
+      try {
+        const tinyDetections = await faceapi
+          .detectAllFaces(analysisCanvas, new faceapi.TinyFaceDetectorOptions({
+            inputSize,
+            scoreThreshold: 0.05
+          }));
+        for (const det of tinyDetections || []) {
+          const box = getDetectorBox(det);
+          if (!box) continue;
+          rawDetections.push({
+            descriptor: null,
+            detection: { box, score: getDetectorScore(det) }
+          });
+        }
+      } catch (tinyError) {
+        console.warn(`[AI Vision] TinyFace ${inputSize} failed:`, tinyError.message);
       }
-    } catch (tinyError) {
-      console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);
     }
   }
 
@@ -654,7 +678,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const ratio = b.width / Math.max(1, b.height);
     const sourceBoxWidth = b.width * scaleX;
     const sourceBoxHeight = b.height * scaleY;
-    if (sourceBoxWidth < 48 || sourceBoxHeight < 48 || ratio < 0.55 || ratio > 1.45) {
+    if (sourceBoxWidth < 28 || sourceBoxHeight < 28 || ratio < 0.45 || ratio > 1.55) {
       continue;
     }
     const score = getDetectorScore(det);
@@ -725,10 +749,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     detections.map(det => {
       if (!det?.detection?.box) return null;
       const box = det.detection.box;
-      if (Math.min(box.width, box.height) < 140) {
-        return getRefinedFaceDescriptor(targetImg, det);
-      }
-      return hasValidDescriptor(det.descriptor) ? det.descriptor : getRefinedFaceDescriptor(targetImg, det);
+      return getRefinedFaceDescriptor(targetImg, det);
     })
   );
 
@@ -740,7 +761,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (!faceDesc || !detections[i]?.detection?.box) continue;
     const box = detections[i].detection.box;
     const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
-    const faceThreshold = isSmallOrBlurred ? 0.64 : 0.58;
+    const faceThreshold = isSmallOrBlurred ? 0.68 : 0.62;
 
     const faceCandidates = [];
     for (const entry of studentsWithDescriptors) {
@@ -758,7 +779,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
     // Do not treat a close pair of people as a match unless the chosen student
     // is measurably closer than every alternative.
-    if (secondBest && best.dist + 0.035 >= secondBest.dist) continue;
+    if (secondBest && best.dist + 0.020 >= secondBest.dist) continue;
     pairs.push(best);
   }
 
