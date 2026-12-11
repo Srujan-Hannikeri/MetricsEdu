@@ -1,4 +1,5 @@
 import * as faceapi from '@vladmandic/face-api';
+import * as HumanModule from '@vladmandic/human';
 import { api } from '../services/api';
 
 /**
@@ -9,7 +10,10 @@ import { api } from '../services/api';
  */
 
 let modelsLoadPromise = null;
+let humanInstance = null;
+let humanLoadPromise = null;
 const studentDescriptorCache = new Map();
+const studentHumanDescriptorCache = new Map();
 const MAX_DESCRIPTOR_CACHE_ENTRIES = 80;
 
 function cacheStudentDescriptors(key, descriptors) {
@@ -87,6 +91,46 @@ export async function loadFaceModels() {
   return modelsLoadPromise;
 }
 
+export async function loadHumanFaceEngine() {
+  if (humanInstance) return humanInstance;
+  if (humanLoadPromise) return humanLoadPromise;
+  humanLoadPromise = (async () => {
+    const Human = HumanModule.Human || HumanModule.default;
+    if (!Human) throw new Error('Human face engine unavailable');
+    humanInstance = new Human({
+      backend: 'webgl',
+      modelBasePath: '/models/human',
+      filter: { enabled: true, equalization: true },
+      face: {
+        enabled: true,
+        detector: { rotation: true, return: true, maxDetected: 100, minConfidence: 0.15 },
+        mesh: { enabled: true },
+        iris: { enabled: false },
+        description: { enabled: true },
+        emotion: { enabled: false },
+        antispoof: { enabled: false },
+        liveness: { enabled: false }
+      },
+      body: { enabled: false },
+      hand: { enabled: false },
+      object: { enabled: false },
+      gesture: { enabled: false }
+    });
+    await humanInstance.load();
+    await humanInstance.warmup();
+    return humanInstance;
+  })().catch(error => {
+    humanLoadPromise = null;
+    humanInstance = null;
+    throw error;
+  });
+  return humanLoadPromise;
+}
+
+function getHumanFaces(result) {
+  return Array.isArray(result?.face) ? result.face : [];
+}
+
 export function calculateEuclideanDistance(desc1, desc2) {
   if (!desc1 || !desc2 || desc1.length !== desc2.length || desc1.length === 0) return Infinity;
   let sum = 0.0;
@@ -95,6 +139,21 @@ export function calculateEuclideanDistance(desc1, desc2) {
     sum += diff * diff;
   }
   return Math.sqrt(sum);
+}
+
+function cosineSimilarity(desc1, desc2) {
+  if (!Array.isArray(desc1) || !Array.isArray(desc2) ||
+      desc1.length !== desc2.length || desc1.length === 0) return -1;
+  let dot = 0;
+  let norm1 = 0;
+  let norm2 = 0;
+  for (let i = 0; i < desc1.length; i++) {
+    dot += desc1[i] * desc2[i];
+    norm1 += desc1[i] * desc1[i];
+    norm2 += desc2[i] * desc2[i];
+  }
+  if (norm1 === 0 || norm2 === 0) return -1;
+  return dot / (Math.sqrt(norm1) * Math.sqrt(norm2));
 }
 
 /**
@@ -112,6 +171,39 @@ export async function detectStudentFace(imageOrVideoElement) {
         el.onload = resolve;
         el.onerror = reject;
       });
+    }
+
+    let humanDescriptor = null;
+    let humanDescriptorVariants = [];
+    try {
+      const human = await loadHumanFaceEngine();
+      const humanResult = await human.detect(el);
+      const humanFaces = getHumanFaces(humanResult);
+      if (humanFaces.length > 0) {
+        const humanFace = humanFaces.find(face => hasValidDescriptor(face.embedding))
+          || humanFaces[0];
+        if (Array.isArray(humanFace?.embedding) && humanFace.embedding.length >= 512) {
+          humanDescriptor = Array.from(humanFace.embedding);
+          humanDescriptorVariants = [humanDescriptor];
+
+          const w = el.naturalWidth || el.width || 224;
+          const h = el.naturalHeight || el.height || 224;
+          const flipCanvas = document.createElement('canvas');
+          flipCanvas.width = w;
+          flipCanvas.height = h;
+          const ctx = flipCanvas.getContext('2d', { willReadFrequently: true });
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(el, 0, 0, w, h);
+          const flipResult = await human.detect(flipCanvas);
+          const flipFace = getHumanFaces(flipResult)[0];
+          if (Array.isArray(flipFace?.embedding) && flipFace.embedding.length >= 512) {
+            humanDescriptorVariants.push(Array.from(flipFace.embedding));
+          }
+        }
+      }
+    } catch (humanError) {
+      console.warn('[AI Vision] Human enrollment engine unavailable:', humanError.message);
     }
 
     let det = await faceapi
@@ -195,6 +287,8 @@ export async function detectStudentFace(imageOrVideoElement) {
       engine: 'DeepFace Vision',
       descriptor,
       descriptorVariants: variants,
+      humanDescriptor,
+      humanDescriptorVariants,
       box: {
         x: Math.round(det.detection.box.x),
         y: Math.round(det.detection.box.y),
@@ -350,6 +444,69 @@ async function getStudentDescriptors(student) {
   }
 }
 
+async function getStudentHumanDescriptors(student) {
+  const sid = student._id?.toString() || student.usn;
+  const cacheKey = `${sid}:${student.profileImage || ''}:${Array.isArray(student.humanFaceDescriptorVariants)
+    ? student.humanFaceDescriptorVariants.length
+    : 0}`;
+  if (studentHumanDescriptorCache.has(cacheKey)) {
+    return studentHumanDescriptorCache.get(cacheKey);
+  }
+
+  const descriptors = [];
+  if (Array.isArray(student.humanFaceDescriptor) && student.humanFaceDescriptor.length >= 512) {
+    descriptors.push(Array.from(student.humanFaceDescriptor));
+  }
+  if (Array.isArray(student.humanFaceDescriptorVariants)) {
+    for (const variant of student.humanFaceDescriptorVariants) {
+      if (Array.isArray(variant) && variant.length >= 512 &&
+          !descriptors.some(existing => calculateEuclideanDistance(existing, variant) < 0.001)) {
+        descriptors.push(Array.from(variant));
+      }
+    }
+  }
+
+  if (descriptors.length > 0) {
+    studentHumanDescriptorCache.set(cacheKey, descriptors);
+    return descriptors;
+  }
+
+  if (!student.profileImage || student.profileImage.includes('logo.jpg')) {
+    studentHumanDescriptorCache.set(cacheKey, null);
+    return null;
+  }
+
+  try {
+    let img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = student.profileImage;
+    await new Promise((resolve, reject) => {
+      const timeoutId = setTimeout(() => reject(new Error('Profile photo timed out')), 8000);
+      img.onload = () => {
+        clearTimeout(timeoutId);
+        resolve();
+      };
+      img.onerror = () => {
+        clearTimeout(timeoutId);
+        reject(new Error('Profile photo could not be loaded'));
+      };
+    });
+    const human = await loadHumanFaceEngine();
+    const result = await human.detect(img);
+    for (const face of getHumanFaces(result)) {
+      if (Array.isArray(face.embedding) && face.embedding.length >= 512) {
+        descriptors.push(Array.from(face.embedding));
+      }
+    }
+  } catch {
+    // The legacy 128D descriptor remains available for older profiles.
+  }
+
+  const result = descriptors.length > 0 ? descriptors : null;
+  studentHumanDescriptorCache.set(cacheKey, result);
+  return result;
+}
+
 async function getRefinedFaceDescriptor(targetImg, det) {
   if (!det?.detection?.box) return null;
   const box = det.detection.box;
@@ -493,6 +650,32 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   analysisCtx.drawImage(targetImg, 0, 0, analysisCanvas.width, analysisCanvas.height);
 
   let rawDetections = [];
+
+  // Human provides stronger face alignment, mesh preprocessing, and 1024D
+  // embeddings. Use it as the primary classroom detector before legacy engines.
+  try {
+    const human = await loadHumanFaceEngine();
+    const humanResult = await human.detect(analysisCanvas);
+    for (const face of getHumanFaces(humanResult)) {
+      const boxArray = Array.isArray(face?.box) ? face.box : null;
+      const box = boxArray && boxArray.length >= 4
+        ? { x: Number(boxArray[0]), y: Number(boxArray[1]), width: Number(boxArray[2]), height: Number(boxArray[3]) }
+        : getDetectorBox(face);
+      if (!box || box.width < 28 || box.height < 28) continue;
+      rawDetections.push({
+        descriptor: null,
+        humanDescriptor: Array.isArray(face.embedding) && face.embedding.length >= 512
+          ? Array.from(face.embedding)
+          : null,
+        detection: {
+          box,
+          score: Number(face.boxScore || face.faceScore || 0)
+        }
+      });
+    }
+  } catch (humanError) {
+    console.warn('[AI Vision] Human classroom engine unavailable:', humanError.message);
+  }
 
   // SSD is the primary group-photo detector. It consistently returns the correct
   // number of people in the bundled classroom images; TinyFace is only used as
@@ -696,8 +879,13 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
       width: sourceBoxWidth,
       height: sourceBoxHeight
     };
+    if (normalizedBox.width > sourceWidth * 0.75 ||
+        normalizedBox.height > sourceHeight * 0.75) {
+      continue;
+    }
     accepted.push({
       descriptor: det.descriptor,
+      humanDescriptor: det.humanDescriptor || null,
       detection: {
         box: normalizedBox,
         score
@@ -737,6 +925,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
 
   // Extract/resolve multi-view 128D descriptors for all enrolled students with registered photos
   const studentsWithDescriptors = [];
+  const humanStudentsWithDescriptors = [];
   const registeredProfileCount = enrolledStudents.filter(student =>
     student?.faceRegistered === true ||
     (hasValidDescriptor(student?.faceDescriptor) && student.profileImage)
@@ -747,11 +936,17 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     const resolved = await Promise.all(
       batch.map(async stu => {
         const descs = await getStudentDescriptors(stu);
-        return descs ? { student: stu, descriptors: descs } : null;
+        const humanDescs = await getStudentHumanDescriptors(stu);
+        return {
+          student: stu,
+          descriptors: descs || [],
+          humanDescriptors: humanDescs || []
+        };
       })
     );
     for (const item of resolved) {
-      if (item) studentsWithDescriptors.push(item);
+      if (item.descriptors.length > 0) studentsWithDescriptors.push(item);
+      if (item.humanDescriptors.length > 0) humanStudentsWithDescriptors.push(item);
     }
   }
 
@@ -778,34 +973,50 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
     if (faceSize < 48) continue;
 
     const faceThreshold = faceSize < 110 ? 0.58 : faceSize < 160 ? 0.60 : 0.62;
-    const ambiguityMargin = faceSize < 110 ? 0.06 : 0.04;
 
     const faceCandidates = [];
-    for (const entry of studentsWithDescriptors) {
-      if (entry.student?.faceRegistered === false) continue;
-      const distances = entry.descriptors
-        .map(refDesc => calculateEuclideanDistance(faceDesc, refDesc))
-        .filter(Number.isFinite)
-        .sort((a, b) => a - b);
-      if (distances.length === 0) continue;
-
-      // A person should match on at least one valid view. Averaging the first
-      // two variants can punish a usable profile because of one poor angle.
-      const bestStudentDist = distances[0];
-      faceCandidates.push({
-        faceIndex: i,
-        student: entry.student,
-        dist: bestStudentDist,
-        threshold: faceThreshold
-      });
+    const humanFaceDesc = detections[i].humanDescriptor;
+    if (Array.isArray(humanFaceDesc) && humanFaceDesc.length >= 512 &&
+        humanStudentsWithDescriptors.length > 0) {
+      for (const entry of humanStudentsWithDescriptors) {
+        if (entry.student?.faceRegistered === false) continue;
+        let bestSimilarity = -1;
+        for (const refDesc of entry.humanDescriptors) {
+          const similarity = cosineSimilarity(humanFaceDesc, refDesc);
+          if (similarity > bestSimilarity) bestSimilarity = similarity;
+        }
+        if (bestSimilarity < 0) continue;
+        faceCandidates.push({
+          faceIndex: i,
+          student: entry.student,
+          dist: 1 - bestSimilarity,
+          threshold: faceSize < 110 ? 0.42 : 0.38
+        });
+      }
+    } else {
+      for (const entry of studentsWithDescriptors) {
+        if (entry.student?.faceRegistered === false) continue;
+        const distances = entry.descriptors
+          .map(refDesc => calculateEuclideanDistance(faceDesc, refDesc))
+          .filter(Number.isFinite)
+          .sort((a, b) => a - b);
+        if (distances.length === 0) continue;
+        faceCandidates.push({
+          faceIndex: i,
+          student: entry.student,
+          dist: distances[0],
+          threshold: faceThreshold
+        });
+      }
     }
     faceCandidates.sort((a, b) => a.dist - b.dist);
     const best = faceCandidates[0];
     const secondBest = faceCandidates[1];
-    if (!best || best.dist > faceThreshold) continue;
+    if (!best || best.dist > best.threshold) continue;
 
     // Do not treat a close pair of people as a match unless the chosen student
     // is measurably closer than every alternative.
+    const ambiguityMargin = detections[i].humanDescriptor ? 0.10 : 0.06;
     if (secondBest && best.dist + ambiguityMargin >= secondBest.dist) continue;
     pairs.push(best);
   }
@@ -841,7 +1052,9 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
         width: Math.round(b.width),
         height: Math.round(b.height)
       },
-      descriptor: [],
+      descriptor: det.humanDescriptor
+        ? Array.from(det.humanDescriptor)
+        : Array.from(refinedDescriptors[idx] || []),
       isMatch,
       student: isMatch ? hit.student : null,
       confidence: isMatch ? hit.confidence : 0

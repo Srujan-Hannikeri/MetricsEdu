@@ -158,6 +158,14 @@ const userSchema = new mongoose.Schema({
     type: [[Number]],
     default: []
   },
+  humanFaceDescriptor: {
+    type: [Number],
+    default: []
+  },
+  humanFaceDescriptorVariants: {
+    type: [[Number]],
+    default: []
+  },
   faceRegisteredAt: {
     type: Date
   },
@@ -213,6 +221,8 @@ userSchema.methods.toSafeObject = function () {
   delete obj.password;
   delete obj.faceDescriptor;
   delete obj.faceDescriptorVariants;
+  delete obj.humanFaceDescriptor;
+  delete obj.humanFaceDescriptorVariants;
   delete obj.faceppToken;
   delete obj.resetPasswordOTP;
   delete obj.resetPasswordExpires;

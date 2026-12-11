@@ -11,7 +11,7 @@ const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 exports.registerFace = async (req, res) => {
   try {
     const studentId = req.user._id;
-    const { faceDescriptor, faceDescriptorVariants, facePhotoBase64 } = req.body;
+    const { faceDescriptor, faceDescriptorVariants, humanFaceDescriptor, humanFaceDescriptorVariants, facePhotoBase64 } = req.body;
     let profileImagePath = req.body.profileImageUrl || '';
     let confidenceScore = 98;
 
@@ -54,6 +54,35 @@ exports.registerFace = async (req, res) => {
       .map(descriptor => descriptor.map(Number))
       .filter(descriptor => descriptor.every(Number.isFinite));
 
+    let parsedHumanDescriptor = [];
+    if (typeof humanFaceDescriptor === 'string' && humanFaceDescriptor.trim()) {
+      try {
+        parsedHumanDescriptor = JSON.parse(humanFaceDescriptor);
+      } catch {
+        parsedHumanDescriptor = [];
+      }
+    } else if (Array.isArray(humanFaceDescriptor)) {
+      parsedHumanDescriptor = humanFaceDescriptor;
+    }
+
+    let parsedHumanVariants = [];
+    if (typeof humanFaceDescriptorVariants === 'string' && humanFaceDescriptorVariants.trim()) {
+      try {
+        parsedHumanVariants = JSON.parse(humanFaceDescriptorVariants);
+      } catch {
+        parsedHumanVariants = [];
+      }
+    } else if (Array.isArray(humanFaceDescriptorVariants)) {
+      parsedHumanVariants = humanFaceDescriptorVariants;
+    }
+    parsedHumanVariants = parsedHumanVariants
+      .filter(descriptor => Array.isArray(descriptor) && descriptor.length >= 512)
+      .map(descriptor => descriptor.map(Number))
+      .filter(descriptor => descriptor.every(Number.isFinite));
+    if (Array.isArray(parsedHumanDescriptor) && parsedHumanDescriptor.length < 512) {
+      parsedHumanDescriptor = [];
+    }
+
     // If no descriptor was sent and DeepFace Python API is online, extract 512D embedding
     if ((!parsedDescriptor || parsedDescriptor.length === 0)) {
       const photoInput = req.file?.buffer || facePhotoBase64 || profileImagePath;
@@ -70,6 +99,8 @@ exports.registerFace = async (req, res) => {
       faceRegistered: true,
       faceDescriptor: parsedDescriptor,
       faceDescriptorVariants: parsedVariants,
+      humanFaceDescriptor: parsedHumanDescriptor,
+      humanFaceDescriptorVariants: parsedHumanVariants,
       faceRegisteredAt: new Date(),
       photoUpdateRequired: false,
       lastConfidenceScore: confidenceScore

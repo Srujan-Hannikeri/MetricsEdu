@@ -115,6 +115,12 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
         if (Array.isArray(detection.descriptorVariants)) {
           formData.append('faceDescriptorVariants', JSON.stringify(detection.descriptorVariants));
         }
+        if (Array.isArray(detection.humanDescriptorVariants)) {
+          formData.append('humanFaceDescriptorVariants', JSON.stringify(detection.humanDescriptorVariants));
+        }
+        if (Array.isArray(detection.humanDescriptor)) {
+          formData.append('humanFaceDescriptor', JSON.stringify(detection.humanDescriptor));
+        }
         formData.append('facePhoto', uploadFile);
         response = await api.registerStudentFace(formData);
       } else if (['student', 'teacher', 'admin'].includes(user?.role)) {
