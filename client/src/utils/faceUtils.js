@@ -205,7 +205,12 @@ async function getStudentDescriptors(student) {
 }
 
 async function getRefinedFaceDescriptor(targetImg, det) {
+  if (!det?.detection?.box) return null;
   const box = det.detection.box;
+  if (!Number.isFinite(box.width) || !Number.isFinite(box.height) ||
+      box.width <= 0 || box.height <= 0) {
+    return null;
+  }
   if (hasValidDescriptor(Array.from(det.descriptor || []))) {
     if (box.width >= 140 && box.height >= 140) {
       return det.descriptor;
@@ -215,6 +220,7 @@ async function getRefinedFaceDescriptor(targetImg, det) {
   try {
     const imgW = targetImg.naturalWidth || targetImg.width;
     const imgH = targetImg.naturalHeight || targetImg.height;
+    if (!imgW || !imgH) return hasValidDescriptor(det.descriptor) ? det.descriptor : null;
     const padX = box.width * 0.45;
     const padY = box.height * 0.45;
     const sx = Math.max(0, Math.floor(box.x - padX));
@@ -331,10 +337,12 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
           inputSize,
           scoreThreshold: 0.01
         }));
-      rawDetections.push(...(tinyDetections || []).map(det => ({
-        descriptor: det.descriptor,
-        detection: det.detection
-      })));
+      rawDetections.push(...(tinyDetections || [])
+        .filter(det => det?.detection?.box)
+        .map(det => ({
+          descriptor: null,
+          detection: det.detection
+        })));
     }
   } catch (tinyError) {
     console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);
@@ -403,10 +411,12 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
             minConfidence: 0.05,
             maxResults: 300
           }));
-        rawDetections.push(...(passDetections || []).map(det => ({
-          descriptor: det.descriptor,
-          detection: det.detection
-        })));
+        rawDetections.push(...(passDetections || [])
+          .filter(det => det?.detection?.box)
+          .map(det => ({
+            descriptor: null,
+            detection: det.detection
+          })));
         if (rawDetections.length > 0) break;
       } catch (detectorError) {
         console.warn('[AI Vision] SSD face pass failed:', detectorError.message);
@@ -451,6 +461,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
                 maxResults: 100
               }));
             for (const det of tileDetections || []) {
+              if (!det?.detection?.box) continue;
               const box = det.detection.box;
               rawDetections.push({
                 descriptor: det.descriptor,
@@ -478,6 +489,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   const scaleY = sourceHeight / analysisCanvas.height;
   const detections = [];
   for (const det of rawDetections || []) {
+    if (!det?.detection?.box) continue;
     const b = det.detection.box;
     const ratio = b.width / Math.max(1, b.height);
     const sourceBoxWidth = b.width * scaleX;
@@ -541,6 +553,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   // Refine descriptors for small faces in group/classroom photos via 224x224 high-res crop
   const refinedDescriptors = await Promise.all(
     detections.map(det => {
+      if (!det?.detection?.box) return null;
       const box = det.detection.box;
       if (Math.min(box.width, box.height) < 140) {
         return getRefinedFaceDescriptor(targetImg, det);
@@ -554,6 +567,7 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   const pairs = [];
   for (let i = 0; i < detections.length; i++) {
     const faceDesc = refinedDescriptors[i];
+    if (!faceDesc || !detections[i]?.detection?.box) continue;
     const box = detections[i].detection.box;
     const isSmallOrBlurred = Math.min(box.width, box.height) < 120;
     const faceThreshold = isSmallOrBlurred ? 0.62 : 0.56;
