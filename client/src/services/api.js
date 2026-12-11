@@ -242,7 +242,7 @@ export const api = {
     const query = division ? `?division=${encodeURIComponent(division)}` : '';
     return request(`/attendance/course/${courseId}/students${query}`);
   },
-  analyzeClassroomDeepFace: (formData) => request('/attendance/deepface-analyze', { method: 'POST', body: formData }),
+  analyzeClassroomDeepFace: (formData, signal) => request('/attendance/deepface-analyze', { method: 'POST', body: formData, signal }),
   submitClassroomAttendance: (formData) => request('/attendance/process-photo', { method: 'POST', body: formData }),
   getTeacherSessions: (filters = {}) => {
     const params = new URLSearchParams();

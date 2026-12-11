@@ -1,4 +1,5 @@
 import * as faceapi from '@vladmandic/face-api';
+import { api } from '../services/api';
 
 /**
  * MetricsEdu Real-Time Face Vision Utilities
@@ -31,6 +32,7 @@ export async function loadFaceModels() {
       await Promise.race([
         Promise.all([
         faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
         faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
         faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
         ]),
@@ -41,6 +43,7 @@ export async function loadFaceModels() {
       const CDN = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model';
       await Promise.all([
         faceapi.nets.ssdMobilenetv1.loadFromUri(CDN),
+        faceapi.nets.tinyFaceDetector.loadFromUri(CDN),
         faceapi.nets.faceLandmark68Net.loadFromUri(CDN),
         faceapi.nets.faceRecognitionNet.loadFromUri(CDN)
       ]);
@@ -245,6 +248,40 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   try {
   await loadFaceModels();
 
+  // Prefer DeepFace when its Python service is available. It is most reliable for
+  // crowded photos; browser engines remain as immediate fallbacks.
+  try {
+    if (photoParam instanceof File || photoParam instanceof Blob) {
+      const deepFaceForm = new FormData();
+      if (courseId) deepFaceForm.append('courseId', courseId);
+      if (division) deepFaceForm.append('division', division);
+      if (timeSlot) deepFaceForm.append('timeSlot', timeSlot);
+      deepFaceForm.append('classroomPhoto', photoParam);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      try {
+        const deepFaceResult = await api.analyzeClassroomDeepFace(deepFaceForm, controller.signal);
+        if (!deepFaceResult?.unavailable && Array.isArray(deepFaceResult.detections)) {
+          if (deepFaceResult.detections.length > 0) {
+            return {
+              success: true,
+              engine: 'DeepFace',
+              detections: deepFaceResult.detections,
+              matchedCount: deepFaceResult.matchedCount || 0,
+              totalFaces: deepFaceResult.totalFaces || deepFaceResult.detections.length,
+              noFaceDetected: deepFaceResult.detections.length === 0,
+              message: deepFaceResult.message || ''
+            };
+          }
+        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+  } catch (deepFaceError) {
+    console.warn('[AI Vision] DeepFace fallback unavailable:', deepFaceError.message);
+  }
+
   let targetImg = imageElement;
   if (!targetImg) {
     targetImg = new Image();
@@ -283,6 +320,26 @@ export async function detectClassroomFaces(photoParam, enrolledStudents = [], co
   analysisCtx.drawImage(targetImg, 0, 0, analysisCanvas.width, analysisCanvas.height);
 
   let rawDetections = [];
+
+  // TinyFaceDetector is better for small, distant, or dense classroom faces.
+  try {
+    for (const inputSize of [416, 608]) {
+      const tinyDetections = await faceapi
+        .detectAllFaces(analysisCanvas, new faceapi.TinyFaceDetectorOptions({
+          inputSize,
+          scoreThreshold: 0.08
+        }))
+        .withFaceLandmarks(false)
+        .withFaceDescriptors();
+      rawDetections.push(...(tinyDetections || []).map(det => ({
+        descriptor: det.descriptor,
+        detection: det.detection
+      })));
+      if (rawDetections.length >= 3) break;
+    }
+  } catch (tinyError) {
+    console.warn('[AI Vision] TinyFace detector failed:', tinyError.message);
+  }
 
   // Native browser detection is available in modern Chrome/Edge and is especially
   // reliable for crowded photos. It is used before the SSD fallback.
