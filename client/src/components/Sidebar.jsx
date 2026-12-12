@@ -46,15 +46,15 @@ export default function Sidebar({
 
       case 'admin':
         return [
-          { id: 'overview', label: 'Executive Overview', desc: 'Institutional KPIs & metrics', icon: ShieldCheck },
-          { id: 'online-class', label: 'Online Class', desc: 'Virtual classroom tracking', icon: Video },
-          { id: 'timetable', label: 'Timetable Master', desc: 'Matrix allocation & periods', icon: Calendar },
-          { id: 'divisions', label: 'Division Allocator', desc: 'Student batch allocation', icon: Users },
-          { id: 'faculty-tracker', label: 'Faculty Tracker', desc: 'Live teacher status & periods', icon: School },
-          { id: 'courses', label: 'Courses Directory', desc: 'Curriculum & subject codes', icon: BookOpen },
-          { id: 'users', label: 'User Directory', desc: 'Faculty, students & credentials', icon: UserCheck },
-          { id: 'marks-overview', label: 'Marks & Analytics', desc: 'Institutional academic standings', icon: TrendingUp },
-          { id: 'calendar', label: 'Academic Calendar', desc: 'Term events & exam dates', icon: Calendar }
+          { id: 'overview',              label: 'Executive Overview',      desc: 'Institutional KPIs & metrics',       icon: ShieldCheck  },
+          { id: 'timetable',             label: 'Timetable Master',        desc: 'Matrix allocation & periods',        icon: Calendar     },
+          { id: 'divisions',             label: 'Division Allocator',      desc: 'Student batch allocation',           icon: Users        },
+          { id: 'faculty-tracker',       label: 'Faculty Tracker',         desc: 'Live teacher status & periods',      icon: School       },
+          { id: 'courses',               label: 'Courses Directory',       desc: 'Curriculum & subject codes',         icon: BookOpen     },
+          { id: 'users',                 label: 'User Directory',          desc: 'Faculty, students & credentials',    icon: UserCheck    },
+          { id: 'marks-overview',        label: 'Marks & Analytics',       desc: 'Institutional academic standings',   icon: TrendingUp   },
+          { id: 'attendance-registers',  label: 'Attendance Registers',    desc: 'Branch / sem / div / subject view',  icon: Award        },
+          { id: 'calendar',              label: 'Academic Calendar',       desc: 'Term events & exam dates',           icon: Calendar     }
         ];
 
       default:

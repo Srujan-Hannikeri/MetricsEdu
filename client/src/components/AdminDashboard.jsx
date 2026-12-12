@@ -7,12 +7,11 @@ import {
   Building2, Layers, Tag, AlertTriangle, Megaphone, Award, ClipboardList
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
-const TimetableTable       = React.lazy(() => import('./TimetableTable'));
-const FacultyTrackerPage   = React.lazy(() => import('./FacultyTrackerPage'));
+const TimetableTable          = React.lazy(() => import('./TimetableTable'));
+const FacultyTrackerPage      = React.lazy(() => import('./FacultyTrackerPage'));
 const AdminAttendanceRegister = React.lazy(() => import('./AdminAttendanceRegister'));
-const AcademicHub = React.lazy(() => import('./AcademicHub'));
-const MarksOverviewPage = React.lazy(() => import('./MarksOverviewPage'));
-const OnlineClassesManager = React.lazy(() => import('./OnlineClassesManager'));
+const AcademicHub             = React.lazy(() => import('./AcademicHub'));
+const MarksOverviewPage       = React.lazy(() => import('./MarksOverviewPage'));
 import { downloadAttendance } from '../utils/exportUtils';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -2020,10 +2019,6 @@ export default function AdminDashboard({ user }) {
             <div className="py-12 text-center text-slate-400 text-sm">No attendance sessions recorded yet.</div>
           )}
         </div>
-      )}
-
-      {activePage === 'online-class' && (
-        <OnlineClassesManager user={user} />
       )}
 
       {(activePage === 'marks' || activePage === 'marks-overview') && (

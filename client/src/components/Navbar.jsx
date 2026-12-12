@@ -209,16 +209,15 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
       ];
     } else if (user?.role === 'admin') {
       return [
-        { id: 'overview', label: 'Institutional Overview', desc: 'Analytics & attendance rates', icon: ShieldCheck, color: 'text-rose-400 bg-rose-500/15 border-rose-500/30' },
-        { id: 'online-class', label: 'Online Classes Monitor', desc: 'Active virtual lectures & stats', icon: Video, color: 'text-purple-400 bg-purple-500/15 border-purple-500/30' },
-        { id: 'timetable', label: 'Timetable Matrix', desc: 'Edit & allocate classes', icon: Calendar, color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30' },
-        { id: 'divisions', label: 'Divisions Allocator', desc: 'Manage section division lists', icon: Users, color: 'text-teal-400 bg-teal-500/15 border-teal-500/30' },
-        { id: 'faculty-tracker', label: 'Faculty Tracker', desc: 'Lecturer live locations & gaps', icon: School, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
-        { id: 'courses', label: 'Department Courses', desc: 'Curriculum & subject codes', icon: BookOpen, color: 'text-amber-400 bg-amber-500/15 border-amber-500/30' },
-        { id: 'users', label: 'User Directory', desc: 'Students, teachers & credentials', icon: UserCheck, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
-        { id: 'marks-overview', label: 'Marks Analytics', desc: 'Student standings & stats', icon: TrendingUp, color: 'text-pink-400 bg-pink-500/15 border-pink-500/30' },
-        { id: 'attendance-registers', label: 'Attendance Registers', desc: 'Sem/div/sub date-wise registers', icon: ClipboardList, color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30' },
-        { id: 'calendar', label: 'Academic Calendar', desc: 'Campus events & holidays', icon: Calendar, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' }
+        { id: 'overview',             label: 'Institutional Overview',   desc: 'Analytics & attendance rates',        icon: ShieldCheck,  color: 'text-rose-400 bg-rose-500/15 border-rose-500/30'    },
+        { id: 'timetable',            label: 'Timetable Matrix',         desc: 'Edit & allocate classes',             icon: Calendar,     color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30'    },
+        { id: 'divisions',            label: 'Divisions Allocator',      desc: 'Manage section division lists',       icon: Users,        color: 'text-teal-400 bg-teal-500/15 border-teal-500/30'    },
+        { id: 'faculty-tracker',      label: 'Faculty Tracker',          desc: 'Lecturer live locations & gaps',      icon: School,       color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
+        { id: 'courses',              label: 'Department Courses',       desc: 'Curriculum & subject codes',          icon: BookOpen,     color: 'text-amber-400 bg-amber-500/15 border-amber-500/30'  },
+        { id: 'users',                label: 'User Directory',           desc: 'Students, teachers & credentials',   icon: UserCheck,    color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
+        { id: 'marks-overview',       label: 'Marks Analytics',          desc: 'Student standings & stats',          icon: TrendingUp,   color: 'text-pink-400 bg-pink-500/15 border-pink-500/30'     },
+        { id: 'attendance-registers', label: 'Attendance Registers',     desc: 'Branch / sem / div / subject view',  icon: ClipboardList,color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30'    },
+        { id: 'calendar',             label: 'Academic Calendar',        desc: 'Campus events & holidays',           icon: Calendar,     color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' }
       ];
     }
     return [];
