@@ -113,12 +113,6 @@ export default function AdminDashboard({ user }) {
   ] : COLLEGE_BRANCHES;
 
   const ACTIVE_SEMESTERS = isDiploma ? [1,2,3,4,5,6] : COLLEGE_SEMESTERS;
-
-  // Derived from actually-loaded courses — used in filter dropdowns so users
-  // only see branches/semesters/divisions that have real data
-  const LOADED_BRANCHES  = [...new Set(courses.map(c => c.branch).filter(Boolean))].sort();
-  const LOADED_SEMESTERS = [...new Set(courses.map(c => c.semester).filter(Boolean))].sort((a,b)=>a-b);
-  const LOADED_DIVISIONS = [...new Set(courses.map(c => (c.section||'').toUpperCase()).filter(Boolean))].sort();
   const SCHOOL_STDS = ['1st Std','2nd Std','3rd Std','4th Std','5th Std',
                        '6th Std','7th Std','8th Std','9th Std','10th Std'];
   const PUC_YEARS = ['1st PUC','2nd PUC'];
@@ -689,6 +683,12 @@ export default function AdminDashboard({ user }) {
     group.division === selectedSubjectDivision ||
     (!group.division && !explicitlyConfiguredCodes.has(group.code.toUpperCase()))
   );
+
+  // ── Derived from loaded courses — only show values that exist in real data ──
+  // Placed here after all useState hooks to avoid temporal dead zone errors.
+  const LOADED_BRANCHES  = [...new Set(courses.map(c => c.branch).filter(Boolean))].sort();
+  const LOADED_SEMESTERS = [...new Set(courses.map(c => c.semester).filter(Boolean))].sort((a, b) => a - b);
+  const LOADED_DIVISIONS = [...new Set(courses.map(c => (c.section || '').toUpperCase()).filter(Boolean))].sort();
 
   // ─────────────────────────────────────────────────────────────────────────
   // RENDER

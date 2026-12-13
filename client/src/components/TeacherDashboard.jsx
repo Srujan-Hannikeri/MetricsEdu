@@ -365,6 +365,13 @@ export default function TeacherDashboard({ user }) {
     }
   }, [activeTab, timetableScope, user?.role]);
 
+  // When teacher switches to department timetable, always load fresh dept slots
+  useEffect(() => {
+    if (timetableScope === 'department') {
+      loadAssignedSlots(true);
+    }
+  }, [timetableScope]);
+
   useEffect(() => {
     if (activeTab === 'history') loadPastSessions();
     // Pre-warm face-api models in the background when teacher opens take-attendance
@@ -831,17 +838,21 @@ export default function TeacherDashboard({ user }) {
       : String(slot.semester || slot.course?.semester || '');
   const timetableCohorts = [...new Set(timetableSourceSlots.map(getTimetableCohort).filter(Boolean))]
     .sort((a, b) => /^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) - Number(b) : a.localeCompare(b));
-  const activeTimetableCohort = timetableCohorts.includes(timetableCohort)
-    ? timetableCohort
-    : timetableCohorts[0] || '';
+  const activeTimetableCohort = timetableCohort === 'ALL'
+    ? 'ALL'
+    : timetableCohorts.includes(timetableCohort)
+      ? timetableCohort
+      : timetableCohorts[0] || '';
   const timetableDivisions = [...new Set(timetableSourceSlots.map(slot => (slot.division || 'A').toUpperCase()))]
     .sort();
-  const activeTimetableDivision = timetableDivisions.includes(selectedTimetableDiv)
-    ? selectedTimetableDiv
-    : timetableDivisions[0] || 'A';
+  const activeTimetableDivision = selectedTimetableDiv === 'ALL'
+    ? 'ALL'
+    : timetableDivisions.includes(selectedTimetableDiv)
+      ? selectedTimetableDiv
+      : timetableDivisions[0] || 'A';
   const timetableSlots = timetableSourceSlots.filter(slot =>
-    (slot.division || 'A').toUpperCase() === activeTimetableDivision &&
-    (!activeTimetableCohort || getTimetableCohort(slot) === activeTimetableCohort)
+    (activeTimetableDivision === 'ALL' || (slot.division || 'A').toUpperCase() === activeTimetableDivision) &&
+    (activeTimetableCohort === 'ALL' || !activeTimetableCohort || getTimetableCohort(slot) === activeTimetableCohort)
   );
 
   if (liveOnlineRoom) {
@@ -1336,6 +1347,9 @@ export default function TeacherDashboard({ user }) {
               </div>
               <select value={activeTimetableCohort} onChange={event => setTimetableCohort(event.target.value)}
                 className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white">
+                {timetableScope === 'department' && (
+                  <option value="ALL">All Semesters</option>
+                )}
                 {timetableCohorts.map(cohort => (
                   <option key={cohort} value={cohort}>
                     {user?.institutionType === 'pu_college' ? cohort : user?.institutionType === 'school' ? cohort : `Semester ${cohort}`}
@@ -1344,6 +1358,9 @@ export default function TeacherDashboard({ user }) {
               </select>
               <select value={activeTimetableDivision} onChange={event => setSelectedTimetableDiv(event.target.value)}
                 className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white">
+                {timetableScope === 'department' && (
+                  <option value="ALL">All Divisions</option>
+                )}
                 {timetableDivisions.map(div => <option key={div} value={div}>Division {div}</option>)}
               </select>
             </div>
