@@ -210,13 +210,13 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
     } else if (user?.role === 'admin') {
       return [
         { id: 'overview',             label: 'Institutional Overview',   desc: 'Analytics & attendance rates',        icon: ShieldCheck,  color: 'text-rose-400 bg-rose-500/15 border-rose-500/30'    },
+        { id: 'attendance-registers', label: 'Attendance Registers',     desc: 'Branch / sem / div / subject view',  icon: ClipboardList,color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30'    },
         { id: 'timetable',            label: 'Timetable Matrix',         desc: 'Edit & allocate classes',             icon: Calendar,     color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30'    },
         { id: 'divisions',            label: 'Divisions Allocator',      desc: 'Manage section division lists',       icon: Users,        color: 'text-teal-400 bg-teal-500/15 border-teal-500/30'    },
         { id: 'faculty-tracker',      label: 'Faculty Tracker',          desc: 'Lecturer live locations & gaps',      icon: School,       color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
         { id: 'courses',              label: 'Department Courses',       desc: 'Curriculum & subject codes',          icon: BookOpen,     color: 'text-amber-400 bg-amber-500/15 border-amber-500/30'  },
         { id: 'users',                label: 'User Directory',           desc: 'Students, teachers & credentials',   icon: UserCheck,    color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
         { id: 'marks-overview',       label: 'Marks Analytics',          desc: 'Student standings & stats',          icon: TrendingUp,   color: 'text-pink-400 bg-pink-500/15 border-pink-500/30'     },
-        { id: 'attendance-registers', label: 'Attendance Registers',     desc: 'Branch / sem / div / subject view',  icon: ClipboardList,color: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30'    },
         { id: 'calendar',             label: 'Academic Calendar',        desc: 'Campus events & holidays',           icon: Calendar,     color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' }
       ];
     }
@@ -373,10 +373,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
               title={(isMobileMenuOpen !== undefined ? isMobileMenuOpen : showMobileMenu) ? 'Close Menu' : 'Open Menu'}
             >
               {(isMobileMenuOpen !== undefined ? isMobileMenuOpen : showMobileMenu) ? (
-                <>
-                  <X className="w-4 h-4 text-slate-300 group-hover:text-white" />
-                  <span className="text-slate-300 group-hover:text-white font-medium">Close Menu</span>
-                </>
+                <X className="w-4 h-4 text-slate-300 group-hover:text-white" />
               ) : (
                 <>
                   <Menu className="w-4 h-4 text-[#00C49F] group-hover:scale-105 transition-transform" />
@@ -388,7 +385,8 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
             <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
               <span className="text-slate-500">Navigation:</span>
               <span className="text-cyan-300 font-bold">{badge.label}</span>
-              {user.division && (
+              {/* Show division only for students — teachers and admins don't have a fixed division */}
+              {user.role === 'student' && user.division && (
                 <span className="ml-1 px-1.5 py-0.2 rounded bg-[#00a896]/20 text-[#00C49F] border border-[#00a896]/40 text-[10px]">
                   Div {user.division}
                 </span>

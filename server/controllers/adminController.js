@@ -8,7 +8,8 @@ const {
   getStudentCohortFilter,
   getTenantAdminId,
   isSameInstitution,
-  normalizeInstitutionType
+  normalizeInstitutionType,
+  dedupCourses
 } = require('../config/institutions');
 
 const SCHEDULE_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1510,11 +1511,11 @@ exports.getCourses = async (req, res) => {
     if (pucDept) filter.pucDept = pucDept;
     if (section) filter.section = String(section).toUpperCase();
 
-    const courses = await Course.find(filter)
+    const rawCourses = await Course.find(filter)
       .select('-enrolledStudents')
       .populate('teacher', 'name teacherId email')
       .lean();
-    return res.json({ success: true, courses });
+    return res.json({ success: true, courses: dedupCourses(rawCourses) });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }

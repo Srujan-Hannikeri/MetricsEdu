@@ -4,7 +4,7 @@ const Course = require('../models/Course');
 const User = require('../models/User');
 const QuizSubmission = require('../models/QuizSubmission');
 const LearningPost = require('../models/LearningPost');
-const { getTenantAdminId, getInstitutionTypeFilter } = require('../config/institutions');
+const { getTenantAdminId, getInstitutionTypeFilter, dedupCourses } = require('../config/institutions');
 
 // Helper to sanitize score input
 function parseNumeric(val, defaultVal = 0) {
@@ -131,12 +131,13 @@ exports.getTeacherCourses = async (req, res) => {
       query.teacher = req.user._id;
     }
 
-    const courses = await Course.find(query)
+    const rawCourses = await Course.find(query)
       .populate('teacher', 'name teacherId email')
       .select('-enrolledStudents')
       .sort({ code: 1, title: 1 })
       .lean();
 
+    const courses = dedupCourses(rawCourses);
     if (courses.length === 0) return res.json({ success: true, courses: [] });
 
     const rosterFilters = courses.map(course => getCourseRosterFilter(course, tenantAdminId));

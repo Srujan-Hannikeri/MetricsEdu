@@ -47,6 +47,9 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
       if (res.courses && res.courses.length > 0) {
         setCourses(res.courses);
         setSelectedCourseId(res.courses[0]._id);
+        // Auto-select the first division from assigned courses
+        const firstDiv = (res.courses[0].section || '').toUpperCase() || 'A';
+        setSelectedDivision(firstDiv);
       }
     } catch (err) {
       console.warn('Error loading teacher courses:', err);
@@ -245,7 +248,7 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
                 </select>
               </div>
 
-              {/* Select Division */}
+              {/* Select Division — only divisions from teacher's assigned courses */}
               <div>
                 <label className="text-slate-300 font-bold block mb-1">
                   Target Division *
@@ -255,9 +258,13 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
                   onChange={(e) => setSelectedDivision(e.target.value.toUpperCase())}
                   className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-white text-xs font-mono font-bold focus:outline-none focus:border-[#00C49F]"
                 >
-                  {['A', 'B', 'C', 'D', 'E'].map(d => (
-                    <option key={d} value={d}>Division {d}</option>
-                  ))}
+                  {[...new Set(courses.map(c => (c.section || '').toUpperCase()).filter(Boolean))]
+                    .sort()
+                    .map(d => (
+                      <option key={d} value={d}>Division {d}</option>
+                    ))
+                  }
+                  {courses.length === 0 && <option value="A">Division A</option>}
                 </select>
               </div>
 
@@ -340,27 +347,6 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
           <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
             When your lecturer launches an online class for Division <strong>{activeDivision}</strong>, it will appear here automatically with an instant join button.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <span className="text-xs text-slate-400 font-mono">Check Division:</span>
-            <div className="inline-flex rounded-xl bg-[#040d1a] p-1 border border-[#133966]">
-              {['A', 'B', 'C', 'D'].map(d => (
-                <button
-                  key={d}
-                  onClick={() => {
-                    setActiveDivision(d);
-                    setTimeout(checkActiveSession, 50);
-                  }}
-                  className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all ${
-                    activeDivision === d
-                      ? 'bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] shadow-md'
-                      : 'text-slate-300 hover:text-white hover:bg-[#071b34]'
-                  }`}
-                >
-                  Div {d}
-                </button>
-              ))}
-            </div>
-          </div>
           <div className="pt-2">
             <span className="text-[11px] font-mono text-cyan-300 bg-[#00a896]/15 px-3 py-1 rounded-full border border-[#00a896]/30">
               Attendance policy: 80% presence during lecture = Present

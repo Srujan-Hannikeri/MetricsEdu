@@ -171,7 +171,10 @@ export default function AdminAttendanceRegister({ user }) {
           <select value={semester} onChange={e=>{setSemester(e.target.value); setCourseId(''); setRegister(null);}}
             className="bg-[#040d1a] border border-[#133966] text-white text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-[#00a896]">
             <option value="">All</option>
-            {[1,2,3,4,5,6,7,8].map(s=><option key={s} value={s}>Sem {s}</option>)}
+            {semesters.length > 0
+              ? semesters.map(s=><option key={s} value={s}>Sem {s}</option>)
+              : [1,2,3,4,5,6,7,8].map(s=><option key={s} value={s}>Sem {s}</option>)
+            }
           </select>
         </div>
         <div className="flex flex-col gap-1 min-w-[100px]">
@@ -179,7 +182,7 @@ export default function AdminAttendanceRegister({ user }) {
           <select value={division} onChange={e=>{setDivision(e.target.value); setCourseId(''); setRegister(null);}}
             className="bg-[#040d1a] border border-[#133966] text-white text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-[#00a896]">
             <option value="">All</option>
-            {['A','B','C','D'].map(d=><option key={d} value={d}>Div {d}</option>)}
+            {divisions.map(d=><option key={d} value={d}>Div {d}</option>)}
           </select>
         </div>
         <div className="flex flex-col gap-1 flex-1 min-w-[160px]">
@@ -221,22 +224,60 @@ export default function AdminAttendanceRegister({ user }) {
       </div>
 
       {/* Loading / empty states */}
-      {!courseId && !loadingCourses && (
-        <div className="py-16 flex flex-col items-center gap-3 text-slate-500">
-          <ClipboardList className="w-10 h-10 text-slate-700" />
-          <p className="text-sm">Select a subject to view its attendance register.</p>
-          {courses.length === 0 && semester && <p className="text-xs text-slate-600">No subjects found for the selected filters.</p>}
+      {loadingCourses && (
+        <div className="flex items-center justify-center gap-2 py-16 text-slate-400 text-xs">
+          <RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" /> Loading subjects…
         </div>
       )}
-      {loadingCourses && <div className="flex items-center justify-center gap-2 py-10 text-slate-400 text-xs"><RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]"/>Loading subjects…</div>}
-      {loading && <div className="flex items-center justify-center gap-2 py-10 text-slate-400 text-xs"><RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]"/>Loading register…</div>}
-      {error && !loading && <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs"><AlertCircle className="w-4 h-4 shrink-0"/>{error}</div>}
+
+      {!loadingCourses && !courseId && (
+        <div className="py-16 flex flex-col items-center gap-3 bg-[#071b34]/80 rounded-2xl border border-[#133966]">
+          <ClipboardList className="w-12 h-12 text-slate-700" />
+          {courses.length === 0 ? (
+            <>
+              <p className="text-sm font-semibold text-slate-400">No subjects found</p>
+              <p className="text-xs text-slate-600 text-center max-w-xs">
+                {semester
+                  ? `No courses are assigned for Semester ${semester}${division ? `, Division ${division}` : ''}. Try a different filter.`
+                  : 'No courses have been created yet. Add courses from the Courses Directory.'}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-semibold text-slate-400">Select a subject to view its register</p>
+              <p className="text-xs text-slate-600">{courses.length} subject{courses.length !== 1 ? 's' : ''} available — use the filters above to narrow down</p>
+            </>
+          )}
+        </div>
+      )}
+
+      {loading && (
+        <div className="flex items-center justify-center gap-2 py-16 text-slate-400 text-xs">
+          <RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" /> Loading register…
+        </div>
+      )}
+
+      {error && !loading && (
+        <div className="flex items-center gap-2 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <div>
+            <p className="font-semibold">Could not load register</p>
+            <p className="text-rose-400/80 mt-0.5">{error}</p>
+          </div>
+        </div>
+      )}
 
       {/* Register table */}
       {register && !loading && (
         register.students.length === 0 ? (
-          <div className="py-12 text-center text-slate-500 text-sm bg-[#071b34]/80 rounded-2xl border border-[#133966]">
-            No attendance sessions recorded for this subject yet.
+          <div className="py-16 flex flex-col items-center gap-3 bg-[#071b34]/80 rounded-2xl border border-[#133966]">
+            <ClipboardList className="w-12 h-12 text-slate-700" />
+            <p className="text-sm font-semibold text-slate-400">No attendance records yet</p>
+            <p className="text-xs text-slate-600 text-center max-w-xs">
+              No attendance sessions have been taken for <span className="text-slate-300">{register.course.code} — {register.course.title}</span>
+              {register.division ? ` (Division ${register.division})` : ''} yet.
+              Once teachers take attendance, it will appear here.
+            </p>
           </div>
         ) : (
           <div className="bg-[#071b34]/95 border border-[#133966] rounded-2xl overflow-hidden">

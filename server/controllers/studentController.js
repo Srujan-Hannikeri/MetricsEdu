@@ -1,7 +1,7 @@
 const User = require('../models/User');
 const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
-const { getStudentCohortFilter } = require('../config/institutions');
+const { getStudentCohortFilter, dedupCourses } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
 const deepfaceService = require('../services/deepfaceService');
 const emailService = require('../services/emailService');
@@ -19,15 +19,22 @@ exports.learnDescriptor = async (req, res) => {
     const { studentId, descriptor } = req.body;
     if (!studentId) return res.status(400).json({ success: false, message: 'studentId is required.' });
 
-    // Parse and validate the 128D descriptor
-    let parsed = [];
-    try { parsed = typeof descriptor === 'string' ? JSON.parse(descriptor) : descriptor; } catch {}
-    if (!Array.isArray(parsed) || parsed.length !== 128) {
-      return res.status(400).json({ success: false, message: 'descriptor must be a 128-element array.' });
+    // Accept a single descriptor OR an array of descriptors
+    let rawDescriptors = descriptor;
+    if (!Array.isArray(rawDescriptors)) rawDescriptors = [];
+    // Detect if it's a flat 128D array (single) or array-of-arrays (multiple)
+    if (rawDescriptors.length > 0 && typeof rawDescriptors[0] === 'number') {
+      rawDescriptors = [rawDescriptors]; // wrap single into array
     }
-    parsed = parsed.map(Number);
-    if (!parsed.every(Number.isFinite)) {
-      return res.status(400).json({ success: false, message: 'descriptor contains non-numeric values.' });
+
+    const parsedDescriptors = rawDescriptors
+      .map(d => {
+        try { return (typeof d === 'string' ? JSON.parse(d) : d).map(Number); } catch { return null; }
+      })
+      .filter(d => Array.isArray(d) && d.length === 128 && d.every(Number.isFinite));
+
+    if (parsedDescriptors.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid 128D descriptors provided.' });
     }
 
     // Verify student belongs to the same institution as the teacher
@@ -41,36 +48,42 @@ exports.learnDescriptor = async (req, res) => {
 
     if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
 
-    // Compute Euclidean distance to deduplicate: only add if sufficiently different
-    // from every existing stored variant (threshold 0.08 — same as matching margin)
+    // Deduplicate: only add descriptors sufficiently different from all existing variants
     const existing = [
       ...(student.faceDescriptorVariants || []),
       ...(student.faceDescriptor?.length === 128 ? [student.faceDescriptor] : [])
-    ];
-    const isDuplicate = existing.some(v => {
-      if (!Array.isArray(v) || v.length !== 128) return false;
-      let s = 0;
-      for (let i = 0; i < 128; i++) { const d = parsed[i] - v[i]; s += d * d; }
-      return Math.sqrt(s) < 0.08;
-    });
+    ].filter(v => Array.isArray(v) && v.length === 128);
 
-    if (isDuplicate) {
-      return res.json({ success: true, learned: false, message: 'Descriptor already represented in stored variants.' });
+    let updatedVariants = [...(student.faceDescriptorVariants || [])];
+    let addedCount = 0;
+
+    for (const parsed of parsedDescriptors) {
+      const isDuplicate = [...existing, ...updatedVariants].some(v => {
+        if (!Array.isArray(v) || v.length !== 128) return false;
+        let s = 0;
+        for (let i = 0; i < 128; i++) { const d = parsed[i] - v[i]; s += d * d; }
+        return Math.sqrt(s) < 0.08;
+      });
+      if (isDuplicate) continue;
+
+      // Cap at 12 variants total — drop oldest if over limit
+      if (updatedVariants.length >= 12) {
+        updatedVariants = updatedVariants.slice(updatedVariants.length - 11);
+      }
+      updatedVariants.push(parsed);
+      addedCount++;
     }
 
-    // Cap variants at 10 — drop the oldest if over limit
-    const MAX_VARIANTS = 10;
-    const currentVariants = student.faceDescriptorVariants || [];
-    const updatedVariants = currentVariants.length >= MAX_VARIANTS
-      ? [...currentVariants.slice(currentVariants.length - (MAX_VARIANTS - 1)), parsed]
-      : [...currentVariants, parsed];
+    if (addedCount === 0) {
+      return res.json({ success: true, learned: false, message: 'All descriptors already represented in stored variants.', variantCount: updatedVariants.length });
+    }
 
     await User.updateOne(
       { _id: studentId },
       { $set: { faceDescriptorVariants: updatedVariants, faceRegistered: true } }
     );
 
-    console.info(`[Face Learning] Added variant for student ${studentId} (${student.name}). Total variants: ${updatedVariants.length}`);
+    console.info(`[Face Learning] Added ${addedCount} variant(s) for student ${studentId} (${student.name}). Total: ${updatedVariants.length}`);
     return res.json({ success: true, learned: true, variantCount: updatedVariants.length });
   } catch (error) {
     console.error('learnDescriptor error:', error);
@@ -235,11 +248,12 @@ exports.getStudentDashboard = async (req, res) => {
       createdByAdmin: student.createdByAdmin,
       section: (student.section || student.division || 'A').toUpperCase()
     };
-    const courses = await Course.find(courseFilter)
+    const rawCourses = await Course.find(courseFilter)
       .select('code title teacher')
       .populate('teacher', 'name')
       .sort({ createdAt: 1, _id: 1 })
       .lean();
+    const courses = dedupCourses(rawCourses);
     const courseIds = courses.map(course => course._id);
     const subjectsByIdentity = new Map();
     for (const course of courses) {

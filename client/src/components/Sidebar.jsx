@@ -47,13 +47,13 @@ export default function Sidebar({
       case 'admin':
         return [
           { id: 'overview',              label: 'Executive Overview',      desc: 'Institutional KPIs & metrics',       icon: ShieldCheck  },
+          { id: 'attendance-registers',  label: 'Attendance Registers',    desc: 'Branch / sem / div / subject view',  icon: Award        },
           { id: 'timetable',             label: 'Timetable Master',        desc: 'Matrix allocation & periods',        icon: Calendar     },
           { id: 'divisions',             label: 'Division Allocator',      desc: 'Student batch allocation',           icon: Users        },
           { id: 'faculty-tracker',       label: 'Faculty Tracker',         desc: 'Live teacher status & periods',      icon: School       },
           { id: 'courses',               label: 'Courses Directory',       desc: 'Curriculum & subject codes',         icon: BookOpen     },
           { id: 'users',                 label: 'User Directory',          desc: 'Faculty, students & credentials',    icon: UserCheck    },
           { id: 'marks-overview',        label: 'Marks & Analytics',       desc: 'Institutional academic standings',   icon: TrendingUp   },
-          { id: 'attendance-registers',  label: 'Attendance Registers',    desc: 'Branch / sem / div / subject view',  icon: Award        },
           { id: 'calendar',              label: 'Academic Calendar',       desc: 'Term events & exam dates',           icon: Calendar     }
         ];
 
@@ -122,7 +122,7 @@ export default function Sidebar({
               <span className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border ${badge.color} uppercase`}>
                 {badge.label}
               </span>
-              {user.division && (
+              {user.role === 'student' && user.division && (
                 <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-[#00a896]/20 text-[#00C49F] border border-[#00a896]/40">
                   Div {user.division}
                 </span>

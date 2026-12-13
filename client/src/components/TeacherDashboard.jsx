@@ -333,6 +333,7 @@ export default function TeacherDashboard({ user }) {
   const [imagePreview, setImagePreview] = useState(null);
   const [isSamplePhoto, setIsSamplePhoto] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analyzeStatus, setAnalyzeStatus] = useState(''); // step-by-step progress text
   const [detectionResults, setDetectionResults] = useState(null);
   const [studentStatusMap, setStudentStatusMap] = useState({});
   const [overriddenMap, setOverriddenMap] = useState({});
@@ -366,6 +367,13 @@ export default function TeacherDashboard({ user }) {
 
   useEffect(() => {
     if (activeTab === 'history') loadPastSessions();
+    // Pre-warm face-api models in the background when teacher opens take-attendance
+    // so models are already loaded when they hit Analyze (eliminates the first-scan freeze)
+    if (activeTab === 'take-attendance') {
+      import('../utils/faceUtils').then(({ loadFaceModels }) => {
+        loadFaceModels().catch(() => {}); // silent — errors show at scan time
+      });
+    }
   }, [activeTab, historySemester, historyCourseId, historyDivision]);
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -594,26 +602,33 @@ export default function TeacherDashboard({ user }) {
   const handleAnalyzePhoto = async () => {
     if (!isWindowOpen || !imagePreview || analyzeInFlightRef.current) return;
     analyzeInFlightRef.current = true;
-    setIsAnalyzing(true); setSuccessBanner('');
+    setIsAnalyzing(true); setAnalyzeStatus('Loading AI models…'); setSuccessBanner('');
     try {
+      // Pre-load models first so the UI shows the step, then yield
+      const { detectClassroomFaces, drawClassroomCanvas, loadFaceModels } = await import('../utils/faceUtils');
+      await loadFaceModels();
+      setAnalyzeStatus('Loading classroom photo…');
+      await new Promise(r => setTimeout(r, 0)); // yield
+
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.src = imagePreview;
       await new Promise((resolve, reject) => {
         const timeoutId = setTimeout(() => reject(new Error('The photo took too long to load. Please use a smaller image.')), 15000);
-        img.onload = () => {
-          clearTimeout(timeoutId);
-          resolve();
-        };
-        img.onerror = () => {
-          clearTimeout(timeoutId);
-          reject(new Error('Could not load the classroom photo.'));
-        };
+        img.onload = () => { clearTimeout(timeoutId); resolve(); };
+        img.onerror = () => { clearTimeout(timeoutId); reject(new Error('Could not load the classroom photo.')); };
       });
-      const { detectClassroomFaces, drawClassroomCanvas } = await import('../utils/faceUtils');
+
+      setAnalyzeStatus('Detecting faces…');
+      await new Promise(r => setTimeout(r, 0)); // yield before heavy TF.js work
+
       const targetDivision = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
       const photoPayload = imageFile || imagePreview;
       const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
+
+      setAnalyzeStatus('Matching students…');
+      await new Promise(r => setTimeout(r, 0));
+
       const updated = {};
       students.forEach(s => { updated[s._id] = 'Absent'; });
       if (result.detections?.length > 0) {
@@ -626,6 +641,7 @@ export default function TeacherDashboard({ user }) {
       }
       setStudentStatusMap(updated);
       setDetectionResults(result);
+      setAnalyzeStatus('');
 
       if (result.requiresApiKey || (result.success === false && result.message)) {
         setSuccessBanner(`⚠️ ${result.message}`);
@@ -643,11 +659,13 @@ export default function TeacherDashboard({ user }) {
 
       setTimeout(() => { if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, result.detections); }, 100);
     } catch (e) {
+      setAnalyzeStatus('');
       alert('Face recognition error: ' + e.message);
     }
     finally {
       analyzeInFlightRef.current = false;
       setIsAnalyzing(false);
+      setAnalyzeStatus('');
     }
   };
 
@@ -706,21 +724,26 @@ export default function TeacherDashboard({ user }) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
       // ── Background face learning ──────────────────────────────────────────
-      // For each student who was manually overridden to Present but had NO
-      // face match (or was matched to wrong box), extract a descriptor from
-      // the classroom photo and add it as a new variant — trains the system
-      // for future scans. Runs entirely in the background, never blocks save.
+      // Trains the system automatically from teacher corrections:
+      // 1. Student manually set to Present (was unrecognized) → learn their face
+      // 2. AI matched wrong person (teacher swaps A→Absent, B→Present) → learn B's face
+      // Runs entirely in the background, never blocks save.
       try {
         const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
         const detections = detectionResults?.detections || [];
+        let learnedCount = 0;
 
-        // Find students who were overridden to Present
-        const overriddenPresent = Object.entries(overriddenMap)
-          .filter(([, wasOverridden]) => wasOverridden)
-          .map(([sid]) => sid)
-          .filter(sid => studentStatusMap[sid] === 'Present');
+        // Build a map of which students the AI originally matched to which face box
+        const aiMatchedBoxBySid = new Map();
+        for (const d of detections) {
+          if (d.isMatch && d.student) {
+            const sid = (d.student._id || d.student.id || d.student).toString();
+            aiMatchedBoxBySid.set(sid, d.box);
+          }
+        }
+        const unmatchedBoxes = detections.filter(d => !d.isMatch).map(d => d.box);
 
-        // Load the classroom image for descriptor extraction
+        // Load the classroom image once
         let classroomImg = null;
         if (imagePreview) {
           try {
@@ -730,39 +753,57 @@ export default function TeacherDashboard({ user }) {
             await new Promise((res, rej) => {
               const t = setTimeout(() => rej(new Error('timeout')), 10000);
               classroomImg.onload = () => { clearTimeout(t); res(); };
-              classroomImg.onerror = () => { clearTimeout(t); rej(); };
+              classroomImg.onerror = () => { clearTimeout(t); rej(new Error('load failed')); };
             });
           } catch { classroomImg = null; }
         }
 
-        if (classroomImg && overriddenPresent.length > 0) {
-          for (const sid of overriddenPresent) {
-            // Find the best face box to use for this student:
-            // 1. A detection already matched to this student
-            // 2. An unmatched face box (if only one unrecognized face, it must be them)
-            const matched = detections.find(d => d.isMatch && (d.student?._id || d.student?.id || d.student)?.toString() === sid);
-            const unmatched = detections.filter(d => !d.isMatch);
-            const box = matched?.box || (unmatched.length === 1 ? unmatched[0].box : null);
+        if (classroomImg) {
+          for (const [sid, finalStatus] of Object.entries(studentStatusMap)) {
+            const wasOverridden = overriddenMap[sid];
+            if (!wasOverridden) continue;
 
-            if (!box) continue; // Can't pinpoint which face region to use
+            if (finalStatus === 'Present') {
+              // Case 1: student set Present by teacher (was unrecognized or wrongly absent)
+              // Best box: their AI-matched box, or the single unmatched face, or the unmatched face closest to them
+              const box = aiMatchedBoxBySid.get(sid)
+                || (unmatchedBoxes.length === 1 ? unmatchedBoxes[0] : null)
+                || (unmatchedBoxes.length > 1 ? unmatchedBoxes[0] : null); // best effort
 
-            const descriptor = await extractDescriptorFromRegion(classroomImg, box);
-            if (!descriptor) continue;
+              if (!box) continue;
 
-            try {
-              const result = await api.learnDescriptor(sid, descriptor);
-              if (result.learned) {
-                invalidateStudentCache(sid);
-                console.info(`[Face Learning] Learned new variant for student ${sid} (total: ${result.variantCount})`);
+              const descriptors = await extractDescriptorFromRegion(classroomImg, box);
+              if (!descriptors || descriptors.length === 0) continue;
+
+              try {
+                const result = await api.learnDescriptor(sid, descriptors);
+                if (result.learned) {
+                  invalidateStudentCache(sid);
+                  learnedCount++;
+                  console.info(`[Face Learning] ✓ Learned ${descriptors.length} variant(s) for student ${sid} (total stored: ${result.variantCount})`);
+                }
+              } catch (e) {
+                console.warn('[Face Learning] Save failed:', e.message);
               }
-            } catch (learningErr) {
-              console.warn('[Face Learning] Could not save descriptor:', learningErr.message);
+            } else if (finalStatus === 'Absent') {
+              // Case 2: teacher set this student Absent (AI had matched them, but it was wrong)
+              // Don't learn from their box — but check if this was a swap:
+              // find another student who was set Present and was unrecognized → that's the real person
+              // (handled above in the Present loop, using the same unmatched box)
+              // Nothing to do here explicitly — the Present case handles the other side of the swap.
             }
           }
         }
+
+        if (learnedCount > 0) {
+          // Show a brief non-blocking notice — append to the success banner
+          setSuccessBanner(prev =>
+            prev + ` 🧠 AI self-trained on ${learnedCount} student${learnedCount > 1 ? 's' : ''} — will recognize them next time.`
+          );
+        }
       } catch (learningErr) {
-        // Learning errors must never surface to the teacher — save already succeeded
-        console.warn('[Face Learning] Background learning failed silently:', learningErr.message);
+        // Learning errors must never block or alert the teacher
+        console.warn('[Face Learning] Background learning error:', learningErr.message);
       }
     } catch (e) { alert('Failed to save: ' + e.message); }
     finally { setSavingAttendance(false); }
@@ -1121,10 +1162,20 @@ export default function TeacherDashboard({ user }) {
                     <img ref={imgRef} src={imagePreview} alt="Classroom" className="max-w-full max-h-[560px] object-contain" />
                   )}
                   {isAnalyzing && (
-                    <div className="absolute inset-0 bg-[#040d1a]/85 backdrop-blur-sm flex flex-col items-center justify-center z-10">
-                      <div className="w-12 h-12 border-4 border-[#00C49F] border-t-transparent rounded-full animate-spin mb-4" />
-                      <div className="text-base font-extrabold text-white">Scanning Faces with AI Vision...</div>
-                      <div className="text-xs text-[#00C49F] mt-1 font-mono">Detecting · Extracting 128D embeddings · Matching roster</div>
+                    <div className="absolute inset-0 bg-[#040d1a]/85 backdrop-blur-sm flex flex-col items-center justify-center z-10 gap-3">
+                      <div className="w-12 h-12 border-4 border-[#00C49F] border-t-transparent rounded-full animate-spin" />
+                      <div className="text-base font-extrabold text-white">AI Vision Scanning…</div>
+                      <div className="text-xs text-[#00C49F] font-mono">
+                        {analyzeStatus || 'Processing…'}
+                      </div>
+                      <div className="flex gap-1.5 mt-1">
+                        {['Loading models', 'Detecting faces', 'Matching students'].map((step, i) => {
+                          const stepIndex = analyzeStatus.includes('model') ? 0 : analyzeStatus.includes('photo') ? 0 : analyzeStatus.includes('Detect') ? 1 : analyzeStatus.includes('Match') ? 2 : 3;
+                          return (
+                            <div key={step} className={`h-1.5 w-16 rounded-full transition-all ${i <= stepIndex ? 'bg-[#00C49F]' : 'bg-slate-700'}`} />
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>

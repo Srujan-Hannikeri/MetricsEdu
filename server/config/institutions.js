@@ -83,5 +83,17 @@ module.exports = {
   getInstitutionTypeFilter,
   isSameInstitution,
   getTenantAdminId,
-  getStudentCohortFilter
+  getStudentCohortFilter,
+  // Deduplicate a Course array by code+section+semester — prevents duplicates
+  // when getInstitutionTypeFilter returns { $in: ['institute','college'] }
+  // and the same logical course exists under both institutionType values.
+  dedupCourses(courses) {
+    const seen = new Set();
+    return courses.filter(c => {
+      const key = `${String(c.code||'').trim().toUpperCase()}|${String(c.section||'').toUpperCase()}|${c.semester||''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
 };

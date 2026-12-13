@@ -264,9 +264,13 @@ export const api = {
     ].filter(Boolean)).toString();
     return request(`/attendance/admin/register/${courseId}${q ? '?' + q : ''}`);
   },
-  learnDescriptor: (studentId, descriptor) => request('/student/learn-descriptor', {
+  learnDescriptor: (studentId, descriptors) => request('/student/learn-descriptor', {
     method: 'POST',
-    body: JSON.stringify({ studentId, descriptor })
+    body: JSON.stringify({
+      studentId,
+      // Accept single descriptor or array of descriptors
+      descriptor: Array.isArray(descriptors[0]) ? descriptors : [descriptors]
+    })
   }),
   getTeacherSessions: (filters = {}) => {
     const params = new URLSearchParams();

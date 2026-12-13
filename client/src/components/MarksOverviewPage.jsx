@@ -39,7 +39,11 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
 
   // Institution config for admins (branches, standards, etc.)
   const [branches, setBranches] = useState([]);
-  const [semestersList, setSemestersList] = useState([1, 2, 3, 4, 5, 6, 7, 8]);
+  // Derive semesters from loaded courses — only show semesters that actually exist
+  const semestersList = useMemo(() =>
+    [...new Set(courses.map(c => c.semester).filter(Boolean))].sort((a, b) => a - b),
+    [courses]
+  );
 
   // Load initial courses / filters
   useEffect(() => {
@@ -302,10 +306,8 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
               className="w-full px-3 py-2 rounded-xl bg-[#0b2444] border border-[#133966] text-xs text-white focus:outline-none focus:border-[#00C49F]"
             >
               <option value="ALL">All Divisions</option>
-              <option value="A">Division A</option>
-              <option value="B">Division B</option>
-              <option value="C">Division C</option>
-              <option value="D">Division D</option>
+              {[...new Set((overviewData.students || []).map(s => s.division).filter(Boolean))].sort()
+                .map(d => <option key={d} value={d}>Division {d}</option>)}
             </select>
           </div>
 

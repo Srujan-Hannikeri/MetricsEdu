@@ -113,6 +113,12 @@ export default function AdminDashboard({ user }) {
   ] : COLLEGE_BRANCHES;
 
   const ACTIVE_SEMESTERS = isDiploma ? [1,2,3,4,5,6] : COLLEGE_SEMESTERS;
+
+  // Derived from actually-loaded courses — used in filter dropdowns so users
+  // only see branches/semesters/divisions that have real data
+  const LOADED_BRANCHES  = [...new Set(courses.map(c => c.branch).filter(Boolean))].sort();
+  const LOADED_SEMESTERS = [...new Set(courses.map(c => c.semester).filter(Boolean))].sort((a,b)=>a-b);
+  const LOADED_DIVISIONS = [...new Set(courses.map(c => (c.section||'').toUpperCase()).filter(Boolean))].sort();
   const SCHOOL_STDS = ['1st Std','2nd Std','3rd Std','4th Std','5th Std',
                        '6th Std','7th Std','8th Std','9th Std','10th Std'];
   const PUC_YEARS = ['1st PUC','2nd PUC'];
@@ -1678,14 +1684,14 @@ export default function AdminDashboard({ user }) {
             <div className="flex flex-wrap gap-3 items-center">
               <select value={selectedBranch} onChange={e => setSelectedBranch(e.target.value)}
                 className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none">
-                {ACTIVE_BRANCHES.map(b => <option key={b} value={b}>{b}</option>)}
+                {(LOADED_BRANCHES.length > 0 ? LOADED_BRANCHES : ACTIVE_BRANCHES).map(b => <option key={b} value={b}>{b}</option>)}
               </select>
               <select value={selectedCourseDivision} onChange={e => setSelectedCourseDivision(e.target.value)}
                 className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none">
-                {DIVISIONS.map(div => <option key={div} value={div}>Division {div}</option>)}
+                {(LOADED_DIVISIONS.length > 0 ? LOADED_DIVISIONS : DIVISIONS).map(div => <option key={div} value={div}>Division {div}</option>)}
               </select>
               <div className="flex gap-1.5 flex-wrap">
-                {ACTIVE_SEMESTERS.map(s => (
+                {(LOADED_SEMESTERS.length > 0 ? LOADED_SEMESTERS : ACTIVE_SEMESTERS).map(s => (
                   <button key={s} onClick={() => setSelectedSemester(s)}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all ${selectedSemester === s ? 'bg-[#00C49F] text-[#040d1a]' : 'border-[#133966] text-slate-400'}`}>
                     Sem {s}
@@ -1816,7 +1822,7 @@ export default function AdminDashboard({ user }) {
                 <select value={usersBranch} onChange={e => { setUsersBranch(e.target.value); setUsersPage(1); }}
                   className="bg-[#071b34] border border-[#133966] rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a896]">
                   <option value="">All Departments</option>
-                  {ACTIVE_BRANCHES.map(b => <option key={b} value={b}>{b}</option>)}
+                  {(LOADED_BRANCHES.length > 0 ? LOADED_BRANCHES : ACTIVE_BRANCHES).map(b => <option key={b} value={b}>{b}</option>)}
                 </select>
               )}
               {/* Semester (institute/diploma) */}
@@ -1824,7 +1830,7 @@ export default function AdminDashboard({ user }) {
                 <select value={usersSemester} onChange={e => { setUsersSemester(e.target.value); setUsersPage(1); }}
                   className="bg-[#071b34] border border-[#133966] rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a896]">
                   <option value="">All Semesters</option>
-                  {ACTIVE_SEMESTERS.map(s => <option key={s} value={s}>Semester {s}</option>)}
+                  {(LOADED_SEMESTERS.length > 0 ? LOADED_SEMESTERS : ACTIVE_SEMESTERS).map(s => <option key={s} value={s}>Semester {s}</option>)}
                 </select>
               )}
               {/* Standard (school) */}
@@ -1853,7 +1859,7 @@ export default function AdminDashboard({ user }) {
               {roleFilter === 'student' && <select value={usersDivision} onChange={e => { setUsersDivision(e.target.value); setUsersPage(1); }}
                 className="bg-[#071b34] border border-[#133966] rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#00a896]">
                 <option value="">All Divisions</option>
-                {DIVISIONS.map(d => <option key={d} value={d}>Division {d}</option>)}
+                {(LOADED_DIVISIONS.length > 0 ? LOADED_DIVISIONS : DIVISIONS).map(d => <option key={d} value={d}>Division {d}</option>)}
               </select>}
               {/* Clear filters */}
               {(usersBranch || usersSemester || usersDivision || usersStandard || usersPucYear || usersPucDept) && (

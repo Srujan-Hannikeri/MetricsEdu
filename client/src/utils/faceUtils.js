@@ -11,6 +11,10 @@ import { api } from '../services/api';
  * is loaded once and reused across all scans with sub-second inference.
  */
 
+// Yield the main thread briefly so the browser can repaint / handle events.
+// This prevents the UI from freezing during long synchronous TF.js operations.
+const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
+
 // ── Singleton state ────────────────────────────────────────────────────────────
 let faceApiLoadPromise  = null;
 let humanLoadPromise    = null;
@@ -432,6 +436,7 @@ export async function detectClassroomFaces(
 
   // ── 2. Load face-api models ────────────────────────────────────────────────
   await loadFaceModels();
+  await yieldToUI(); // let browser repaint the "Analyzing…" state
 
   // ── 3. Load source image ───────────────────────────────────────────────────
   let targetImg = imageElement;
@@ -461,6 +466,7 @@ export async function detectClassroomFaces(
     .withFaceDescriptors();
 
   console.info(`[AI Vision] SSD primary: ${rawDetections.length} face(s)`);
+  await yieldToUI();
 
   // TinyFace fallback if SSD found nothing
   if (rawDetections.length === 0) {
@@ -522,6 +528,7 @@ export async function detectClassroomFaces(
   }
 
   console.info(`[AI Vision] After NMS: ${detections.length} face(s)`);
+  await yieldToUI(); // repaint before the heavy descriptor loading phase
 
   // ── 6. Load student descriptors (parallel) ────────────────────────────────
   const registeredCount = enrolledStudents.filter(s =>
@@ -539,6 +546,7 @@ export async function detectClassroomFaces(
   // Students who have usable 128D descriptors
   const matchable = allStudentData.filter(e => e.descs128 && e.descs128.length > 0);
   console.info(`[AI Vision] Matchable students: ${matchable.length} / ${enrolledStudents.length}`);
+  await yieldToUI(); // repaint before matching phase
 
   if (matchable.length === 0) {
     // No stored descriptors at all — return faces as unrecognized
@@ -568,7 +576,8 @@ export async function detectClassroomFaces(
   const allPairs = [];
 
   // Pre-compute flipped descriptor for each detection — covers people turned sideways
-  const flippedDescriptors = await Promise.all(detections.map(async (det) => {
+  const flippedDescriptors = await Promise.all(detections.map(async (det, idx) => {
+    if (idx > 0) await yieldToUI(); // yield between each face crop to keep UI responsive
     try {
       const b   = det.detection.box;
       // Crop the face region from the analysis canvas (scaled coords)
@@ -694,39 +703,80 @@ function roundBox(b) {
   return { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
 }
 
-// Extract a 128D descriptor from an image element cropped to a specific box region.
-// Used by the dashboard to learn from manually-overridden faces.
+// Extract multiple augmented 128D descriptors from a face region in an image.
+// Returns an array of descriptors (up to 3 variants) for richer learning.
+// Called after a teacher manually corrects attendance.
 export async function extractDescriptorFromRegion(imageElement, box) {
   try {
     await loadFaceModels();
-    const iw = imageElement.naturalWidth  || imageElement.width  || 800;
-    const ih = imageElement.naturalHeight || imageElement.height || 600;
-    // Crop with 20% padding
-    const pad = 0.20;
+    const iw  = imageElement.naturalWidth  || imageElement.width  || 800;
+    const ih  = imageElement.naturalHeight || imageElement.height || 600;
+
+    // Crop with 25% padding and upscale to 224×224
+    const pad = 0.25;
     const sx  = Math.max(0, Math.floor(box.x - box.width  * pad));
     const sy  = Math.max(0, Math.floor(box.y - box.height * pad));
     const sw  = Math.min(iw - sx, Math.ceil(box.width  * (1 + 2 * pad)));
     const sh  = Math.min(ih - sy, Math.ceil(box.height * (1 + 2 * pad)));
-    const crop = document.createElement('canvas');
-    crop.width = 224; crop.height = 224;
-    const ctx = crop.getContext('2d', { willReadFrequently: true });
-    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(imageElement, sx, sy, sw, sh, 0, 0, 224, 224);
-    const det = await faceapi
-      .detectSingleFace(crop, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.1, maxResults: 1 }))
-      .withFaceLandmarks()
-      .withFaceDescriptor();
-    if (hasValid128D(det?.descriptor)) return Array.from(det.descriptor);
-    // Fallback: use TinyFace on the crop
-    const det2 = await faceapi
-      .detectSingleFace(crop, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.1 }))
-      .withFaceLandmarks()
-      .withFaceDescriptor();
-    return hasValid128D(det2?.descriptor) ? Array.from(det2.descriptor) : null;
+
+    const makeCrop = (filter = '') => {
+      const c = document.createElement('canvas');
+      c.width = 224; c.height = 224;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      if (filter) { ctx.filter = filter; }
+      ctx.drawImage(imageElement, sx, sy, sw, sh, 0, 0, 224, 224);
+      ctx.filter = 'none';
+      return c;
+    };
+
+    const tryDescriptor = async (canvas) => {
+      const d = await faceapi
+        .detectSingleFace(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.1, maxResults: 1 }))
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+      if (hasValid128D(d?.descriptor)) return Array.from(d.descriptor);
+      const d2 = await faceapi
+        .detectSingleFace(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.1 }))
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+      return hasValid128D(d2?.descriptor) ? Array.from(d2.descriptor) : null;
+    };
+
+    const results = [];
+
+    // 1. Original crop
+    const orig = await tryDescriptor(makeCrop());
+    if (orig) results.push(orig);
+
+    // 2. Horizontal flip (covers side-angle poses)
+    try {
+      const fc = document.createElement('canvas'); fc.width = 224; fc.height = 224;
+      const fctx = fc.getContext('2d', { willReadFrequently: true });
+      fctx.translate(224, 0); fctx.scale(-1, 1);
+      fctx.drawImage(imageElement, sx, sy, sw, sh, 0, 0, 224, 224);
+      const flipped = await tryDescriptor(fc);
+      if (flipped && (!orig || bestEuclid(flipped, results) > 0.05)) results.push(flipped);
+    } catch {}
+
+    // 3. Brightness boost (covers dim classroom lighting)
+    try {
+      const bright = await tryDescriptor(makeCrop('brightness(1.2) contrast(1.1)'));
+      if (bright && bestEuclid(bright, results) > 0.05) results.push(bright);
+    } catch {}
+
+    return results.length > 0 ? results : null;
   } catch (err) {
     console.warn('[AI Vision] extractDescriptorFromRegion failed:', err.message);
     return null;
   }
+}
+
+// Helper: smallest Euclidean distance from vec to any in list
+function bestEuclid(vec, list) {
+  let best = Infinity;
+  for (const v of list) { const d = calculateEuclideanDistance(vec, v); if (d < best) best = d; }
+  return best;
 }
 
 // Invalidate cached descriptors for a specific student so the next scan

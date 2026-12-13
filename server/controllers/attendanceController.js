@@ -7,7 +7,8 @@ const {
   getInstitutionTypeFilter,
   getTenantAdminId,
   isSameInstitution,
-  normalizeInstitutionType
+  normalizeInstitutionType,
+  dedupCourses
 } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
 const { isTestingModeEnabled } = require('../services/testingModeService');
@@ -178,7 +179,7 @@ exports.getTeacherCourses = async (req, res) => {
     }
     const typeFilter = getInstitutionTypeFilter(instType);
 
-    const courses = await Course.find({
+    const rawCourses = await Course.find({
       teacher: teacherId,
       createdByAdmin: tenantAdminId,
       institutionType: typeFilter
@@ -186,8 +187,7 @@ exports.getTeacherCourses = async (req, res) => {
       .select('-enrolledStudents')
       .lean();
 
-    // No fallback to all courses — if teacher has nothing assigned, return empty
-    return res.json({ success: true, courses });
+    return res.json({ success: true, courses: dedupCourses(rawCourses) });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -1021,13 +1021,13 @@ exports.getAdminRegisterCourses = async (req, res) => {
     if (standard) filter.standard = standard;
     if (pucYear)  filter.pucYear  = pucYear;
 
-    const courses = await Course.find(filter)
+    const rawCourses = await Course.find(filter)
       .select('code title branch semester standard pucYear pucDept section teacher')
       .populate('teacher', 'name')
       .sort({ semester: 1, code: 1 })
       .lean();
 
-    return res.json({ success: true, courses });
+    return res.json({ success: true, courses: dedupCourses(rawCourses) });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
