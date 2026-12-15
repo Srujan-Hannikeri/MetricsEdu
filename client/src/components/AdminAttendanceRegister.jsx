@@ -11,7 +11,8 @@ import {
  * Shows date-wise P/A matrix, month filter, CSV & PDF (one month per page).
  */
 export default function AdminAttendanceRegister({ user }) {
-  const [courses,       setCourses]       = useState([]);
+  const [allCourses,    setAllCourses]    = useState([]);
+  const [configBranches, setConfigBranches] = useState([]);
   const [loadingCourses, setLoadingCourses] = useState(false);
 
   // Filters
@@ -28,18 +29,19 @@ export default function AdminAttendanceRegister({ user }) {
 
   const tableRef = { current: null }; // plain ref for PDF
 
-  // Load courses on filter change
+  // Load all courses & institution branches once on mount
   useEffect(() => {
-    setLoadingCourses(true); setCourses([]); setCourseId(''); setRegister(null);
-    const params = {};
-    if (semester) params.semester = semester;
-    if (division) params.division = division;
-    if (branch)   params.branch   = branch;
-    api.getAdminRegisterCourses(params)
-      .then(d => { setCourses(d.courses || []); })
-      .catch(() => {})
+    setLoadingCourses(true);
+    Promise.all([
+      api.getAdminRegisterCourses({}).catch(() => ({ courses: [] })),
+      api.getInstitutionConfig().catch(() => ({}))
+    ])
+      .then(([coursesData, configData]) => {
+        setAllCourses(coursesData?.courses || []);
+        setConfigBranches(configData?.config?.branches || []);
+      })
       .finally(() => setLoadingCourses(false));
-  }, [semester, division, branch]);
+  }, []);
 
   // Load register when course or month changes
   useEffect(() => {
@@ -61,10 +63,37 @@ export default function AdminAttendanceRegister({ user }) {
     return month ? register.dateColumns : register.dateColumns.slice(-4);
   }, [register, month]);
 
-  // Unique semesters from loaded courses (before course filter)
-  const semesters = useMemo(() => [...new Set(courses.map(c => c.semester).filter(Boolean))].sort(), [courses]);
-  const divisions = useMemo(() => [...new Set(courses.map(c => c.section).filter(Boolean))].sort(), [courses]);
-  const branches  = useMemo(() => [...new Set(courses.map(c => c.branch || c.standard || c.pucYear).filter(Boolean))].sort(), [courses]);
+  const branches = useMemo(() => [
+    ...new Set([
+      ...configBranches,
+      ...allCourses.map(c => c.branch || c.pucDept || c.standard).filter(Boolean)
+    ])
+  ].sort(), [configBranches, allCourses]);
+
+  const branchScopedCourses = useMemo(() => {
+    if (!branch) return allCourses;
+    return allCourses.filter(c => (c.branch || c.pucDept || c.standard || '') === branch);
+  }, [allCourses, branch]);
+
+  const semesters = useMemo(
+    () => [...new Set(branchScopedCourses.map(c => c.semester).filter(Boolean))].sort((a, b) => a - b),
+    [branchScopedCourses]
+  );
+
+  const divisions = useMemo(() => {
+    const semScoped = semester
+      ? branchScopedCourses.filter(c => String(c.semester) === String(semester))
+      : branchScopedCourses;
+    return [...new Set(semScoped.map(c => c.section).filter(Boolean))].sort();
+  }, [branchScopedCourses, semester]);
+
+  const courses = useMemo(() => {
+    return branchScopedCourses.filter(c => {
+      if (semester && String(c.semester) !== String(semester)) return false;
+      if (division && String(c.section || '').toUpperCase() !== String(division).toUpperCase()) return false;
+      return true;
+    });
+  }, [branchScopedCourses, semester, division]);
 
   // ── CSV ────────────────────────────────────────────────────────────────────
   const downloadCSV = useCallback(() => {
@@ -160,12 +189,20 @@ export default function AdminAttendanceRegister({ user }) {
         <ClipboardList className="w-5 h-5 text-[#00C49F]" />
         <div>
           <h2 className="text-base font-extrabold text-white">Attendance Registers</h2>
-          <p className="text-xs text-slate-400">Filter by semester, division &amp; subject — view date-wise P/A register</p>
+          <p className="text-xs text-slate-400">Filter by department, semester, division &amp; subject — view date-wise P/A register</p>
         </div>
       </div>
 
       {/* Filters */}
       <div className="bg-[#071b34]/95 border border-[#133966] rounded-2xl p-4 flex flex-wrap gap-3 items-end">
+        <div className="flex flex-col gap-1 min-w-[160px]">
+          <label className="text-[11px] font-semibold text-slate-400">Department / Branch</label>
+          <select value={branch} onChange={e => { setBranch(e.target.value); setSemester(''); setDivision(''); setCourseId(''); setRegister(null); }}
+            className="bg-[#040d1a] border border-[#133966] text-white text-xs rounded-lg px-2.5 py-2 focus:outline-none focus:border-[#00a896]">
+            <option value="">All Departments</option>
+            {branches.map(b => <option key={b} value={b}>{b}</option>)}
+          </select>
+        </div>
         <div className="flex flex-col gap-1 min-w-[110px]">
           <label className="text-[11px] font-semibold text-slate-400">Semester</label>
           <select value={semester} onChange={e=>{setSemester(e.target.value); setCourseId(''); setRegister(null);}}
