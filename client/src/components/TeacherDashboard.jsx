@@ -20,6 +20,11 @@ const TIME_SLOTS = [
   '08:30 AM - 09:25 AM', '09:25 AM - 10:20 AM', '10:50 AM - 11:45 AM',
   '11:45 AM - 12:40 PM', '01:30 PM - 03:30 PM'
 ];
+const COLLEGE_SEMESTERS = ['1', '2', '3', '4', '5', '6', '7', '8'];
+const DIPLOMA_SEMESTERS = ['1', '2', '3', '4', '5', '6'];
+const PUC_YEARS = ['1st PUC', '2nd PUC'];
+const SCHOOL_STDS = ['1st Std', '2nd Std', '3rd Std', '4th Std', '5th Std', '6th Std', '7th Std', '8th Std', '9th Std', '10th Std'];
+const DIVISIONS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 function getLocalAttendanceDate() {
   const dateParts = new Intl.DateTimeFormat('en-CA', {
@@ -831,20 +836,43 @@ export default function TeacherDashboard({ user }) {
   }, {});
   const orderedDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const timetableSourceSlots = timetableScope === 'department' ? departmentSlots : assignedSlots;
-  const getTimetableCohort = slot => user?.institutionType === 'pu_college'
+  const isPucTeacher = user?.institutionType === 'pu_college';
+  const isSchoolTeacher = user?.institutionType === 'school';
+  const isDiplomaTeacher = user?.institutionType === 'diploma';
+  const teacherBranchLabel = isPucTeacher
+    ? (user?.pucDept || user?.department || '')
+    : isSchoolTeacher
+      ? (user?.standard || '')
+      : (user?.branch || user?.department || '');
+  const branchDefaultCohorts = isPucTeacher
+    ? PUC_YEARS
+    : isSchoolTeacher
+      ? SCHOOL_STDS
+      : isDiplomaTeacher
+        ? DIPLOMA_SEMESTERS
+        : COLLEGE_SEMESTERS;
+  const getTimetableCohort = slot => isPucTeacher
     ? slot.pucYear || slot.course?.pucYear || ''
-    : user?.institutionType === 'school'
+    : isSchoolTeacher
       ? slot.standard || slot.course?.standard || ''
       : String(slot.semester || slot.course?.semester || '');
-  const timetableCohorts = [...new Set(timetableSourceSlots.map(getTimetableCohort).filter(Boolean))]
-    .sort((a, b) => /^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) - Number(b) : a.localeCompare(b));
+  const slotCohorts = timetableSourceSlots.map(getTimetableCohort).filter(Boolean);
+  const timetableCohorts = (
+    timetableScope === 'department'
+      ? [...new Set([...branchDefaultCohorts, ...slotCohorts])]
+      : [...new Set(slotCohorts)]
+  ).sort((a, b) => /^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) - Number(b) : a.localeCompare(b));
   const activeTimetableCohort = timetableCohort === 'ALL'
     ? 'ALL'
     : timetableCohorts.includes(timetableCohort)
       ? timetableCohort
       : timetableCohorts[0] || '';
-  const timetableDivisions = [...new Set(timetableSourceSlots.map(slot => (slot.division || 'A').toUpperCase()))]
-    .sort();
+  const slotDivisions = timetableSourceSlots.map(slot => (slot.division || 'A').toUpperCase()).filter(Boolean);
+  const timetableDivisions = (
+    timetableScope === 'department'
+      ? [...new Set([...DIVISIONS, ...slotDivisions])]
+      : [...new Set(slotDivisions)]
+  ).sort();
   const activeTimetableDivision = selectedTimetableDiv === 'ALL'
     ? 'ALL'
     : timetableDivisions.includes(selectedTimetableDiv)
@@ -1346,18 +1374,22 @@ export default function TeacherDashboard({ user }) {
                 ))}
               </div>
               <select value={activeTimetableCohort} onChange={event => setTimetableCohort(event.target.value)}
-                className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white">
+                aria-label={isPucTeacher ? 'PUC Year' : isSchoolTeacher ? 'Standard' : 'Semester'}
+                className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]">
                 {timetableScope === 'department' && (
-                  <option value="ALL">All Semesters</option>
+                  <option value="ALL">
+                    {isPucTeacher ? 'All PUC Years' : isSchoolTeacher ? 'All Standards' : 'All Semesters'}
+                  </option>
                 )}
                 {timetableCohorts.map(cohort => (
                   <option key={cohort} value={cohort}>
-                    {user?.institutionType === 'pu_college' ? cohort : user?.institutionType === 'school' ? cohort : `Semester ${cohort}`}
+                    {isPucTeacher ? cohort : isSchoolTeacher ? cohort : `Semester ${cohort}`}
                   </option>
                 ))}
               </select>
               <select value={activeTimetableDivision} onChange={event => setSelectedTimetableDiv(event.target.value)}
-                className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white">
+                aria-label="Division"
+                className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]">
                 {timetableScope === 'department' && (
                   <option value="ALL">All Divisions</option>
                 )}
@@ -1369,21 +1401,29 @@ export default function TeacherDashboard({ user }) {
           {timetableScope === 'department' && (
             <div className="p-3 rounded-xl bg-[#00a896]/10 border border-[#00a896]/30 text-xs text-[#00C49F] flex items-start gap-2">
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
-              Department view includes all scheduled semesters and divisions. Your own teaching assignments are highlighted.
+              <span>
+                Department view{teacherBranchLabel ? ` (${teacherBranchLabel})` : ''} includes all semesters and divisions for your branch. Your own teaching assignments are highlighted.
+              </span>
             </div>
           )}
 
           {loadingTimetable ? (
             <div className="py-10 text-center text-slate-400 text-xs">Loading timetable...</div>
+          ) : timetableScope === 'department' && (activeTimetableCohort === 'ALL' || activeTimetableDivision === 'ALL') ? (
+            <div className="py-6 px-4 text-center text-slate-400 text-xs bg-[#040d1a]/60 rounded-2xl border border-[#133966]">
+              Select a specific {isPucTeacher ? 'PUC Year' : isSchoolTeacher ? 'Standard' : 'Semester'} and Division above to view the weekly timetable grid, or browse all matching slots below.
+            </div>
           ) : timetableSlots.length === 0 ? (
             <div className="py-10 text-center text-slate-400 text-xs">
-              {timetableScope === 'department' ? 'No department timetable has been created yet.' : 'No classes have been assigned to you yet.'}
+              {timetableScope === 'department'
+                ? `No department timetable has been created for ${isPucTeacher || isSchoolTeacher ? activeTimetableCohort : `Semester ${activeTimetableCohort}`}, Division ${activeTimetableDivision} yet.`
+                : 'No classes have been assigned to you yet.'}
             </div>
           ) : (
             <TimetableTable
               division={activeTimetableDivision}
-              semester={user?.institutionType === 'institute' || user?.institutionType === 'diploma' ? Number(activeTimetableCohort) : null}
-              standard={user?.institutionType === 'pu_college' || user?.institutionType === 'school' ? activeTimetableCohort : ''}
+              semester={!isPucTeacher && !isSchoolTeacher ? Number(activeTimetableCohort) : null}
+              standard={isPucTeacher || isSchoolTeacher ? activeTimetableCohort : ''}
               institutionType={user?.institutionType || 'institute'}
               branch={user?.branch || user?.department || ''}
               pucDept={user?.pucDept || user?.department || ''}
@@ -1397,16 +1437,21 @@ export default function TeacherDashboard({ user }) {
           {timetableScope === 'department' && (
             <div className="rounded-2xl border border-[#133966] overflow-hidden">
               <div className="px-4 py-3 bg-[#040d1a] text-xs font-bold text-white">
-                Department schedule · {departmentSlots.length} slots across all semesters and divisions
+                Department schedule · {timetableSlots.length} {timetableSlots.length === 1 ? 'slot' : 'slots'}
+                {teacherBranchLabel ? ` · ${teacherBranchLabel}` : ''}
               </div>
               <div className="max-h-80 overflow-auto divide-y divide-[#133966]">
-                {departmentSlots.map(slot => {
+                {timetableSlots.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    No scheduled slots match the selected filter.
+                  </div>
+                ) : timetableSlots.map(slot => {
                   const assignedToMe = (slot.teacher?._id || slot.teacher)?.toString() === user?._id?.toString();
                   const cohort = getTimetableCohort(slot);
                   return (
                     <div key={slot._id} className={`px-4 py-2.5 grid grid-cols-2 md:grid-cols-6 gap-2 text-[11px] ${assignedToMe ? 'bg-[#00a896]/10 text-[#9df5e7]' : 'text-slate-300'}`}>
                       <span>{slot.day} · {slot.timeSlot}</span>
-                      <span>{user?.institutionType === 'pu_college' ? cohort : user?.institutionType === 'school' ? cohort : `Sem ${cohort}`}</span>
+                      <span>{isPucTeacher ? cohort : isSchoolTeacher ? cohort : `Sem ${cohort}`}</span>
                       <span>Div {slot.division}</span>
                       <span>{slot.course?.code} · {slot.course?.title}</span>
                       <span>{slot.teacher?.name || 'Faculty unassigned'}</span>

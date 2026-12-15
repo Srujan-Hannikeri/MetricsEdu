@@ -39,11 +39,32 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
 
   // Institution config for admins (branches, standards, etc.)
   const [branches, setBranches] = useState([]);
-  // Derive semesters from loaded courses — only show semesters that actually exist
-  const semestersList = useMemo(() =>
-    [...new Set(courses.map(c => c.semester).filter(Boolean))].sort((a, b) => a - b),
-    [courses]
-  );
+  const branchOptions = useMemo(() => {
+    const fromCourses = courses.map(c => c.branch || c.department || c.pucDept).filter(Boolean);
+    return [...new Set([...branches, ...fromCourses])].sort();
+  }, [branches, courses]);
+
+  // Derive semesters from loaded courses (scoped to selected branch for admins)
+  const semestersList = useMemo(() => {
+    const matchingCourses = isAdmin && selectedBranch !== 'ALL'
+      ? courses.filter(c => (c.branch || c.department || c.pucDept || '') === selectedBranch)
+      : courses;
+    return [...new Set(matchingCourses.map(c => c.semester).filter(Boolean))].sort((a, b) => a - b);
+  }, [courses, isAdmin, selectedBranch]);
+
+  // Filter subject/course dropdown options by selected branch & semester
+  const filteredCourses = useMemo(() => {
+    return courses.filter(c => {
+      if (isAdmin && selectedBranch !== 'ALL') {
+        const courseBranch = c.branch || c.department || c.pucDept || '';
+        if (courseBranch !== selectedBranch) return false;
+      }
+      if (selectedSemester !== 'ALL' && String(c.semester) !== String(selectedSemester)) {
+        return false;
+      }
+      return true;
+    });
+  }, [courses, isAdmin, selectedBranch, selectedSemester]);
 
   // Load initial courses / filters
   useEffect(() => {
@@ -279,7 +300,46 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-3`}>
+          {/* Branch filter (Admin) */}
+          {isAdmin && (
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1">Branch</label>
+              <select
+                value={selectedBranch}
+                onChange={(e) => {
+                  setSelectedBranch(e.target.value);
+                  setSelectedSemester('ALL');
+                  setSelectedCourseId('');
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[#0b2444] border border-[#133966] text-xs text-white focus:outline-none focus:border-[#00C49F]"
+              >
+                <option value="ALL">All Branches</option>
+                {branchOptions.map(b => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Semester filter (Admin or general) */}
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Semester</label>
+            <select
+              value={selectedSemester}
+              onChange={(e) => {
+                setSelectedSemester(e.target.value);
+                setSelectedCourseId('');
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-[#0b2444] border border-[#133966] text-xs text-white focus:outline-none focus:border-[#00C49F]"
+            >
+              <option value="ALL">All Semesters</option>
+              {semestersList.map(s => (
+                <option key={s} value={s}>Semester {s}</option>
+              ))}
+            </select>
+          </div>
+
           {/* Course filter */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-400 mb-1">Subject / Course</label>
@@ -288,8 +348,8 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
               onChange={(e) => setSelectedCourseId(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-[#0b2444] border border-[#133966] text-xs text-white focus:outline-none focus:border-[#00C49F]"
             >
-              <option value="">All Courses ({courses.length})</option>
-              {courses.map(c => (
+              <option value="">All Courses ({filteredCourses.length})</option>
+              {filteredCourses.map(c => (
                 <option key={c._id} value={c._id}>
                   {c.code} - {c.title}
                 </option>
@@ -308,21 +368,6 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
               <option value="ALL">All Divisions</option>
               {[...new Set((overviewData.students || []).map(s => s.division).filter(Boolean))].sort()
                 .map(d => <option key={d} value={d}>Division {d}</option>)}
-            </select>
-          </div>
-
-          {/* Semester filter (Admin or general) */}
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Semester</label>
-            <select
-              value={selectedSemester}
-              onChange={(e) => setSelectedSemester(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0b2444] border border-[#133966] text-xs text-white focus:outline-none focus:border-[#00C49F]"
-            >
-              <option value="ALL">All Semesters</option>
-              {semestersList.map(s => (
-                <option key={s} value={s}>Semester {s}</option>
-              ))}
             </select>
           </div>
 

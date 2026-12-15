@@ -1356,14 +1356,20 @@ export default function AdminDashboard({ user }) {
                 </div>
                 <div>
                   <label className="text-[10px] font-bold uppercase text-slate-400 mb-1 block">Semester</label>
-                  <div className="flex gap-1.5 flex-wrap">
-                    {(timetableAvailableSemesters.length > 0 ? timetableAvailableSemesters : []).map(s => (
-                      <button key={s} onClick={() => setSelectedSemester(s)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all ${selectedSemester === s ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]' : 'border-[#133966] text-slate-400 hover:border-[#00C49F]'}`}>
-                        {s}
-                      </button>
-                    ))}
-                  </div>
+                  <select
+                    value={timetableAvailableSemesters.length > 0 ? selectedSemester : ''}
+                    onChange={e => setSelectedSemester(Number(e.target.value))}
+                    disabled={timetableAvailableSemesters.length === 0}
+                    className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896] min-w-[120px] disabled:opacity-50"
+                  >
+                    {timetableAvailableSemesters.length === 0 ? (
+                      <option value="">No Semesters</option>
+                    ) : (
+                      timetableAvailableSemesters.map(s => (
+                        <option key={s} value={s}>Semester {s}</option>
+                      ))
+                    )}
+                  </select>
                 </div>
               </>
             )}
@@ -1406,14 +1412,24 @@ export default function AdminDashboard({ user }) {
             {/* Division switcher */}
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-400 mb-1 block">Division</label>
-              <div className="flex bg-[#040d1a] p-1 rounded-xl border border-[#133966] gap-0.5 overflow-x-auto max-w-full">
-                {timetableAvailableDivisions.map(div => (
-                  <button key={div} onClick={() => { setSelectedTimetableDiv(div); loadTimetable(div); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${selectedTimetableDiv === div ? 'bg-[#00C49F] text-[#040d1a]' : 'text-slate-400 hover:text-white'}`}>
-                    {div}
-                  </button>
-                ))}
-              </div>
+              <select
+                value={timetableAvailableDivisions.length > 0 ? selectedTimetableDiv : ''}
+                onChange={e => {
+                  const div = e.target.value;
+                  setSelectedTimetableDiv(div);
+                  loadTimetable(div);
+                }}
+                disabled={timetableAvailableDivisions.length === 0}
+                className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896] min-w-[120px] disabled:opacity-50"
+              >
+                {timetableAvailableDivisions.length === 0 ? (
+                  <option value="">No Divisions</option>
+                ) : (
+                  timetableAvailableDivisions.map(div => (
+                    <option key={div} value={div}>Division {div}</option>
+                  ))
+                )}
+              </select>
             </div>
 
             <div className="flex flex-wrap gap-2 w-full sm:w-auto sm:ml-auto">
