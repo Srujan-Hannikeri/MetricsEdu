@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Clock, Edit3, Lock, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles } from 'lucide-react';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { api } from '../services/api';
 
 // Time parsing helpers for >= 15-minute teacher break validation
@@ -547,7 +545,11 @@ export default function TimetableTable({
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadPDF = () => {
+  const handleDownloadPDF = async () => {
+    const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+      import('jspdf'),
+      import('jspdf-autotable')
+    ]);
     const dayOrder = new Map(fullDays.map((day, index) => [day, index]));
     const getSlotStart = slot => slot.startMinutes > 0
       ? slot.startMinutes

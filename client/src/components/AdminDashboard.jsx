@@ -298,15 +298,33 @@ export default function AdminDashboard({ user }) {
     window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activePage } }));
   }, [activePage, user?.role]);
 
+  const applyTimetableFilterFromCache = (allSlots, divOverride = selectedTimetableDiv, semOverride = selectedSemester) => {
+    const targetDiv = String(divOverride || 'A').toUpperCase();
+    const cohortSlots = hasBranchSem
+      ? allSlots.filter(slot => Number(slot.semester || slot.course?.semester) === Number(semOverride))
+      : allSlots;
+    setTimetables(cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === targetDiv));
+    setCohortHasTimetable(cohortSlots.length > 0);
+    return cohortSlots;
+  };
+
   useEffect(() => {
     if (activePage === 'timetable') {
       loadSemesterConfigs();
       loadTimetableOptions();
-      loadTimetable(selectedTimetableDiv);
     }
-  }, [activePage, selectedBranch, selectedSemester, selectedStandard, selectedPucYear, selectedPucDept, institutionMode]);
+  }, [activePage, selectedBranch, selectedStandard, selectedPucYear, selectedPucDept, institutionMode]);
+
+  useEffect(() => {
+    if (activePage !== 'timetable') return;
+    if (timetableFilterSlots.length > 0 || cohortHasTimetable !== null) {
+      applyTimetableFilterFromCache(timetableFilterSlots, selectedTimetableDiv, selectedSemester);
+    }
+  }, [activePage, selectedSemester, selectedTimetableDiv, timetableFilterSlots]);
 
   const loadTimetableOptions = async () => {
+    const requestId = ++timetableRequestId.current;
+    setLoadingTimetable(true);
     try {
       const d = await api.getTimetables(
         null, null, null,
@@ -316,10 +334,19 @@ export default function AdminDashboard({ user }) {
         isPUC ? selectedPucYear : null,
         isPUC ? selectedPucDept : null
       );
-      setTimetableFilterSlots(d.slots || []);
+      if (requestId !== timetableRequestId.current) return [];
+      const slots = d.slots || [];
+      setTimetableFilterSlots(slots);
+      applyTimetableFilterFromCache(slots, selectedTimetableDiv, selectedSemester);
+      return slots;
     } catch (e) {
+      if (requestId !== timetableRequestId.current) return [];
       console.error('loadTimetableOptions error:', e);
       setTimetableFilterSlots([]);
+      setCohortHasTimetable(null);
+      return [];
+    } finally {
+      if (requestId === timetableRequestId.current) setLoadingTimetable(false);
     }
   };
 
@@ -336,38 +363,32 @@ export default function AdminDashboard({ user }) {
       setSelectedSemester(timetableAvailableSemesters[0]);
     }
     if (timetableAvailableDivisions.length > 0 && !timetableAvailableDivisions.includes(selectedTimetableDiv)) {
-      const firstDivision = timetableAvailableDivisions[0];
-      setSelectedTimetableDiv(firstDivision);
-      loadTimetable(firstDivision);
+      setSelectedTimetableDiv(timetableAvailableDivisions[0]);
     }
   }, [activePage, timetableAvailableSemesters.join(','), timetableAvailableDivisions.join(',')]);
 
-  const loadTimetable = async (div) => {
+  const loadTimetable = async (div = selectedTimetableDiv) => {
     const requestId = ++timetableRequestId.current;
     setLoadingTimetable(true);
-    setCohortHasTimetable(null);
     try {
-      const semParam   = hasBranchSem ? selectedSemester : null;
-      const branchParam = hasBranchSem ? selectedBranch : null;
-      const stdParam   = isSchool ? selectedStandard : null;
-
       const d = await api.getTimetables(
-        null, semParam, null, branchParam, stdParam, institutionMode,
+        null, null, null,
+        hasBranchSem ? selectedBranch : null,
+        isSchool ? selectedStandard : null,
+        institutionMode,
         isPUC ? selectedPucYear : null,
         isPUC ? selectedPucDept : null
       );
       if (requestId !== timetableRequestId.current) return [];
-      const cohortSlots = d.slots || [];
-      setTimetables(cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === div));
-      setCohortHasTimetable(cohortSlots.length > 0);
-      return cohortSlots;
+      const allSlots = d.slots || [];
+      setTimetableFilterSlots(allSlots);
+      return applyTimetableFilterFromCache(allSlots, div, selectedSemester);
     } catch (e) {
       if (requestId !== timetableRequestId.current) return [];
       console.error('loadTimetable error:', e);
       setCohortHasTimetable(null);
       return [];
-    }
-    finally {
+    } finally {
       if (requestId === timetableRequestId.current) setLoadingTimetable(false);
     }
   };
@@ -1414,11 +1435,7 @@ export default function AdminDashboard({ user }) {
               <label className="text-[10px] font-bold uppercase text-slate-400 mb-1 block">Division</label>
               <select
                 value={timetableAvailableDivisions.length > 0 ? selectedTimetableDiv : ''}
-                onChange={e => {
-                  const div = e.target.value;
-                  setSelectedTimetableDiv(div);
-                  loadTimetable(div);
-                }}
+                onChange={e => setSelectedTimetableDiv(e.target.value)}
                 disabled={timetableAvailableDivisions.length === 0}
                 className="bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896] min-w-[120px] disabled:opacity-50"
               >

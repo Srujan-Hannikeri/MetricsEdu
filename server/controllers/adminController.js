@@ -315,9 +315,6 @@ exports.getTimetables = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
     }
 
-    // Auto-clean any legacy teacher collisions
-    await sanitizeTimetableTeacherCollisions(tenantAdminId, actorType);
-
     const filter = { institutionType: getInstitutionTypeFilter(actorType) };
 
     if (institutionType && normalizeInstitutionType(institutionType) !== actorType) {
