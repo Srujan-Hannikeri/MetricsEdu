@@ -148,9 +148,9 @@ export async function request(endpoint, options = {}) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const execFetch = async () => {
+  const execFetch = async (attempt = 0) => {
       const controller = new AbortController();
-      const timeoutMs = method === 'GET' ? 20000 : 45000;
+      const timeoutMs = options.timeoutMs || (method === 'GET' ? 15000 : 45000);
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       let response;
       try {
@@ -161,12 +161,24 @@ export async function request(endpoint, options = {}) {
         });
       } catch (error) {
         if (error.name === 'AbortError') {
+          if (isGet && attempt === 0 && !options.signal) {
+            await new Promise(r => setTimeout(r, 300));
+            return execFetch(1);
+          }
           throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`);
+        }
+        if (isGet && attempt === 0 && !options.signal) {
+          await new Promise(r => setTimeout(r, 400));
+          return execFetch(1);
         }
         throw error;
       } finally {
         clearTimeout(timeoutId);
       }
+    if (isGet && attempt === 0 && [502, 503, 504].includes(response.status)) {
+      await new Promise(r => setTimeout(r, 400));
+      return execFetch(1);
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       if (response.status === 401) {
@@ -234,7 +246,7 @@ export const api = {
     request('/auth/verify-otp', { method: 'POST', body: JSON.stringify({ role, identifier, email, otp }) }),
   resetPassword: (role, identifier, email, otp, newPassword) =>
     request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ role, identifier, email, otp, newPassword }) }),
-  getMe: () => request('/auth/me'),
+  getMe: () => request('/auth/me', { timeoutMs: 10000 }),
 
   // ─── Teacher / Attendance ──────────────────────────────────────────────────
   getTeacherCourses: () => request('/attendance/courses'),

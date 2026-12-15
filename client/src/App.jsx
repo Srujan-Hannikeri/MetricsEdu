@@ -4,15 +4,57 @@ import Sidebar from './components/Sidebar';
 import AuthView from './components/AuthView';
 import FeedbackModal from './components/FeedbackModal';
 
+const lazyWithRetry = (importer) =>
+  lazy(async () => {
+    try {
+      const mod = await importer();
+      if (typeof window !== 'undefined') sessionStorage.removeItem('metricsedu_chunk_retried');
+      return mod;
+    } catch (err) {
+      if (typeof window !== 'undefined' && !sessionStorage.getItem('metricsedu_chunk_retried')) {
+        sessionStorage.setItem('metricsedu_chunk_retried', '1');
+        window.location.reload();
+        return new Promise(() => {});
+      }
+      throw err;
+    }
+  });
+
+class DashboardErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-8 text-center space-y-3">
+          <div className="text-sm font-semibold text-slate-200">Could not load this view.</div>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-xl bg-[#00C49F] text-[#040d1a] text-xs font-bold"
+          >
+            Reload Page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const loadTeacherDashboard = () => import('./components/TeacherDashboard');
 const loadStudentDashboard = () => import('./components/StudentDashboard');
 const loadAdminDashboard = () => import('./components/AdminDashboard');
 const loadDeveloperPortal = () => import('./components/DeveloperPortal');
 
-const TeacherDashboard = lazy(loadTeacherDashboard);
-const StudentDashboard = lazy(loadStudentDashboard);
-const AdminDashboard = lazy(loadAdminDashboard);
-const DeveloperPortal = lazy(loadDeveloperPortal);
+const TeacherDashboard = lazyWithRetry(loadTeacherDashboard);
+const StudentDashboard = lazyWithRetry(loadStudentDashboard);
+const AdminDashboard = lazyWithRetry(loadAdminDashboard);
+const DeveloperPortal = lazyWithRetry(loadDeveloperPortal);
 
 export const preloadDashboard = (role) => {
   if (role === 'teacher') loadTeacherDashboard();
@@ -60,12 +102,12 @@ export default function App() {
     };
 
     refreshTestingMode();
-    const interval = setInterval(refreshTestingMode, 30000);
+    const interval = !user ? setInterval(refreshTestingMode, 30000) : null;
     return () => {
       active = false;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
     };
-  }, []);
+  }, [Boolean(user)]);
 
   // Listen for single-session invalidation / concurrent login event
   useEffect(() => {
@@ -156,9 +198,11 @@ export default function App() {
         setUser(null);
       }
     } catch (err) {
-      console.warn('Session expired or invalid:', err.message);
-      removeToken();
-      setUser(null);
+      console.warn('Session check failed:', err.message);
+      if (err.status === 401 || err.status === 403 || !getCachedUser()) {
+        removeToken();
+        setUser(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -290,7 +334,8 @@ export default function App() {
 
         {/* Main Content Body */}
         <main className="flex-1 min-w-0 overflow-y-auto">
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading dashboard...</div>}>
+          <DashboardErrorBoundary>
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading dashboard...</div>}>
             {!user ? (
               <AuthView onAuthSuccess={handleAuthSuccess} testingMode={testingMode} />
             ) : user.role === 'admin' ? (
@@ -305,6 +350,7 @@ export default function App() {
               </div>
             )}
           </Suspense>
+          </DashboardErrorBoundary>
         </main>
       </div>
 

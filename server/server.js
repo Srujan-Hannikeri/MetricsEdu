@@ -73,9 +73,20 @@ const mongoCache = global._metricsedu_mongoose;
 mongoose.set('bufferCommands', false);
 
 const connectDatabase = async () => {
+  const state = mongoose.connection.readyState;
   // Already connected in this process — reuse it
-  if (mongoCache.conn && mongoose.connection.readyState === 1) {
+  if (mongoCache.conn && state === 1) {
     return mongoCache.conn;
+  }
+
+  // If a thawed serverless container has a disconnected/disconnecting socket, clear stale cache
+  if (state === 0 || state === 3) {
+    mongoCache.conn = null;
+    if (state === 0 && !mongoCache.promise) {
+      // normal fresh connect
+    } else if (state === 3) {
+      mongoCache.promise = null;
+    }
   }
 
   const mongoUri = process.env.MONGODB_URI || process.env.MONGO_URI;
@@ -85,30 +96,35 @@ const connectDatabase = async () => {
   if (!mongoCache.promise) {
     mongoCache.promise = mongoose.connect(mongoUri, {
       dbName:                   DATABASE_NAME,
-      maxPoolSize:              2,      // ← key: 2 connections per instance
+      maxPoolSize:              5,      // ← enough concurrency for parallel dashboard calls
       minPoolSize:              0,      // ← never hold idle connections open
       serverSelectionTimeoutMS: 5000,   // fail fast if Atlas is unreachable
-      socketTimeoutMS:          30000,
-      connectTimeoutMS:         8000,
+      socketTimeoutMS:          20000,
+      connectTimeoutMS:         5000,
       heartbeatFrequencyMS:     30000,  // was 10 000 — reduces monitor traffic
       maxIdleTimeMS:            10000,  // close idle connections after 10 s
     }).then(m => {
       console.log('[DB] MongoDB connected — readyState:', mongoose.connection.readyState);
       mongoCache.conn = m.connection;
 
-      mongoose.connection.on('error', err =>
-        console.error('[DB] MongoDB connection error:', err.message)
-      );
-      mongoose.connection.on('disconnected', () => {
-        console.warn('[DB] MongoDB disconnected — will reconnect on next request');
-        // Clear cache so the next request triggers a fresh connect
-        mongoCache.conn    = null;
-        mongoCache.promise = null;
-      });
+      if (!mongoose.connection._metricseduListenersAttached) {
+        mongoose.connection._metricseduListenersAttached = true;
+        mongoose.connection.on('error', err => {
+          console.error('[DB] MongoDB connection error:', err.message);
+          mongoCache.conn = null;
+          mongoCache.promise = null;
+        });
+        mongoose.connection.on('disconnected', () => {
+          console.warn('[DB] MongoDB disconnected — will reconnect on next request');
+          mongoCache.conn    = null;
+          mongoCache.promise = null;
+        });
+      }
 
       return m.connection;
     }).catch(err => {
       // Clear promise so the next request retries
+      mongoCache.conn = null;
       mongoCache.promise = null;
       throw err;
     });
