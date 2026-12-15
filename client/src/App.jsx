@@ -4,10 +4,21 @@ import Sidebar from './components/Sidebar';
 import AuthView from './components/AuthView';
 import FeedbackModal from './components/FeedbackModal';
 
-const TeacherDashboard = lazy(() => import('./components/TeacherDashboard'));
-const StudentDashboard = lazy(() => import('./components/StudentDashboard'));
-const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
-const DeveloperPortal = lazy(() => import('./components/DeveloperPortal'));
+const loadTeacherDashboard = () => import('./components/TeacherDashboard');
+const loadStudentDashboard = () => import('./components/StudentDashboard');
+const loadAdminDashboard = () => import('./components/AdminDashboard');
+const loadDeveloperPortal = () => import('./components/DeveloperPortal');
+
+const TeacherDashboard = lazy(loadTeacherDashboard);
+const StudentDashboard = lazy(loadStudentDashboard);
+const AdminDashboard = lazy(loadAdminDashboard);
+const DeveloperPortal = lazy(loadDeveloperPortal);
+
+export const preloadDashboard = (role) => {
+  if (role === 'teacher') loadTeacherDashboard();
+  else if (role === 'student') loadStudentDashboard();
+  else if (role === 'admin') loadAdminDashboard();
+};
 
 import { api, getToken, removeToken, getSavedTab, saveActiveTab, clearSavedTab, getCachedUser, setCachedUser } from './services/api';
 
@@ -160,10 +171,8 @@ export default function App() {
     setUser(authenticatedUser);
   };
 
-  const handleLogout = async () => {
-    try {
-      await api.logout();
-    } catch (_) {}
+  const handleLogout = () => {
+    api.logout();
     if (user?.role) clearSavedTab(user.role);
     if (window.location.hash.startsWith('#tab=')) {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);

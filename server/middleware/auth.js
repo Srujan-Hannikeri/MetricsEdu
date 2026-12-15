@@ -17,9 +17,9 @@ const requireAuth = async (req, res, next) => {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(payload.id).select(
-      '-password -profileImage -faceDescriptor -faceppToken -profilePhotoOtpHash -profilePhotoOtpExpires -profilePhotoOtpVerifiedAt -resetPasswordOTP -resetPasswordExpires'
-    );
+    const user = await User.findById(payload.id)
+      .select('-password -profileImage -faceDescriptor -faceDescriptorVariants -humanFaceDescriptor -humanFaceDescriptorVariants -faceppToken -profilePhotoOtpHash -profilePhotoOtpExpires -profilePhotoOtpVerifiedAt -resetPasswordOTP -resetPasswordExpires')
+      .lean();
     if (!user || !user.isActive) {
       return res.status(401).json({ success: false, message: 'Invalid or inactive account.' });
     }

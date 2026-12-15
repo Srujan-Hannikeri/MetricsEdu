@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const GeneratedId = require('../models/GeneratedId');
 const EmailVerification = require('../models/EmailVerification');
@@ -491,8 +492,24 @@ exports.login = async (req, res) => {
     };
     if (role) query.role = role;
 
-    const user = await User.findOne(query);
-    if (!user || !(await user.comparePassword(password))) {
+    const SAFE_USER_PROJECTION = {
+      password: 0,
+      faceDescriptor: 0,
+      faceDescriptorVariants: 0,
+      humanFaceDescriptor: 0,
+      humanFaceDescriptorVariants: 0,
+      faceppToken: 0,
+      resetPasswordOTP: 0,
+      resetPasswordExpires: 0,
+      profilePhotoOtpHash: 0,
+      profilePhotoOtpExpires: 0,
+      profilePhotoOtpVerifiedAt: 0
+    };
+
+    const user = await User.findOne(query)
+      .select('_id password isActive currentSessionId lastActiveAt role email name adminId teacherId usn institutionType')
+      .lean();
+    if (!user || !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({ success: false, message: 'Invalid credentials.' });
     }
     if (!user.isActive) {
@@ -515,8 +532,8 @@ exports.login = async (req, res) => {
     const sessionUser = await User.findOneAndUpdate(
       { _id: user._id, currentSessionId: user.currentSessionId || null },
       { $set: { currentSessionId: sessionId, lastActiveAt: new Date() } },
-      { new: true }
-    );
+      { new: true, projection: SAFE_USER_PROJECTION }
+    ).lean();
     if (!sessionUser) {
       return res.status(409).json({
         success: false,
@@ -529,7 +546,7 @@ exports.login = async (req, res) => {
       success: true,
       message: 'Logged in successfully',
       token: generateToken(sessionUser, sessionId),
-      user: sessionUser.toSafeObject()
+      user: sessionUser
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -540,13 +557,15 @@ exports.login = async (req, res) => {
 // Get current logged-in user profile
 exports.getMe = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id);
+    const user = await User.findById(req.user._id)
+      .select('-password -faceDescriptor -faceDescriptorVariants -humanFaceDescriptor -humanFaceDescriptorVariants -faceppToken -resetPasswordOTP -resetPasswordExpires -profilePhotoOtpHash -profilePhotoOtpExpires -profilePhotoOtpVerifiedAt')
+      .lean();
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
     return res.json({
       success: true,
-      user: user.toSafeObject()
+      user
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });

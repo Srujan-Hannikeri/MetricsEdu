@@ -151,6 +151,24 @@ function getTimetableSlotTimes(slot) {
   return parsed ? { start: parsed.start, end: parsed.end } : null;
 }
 
+function getCurrentISTDayAndMinutes(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  const hours = Number(map.hour) % 24;
+  const minutes = Number(map.minute);
+  return {
+    todayName: map.weekday,
+    nowMinutes: hours * 60 + minutes,
+    timeLabel: `${hours}:${String(minutes).padStart(2, '0')}`
+  };
+}
+
 function checkTeacherBreakViolation(newSlotStr, existingSlots, teacherName) {
   const newTimes = parseSlotTimes(newSlotStr);
   if (!newTimes) return null;
@@ -1611,10 +1629,7 @@ exports.getTeacherActiveSlot = async (req, res) => {
     });
     if (!teacher) return res.status(404).json({ success: false, message: 'Teacher not found in your institution.' });
 
-    const now = new Date();
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayName = days[now.getDay()];
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const { todayName, nowMinutes } = getCurrentISTDayAndMinutes();
     const courseIds = await Course.find({ teacher: teacherId, createdByAdmin: tenantAdminId }).distinct('_id');
 
     const todaySlots = await Timetable.find({
@@ -1669,10 +1684,7 @@ exports.getFacultyTracker = async (req, res) => {
     const typeFilter = getInstitutionTypeFilter(adminInstType);
     const courseIds = await Course.find({ createdByAdmin: tenantAdminId }).distinct('_id');
 
-    const now = new Date();
-    const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-    const todayName = dayNames[now.getDay()];
-    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const { todayName, nowMinutes: nowMin, timeLabel } = getCurrentISTDayAndMinutes();
 
     // Only teachers of this admin's institution type
     const teachers = await User.find({
@@ -1701,7 +1713,7 @@ exports.getFacultyTracker = async (req, res) => {
         const times = getTimetableSlotTimes(s);
         if (!times) return false;
         const { start, end } = times;
-        return nowMin >= start && nowMin <= end + 30;
+        return nowMin >= start && nowMin <= end;
       });
 
       const todaySchedule = todaySlots
@@ -1720,7 +1732,7 @@ exports.getFacultyTracker = async (req, res) => {
             classroom: s.classroom,
             startMinutes: times?.start ?? null,
             endMinutes: times?.end ?? null,
-            isActive: Boolean(times && nowMin >= times.start && nowMin <= times.end + 30)
+            isActive: Boolean(times && nowMin >= times.start && nowMin <= times.end)
           };
         })
         .sort((a, b) => (a.startMinutes || 0) - (b.startMinutes || 0));
@@ -1742,7 +1754,7 @@ exports.getFacultyTracker = async (req, res) => {
       };
     });
 
-    return res.json({ success: true, teachers: result, day: todayName, time: `${now.getHours()}:${String(now.getMinutes()).padStart(2,'0')}` });
+    return res.json({ success: true, teachers: result, day: todayName, time: timeLabel });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }

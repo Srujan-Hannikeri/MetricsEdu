@@ -224,7 +224,7 @@ export const api = {
   register: (payload) => request('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   login: (identifier, password, role, forceLogout = false) =>
     request('/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password, role, forceLogout }) }),
-  logout: () => request('/auth/logout', { method: 'POST' }).catch(() => {}),
+  logout: () => request('/auth/logout', { method: 'POST', keepalive: true }).catch(() => {}),
   requestProfilePhotoOtp: () => request('/auth/profile-image/request-otp', { method: 'POST' }),
   verifyProfilePhotoOtp: (otp) => request('/auth/profile-image/verify-otp', { method: 'POST', body: JSON.stringify({ otp }) }),
   updateProfileImage: (formData) => request('/auth/profile-image', { method: 'PUT', body: formData }),

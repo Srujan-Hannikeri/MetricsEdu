@@ -5,6 +5,7 @@ import {
   Building2, RefreshCw, X, ChevronRight, BookOpen, Layers, Eye, EyeOff
 } from 'lucide-react';
 import { api, setToken } from '../services/api';
+import { preloadDashboard } from '../App';
 
 // ─── Institution type definitions ────────────────────────────────────────────
 const INSTITUTION_TYPES = [
@@ -289,11 +290,12 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
       if (mode === 'login') {
         const idToSubmit = identifier.trim() || email.trim();
         if (!idToSubmit || !password) throw new Error('Please provide identifier and password');
+        preloadDashboard(selectedRole);
         const data = await api.login(idToSubmit, password, selectedRole);
         setToken(data.token);
         setSessionConflict(false);
         setSuccessMsg('Login successful! Loading your dashboard...');
-        setTimeout(() => onAuthSuccess(data.user), 300);
+        onAuthSuccess(data.user);
       } else {
         if (!name || !email || !password) throw new Error('Name, email and password are required');
         if (!testingMode && !registrationVerificationToken) throw new Error('Verify your email address before creating the account.');
@@ -345,7 +347,7 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
         setSuccessMsg(data.welcomeEmailSent === false
           ? 'Account created. The welcome email could not be delivered; please contact support.'
           : 'Account created! A role-specific welcome email has been sent.');
-        setTimeout(() => onAuthSuccess(data.user), 500);
+        onAuthSuccess(data.user);
       }
     } catch (err) {
       if (err.sessionConflict || err.status === 409) {
@@ -364,11 +366,12 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
     setError(''); setSuccessMsg(''); setLoading(true);
     try {
       const idToSubmit = identifier.trim() || email.trim();
+      preloadDashboard(selectedRole);
       const data = await api.login(idToSubmit, password, selectedRole, true);
       setToken(data.token);
       setSessionConflict(false);
       setSuccessMsg('Logged out from previous device. Loading your dashboard...');
-      setTimeout(() => onAuthSuccess(data.user), 300);
+      onAuthSuccess(data.user);
     } catch (err) {
       setError(err.message || 'Could not logout from previous device.');
     } finally {
