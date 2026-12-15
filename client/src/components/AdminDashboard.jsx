@@ -195,7 +195,9 @@ export default function AdminDashboard({ user }) {
   const [previewAuditModal, setPreviewAuditModal] = useState(null);
 
   // ─────────────────────────────────────────────────────────────────────────
-  useEffect(() => { loadStats(); loadCoursesAndTeachers(); }, []);
+  // The dependency-based loader below also runs on the initial render.
+  // Keep stats separate so courses/teachers are not fetched twice at startup.
+  useEffect(() => { loadStats(); }, []);
 
   const loadStats = async () => {
     setLoadingStats(true);

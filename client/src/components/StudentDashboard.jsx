@@ -14,7 +14,7 @@ const OnlineClassRoom = React.lazy(() => import('./OnlineClassRoom'));
 export default function StudentDashboard({ user }) {
   const [activeTab, setActiveTab] = useState(() => getSavedTab(user?.role, 'attendance')); // 'attendance' | 'timetable'
   const [liveOnlineRoom, setLiveOnlineRoom] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => getSavedTab(user?.role, 'attendance') === 'attendance');
   const [metrics, setMetrics] = useState(null);
 
   // Timetable state
