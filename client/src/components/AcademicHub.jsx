@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Megaphone, BookOpen, FileText, Trash2, Upload, Plus, RefreshCw, Download, Check, Award, CheckCircle2, XCircle, Users } from 'lucide-react';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { api } from '../services/api';
 
 const dateValue = (date) => {
@@ -332,7 +330,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     a.title.localeCompare(b.title)
   );
 
-  const downloadScheduledList = (format) => {
+  const downloadScheduledList = async (format) => {
     const cohortLabel = eventCohortOptions.find(option => option.value === scheduledListCohort)?.label || 'All cohorts';
     const cohortFilename = cohortLabel.replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '');
     const filename = `Scheduled_Academic_Dates_${cohortFilename}_${new Date().toISOString().slice(0, 10)}`;
@@ -355,6 +353,10 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       return;
     }
 
+    const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+      import('jspdf'),
+      import('jspdf-autotable')
+    ]);
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     doc.setFontSize(16);
     doc.text(`Scheduled Events and Semester Dates — ${cohortLabel}`, 40, 38);

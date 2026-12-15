@@ -111,17 +111,22 @@ export default function MarksOverviewPage({ user, isAdmin = false }) {
       const res = await api.getMarksOverview(params);
       if (res.success) {
         setOverviewData(res);
-        // Fetch attendance summaries for all students in background
-        if (res.students?.length > 0) {
-          const summaries = {};
-          await Promise.all(res.students.map(async s => {
-            if (!s.studentId) return;
-            try {
-              const att = await api.getStudentAttendanceSummary(s.studentId);
-              if (att.success) summaries[s.studentId] = att.overall;
-            } catch {}
-          }));
-          setAttendanceSummaries(summaries);
+        // Fetch attendance summaries non-blocking in small batches so the table renders immediately
+        const studentsWithIds = (res.students || []).filter(s => s.studentId);
+        if (studentsWithIds.length > 0) {
+          (async () => {
+            const summaries = {};
+            for (let i = 0; i < studentsWithIds.length; i += 6) {
+              const batch = studentsWithIds.slice(i, i + 6);
+              await Promise.all(batch.map(async s => {
+                try {
+                  const att = await api.getStudentAttendanceSummary(s.studentId);
+                  if (att.success) summaries[s.studentId] = att.overall;
+                } catch {}
+              }));
+              setAttendanceSummaries({ ...summaries });
+            }
+          })();
         }
       }
     } catch (err) {

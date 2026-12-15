@@ -244,17 +244,21 @@ export default function AdminDashboard({ user }) {
       else if (isPUC) { branchFilter.pucDept = selectedPucDept; }
 
       const allData = await api.getSemesters(branchFilter);
-      setAllBranchConfigs(allData.semesters || []);
+      const allSemesters = allData.semesters || [];
+      setAllBranchConfigs(allSemesters);
 
-      // Filter for currently selected sem/standard/puc
-      const specificFilter = {};
-      if (hasBranchSem) { specificFilter.branch = selectedBranch; specificFilter.semesterNumber = selectedSemester; }
-      else if (isSchool) { specificFilter.standard = selectedStandard; }
-      else if (isPUC)   { specificFilter.pucYear = selectedPucYear; specificFilter.pucDept = selectedPucDept; }
-
-      const d = await api.getSemesters(specificFilter);
-      setSemesterConfigs(d.semesters || []);
-      const active = (d.semesters || []).find(s => s.isActive) || (d.semesters || [])[0] || null;
+      // Filter in memory for currently selected sem/standard/puc instead of a second network call
+      const filteredConfigs = allSemesters.filter(s => {
+        if (hasBranchSem) {
+          return (!selectedBranch || s.branch === selectedBranch) &&
+            Number(s.semesterNumber) === Number(selectedSemester);
+        }
+        if (isSchool) return s.standard === selectedStandard;
+        if (isPUC) return s.pucYear === selectedPucYear && s.pucDept === selectedPucDept;
+        return true;
+      });
+      setSemesterConfigs(filteredConfigs);
+      const active = filteredConfigs.find(s => s.isActive) || filteredConfigs[0] || null;
       setActiveSemConfig(active);
     } catch (e) { console.error(e); }
   };

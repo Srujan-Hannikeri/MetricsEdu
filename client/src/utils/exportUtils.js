@@ -1,12 +1,9 @@
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-
 /**
  * Export Attendance Session as Microsoft Excel (.xlsx) Sheet
  */
-export function exportToExcel(session) {
+export async function exportToExcel(session) {
   if (!session) return;
+  const XLSX = await import('xlsx');
 
   const courseCode = session.course?.code || 'CS';
   const courseTitle = session.course?.title || 'Lecture Session';
@@ -62,8 +59,12 @@ export function exportToExcel(session) {
 /**
  * Export Attendance Session as High Quality PDF Document
  */
-export function exportToPDF(session) {
+export async function exportToPDF(session) {
   if (!session) return;
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable')
+  ]);
 
   const doc = new jsPDF({
     orientation: 'portrait',
