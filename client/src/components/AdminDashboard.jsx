@@ -142,6 +142,7 @@ export default function AdminDashboard({ user }) {
 
   // ── Timetable state ───────────────────────────────────────────────────────
   const [timetables, setTimetables] = useState([]);
+  const [timetableFilterSlots, setTimetableFilterSlots] = useState([]);
   const [cohortHasTimetable, setCohortHasTimetable] = useState(null);
   const [loadingTimetable, setLoadingTimetable] = useState(false);
   const [generatingTimetable, setGeneratingTimetable] = useState(false);
@@ -298,9 +299,46 @@ export default function AdminDashboard({ user }) {
   useEffect(() => {
     if (activePage === 'timetable') {
       loadSemesterConfigs();
+      loadTimetableOptions();
       loadTimetable(selectedTimetableDiv);
     }
   }, [activePage, selectedBranch, selectedSemester, selectedStandard, selectedPucYear, selectedPucDept, institutionMode]);
+
+  const loadTimetableOptions = async () => {
+    try {
+      const d = await api.getTimetables(
+        null, null, null,
+        hasBranchSem ? selectedBranch : null,
+        isSchool ? selectedStandard : null,
+        institutionMode,
+        isPUC ? selectedPucYear : null,
+        isPUC ? selectedPucDept : null
+      );
+      setTimetableFilterSlots(d.slots || []);
+    } catch (e) {
+      console.error('loadTimetableOptions error:', e);
+      setTimetableFilterSlots([]);
+    }
+  };
+
+  const timetableAvailableSemesters = [...new Set(timetableFilterSlots
+    .map(slot => Number(slot.semester || slot.course?.semester))
+    .filter(Number.isFinite))].sort((a, b) => a - b);
+  const timetableAvailableDivisions = [...new Set(timetableFilterSlots
+    .map(slot => String(slot.division || 'A').toUpperCase())
+    .filter(Boolean))].sort();
+
+  useEffect(() => {
+    if (activePage !== 'timetable') return;
+    if (hasBranchSem && timetableAvailableSemesters.length > 0 && !timetableAvailableSemesters.includes(selectedSemester)) {
+      setSelectedSemester(timetableAvailableSemesters[0]);
+    }
+    if (timetableAvailableDivisions.length > 0 && !timetableAvailableDivisions.includes(selectedTimetableDiv)) {
+      const firstDivision = timetableAvailableDivisions[0];
+      setSelectedTimetableDiv(firstDivision);
+      loadTimetable(firstDivision);
+    }
+  }, [activePage, timetableAvailableSemesters.join(','), timetableAvailableDivisions.join(',')]);
 
   const loadTimetable = async (div) => {
     const requestId = ++timetableRequestId.current;
@@ -1317,7 +1355,7 @@ export default function AdminDashboard({ user }) {
                 <div>
                   <label className="text-[10px] font-bold uppercase text-slate-400 mb-1 block">Semester</label>
                   <div className="flex gap-1.5 flex-wrap">
-                    {ACTIVE_SEMESTERS.map(s => (
+                    {(timetableAvailableSemesters.length > 0 ? timetableAvailableSemesters : []).map(s => (
                       <button key={s} onClick={() => setSelectedSemester(s)}
                         className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all ${selectedSemester === s ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]' : 'border-[#133966] text-slate-400 hover:border-[#00C49F]'}`}>
                         {s}
@@ -1367,7 +1405,7 @@ export default function AdminDashboard({ user }) {
             <div>
               <label className="text-[10px] font-bold uppercase text-slate-400 mb-1 block">Division</label>
               <div className="flex bg-[#040d1a] p-1 rounded-xl border border-[#133966] gap-0.5 overflow-x-auto max-w-full">
-                {DIVISIONS.map(div => (
+                {timetableAvailableDivisions.map(div => (
                   <button key={div} onClick={() => { setSelectedTimetableDiv(div); loadTimetable(div); }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${selectedTimetableDiv === div ? 'bg-[#00C49F] text-[#040d1a]' : 'text-slate-400 hover:text-white'}`}>
                     {div}
