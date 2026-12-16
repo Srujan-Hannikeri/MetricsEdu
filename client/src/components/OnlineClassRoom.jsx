@@ -1603,9 +1603,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   };
 
   const formatTime = (secs) => {
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    const safeSecs = Math.max(0, Number(secs) || 0);
+    const rounded = Math.round(safeSecs * 100) / 100;
+    const m = Math.floor(rounded / 60);
+    const s = (rounded % 60).toFixed(2).padStart(5, '0');
+    return `${m.toString().padStart(2, '0')}:${s}`;
   };
 
   if (loading) {

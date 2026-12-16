@@ -6,6 +6,7 @@ const User = require('../models/User');
 const {
   getStudentCohortFilter,
   getTenantAdminId,
+  getInstitutionTypeFilter,
   normalizeInstitutionType
 } = require('../config/institutions');
 
@@ -168,14 +169,18 @@ exports.startClass = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Course not found.' });
     }
 
-    // Check if an active class already exists for this teacher & course & division (within last 3 hours)
-    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    // Close any stale/abandoned live session for this course & division before checking
+    const staleCutoff = new Date(Date.now() - 2 * 60 * 1000);
     await OnlineClass.updateMany(
       {
         course: courseId,
         division: division.toUpperCase().trim(),
         status: { $in: ['live', 'active'] },
-        startedAt: { $lt: threeHoursAgo }
+        $or: [
+          { lastTeacherHeartbeatAt: { $lt: staleCutoff } },
+          { lastTeacherHeartbeatAt: { $exists: false }, startedAt: { $lt: staleCutoff } },
+          { lastTeacherHeartbeatAt: null, startedAt: { $lt: staleCutoff } }
+        ]
       },
       { $set: { status: 'ended', endedAt: new Date() } }
     );
@@ -183,8 +188,7 @@ exports.startClass = async (req, res) => {
     const existingLive = await OnlineClass.findOne({
       course: courseId,
       division: division.toUpperCase().trim(),
-      status: { $in: ['live', 'active'] },
-      startedAt: { $gte: threeHoursAgo }
+      status: { $in: ['live', 'active'] }
     });
 
     if (existingLive) {
@@ -348,16 +352,26 @@ exports.joinClass = async (req, res) => {
       );
 
       if (existingIdx >= 0) {
-        onlineClass.participants[existingIdx].lastSeenAt = new Date();
-        onlineClass.participants[existingIdx].isActive = true;
-        onlineClass.participants[existingIdx].leftAt = null;
+        const existingP = onlineClass.participants[existingIdx];
+        const nowJoin = new Date();
+        // If rejoining after leaving, preserve accumulated baseSecondsAttended and start a new segment
+        if (existingP.isActive === false || !existingP.lastJoinedAt) {
+          existingP.baseSecondsAttended = existingP.totalSecondsAttended || existingP.baseSecondsAttended || 0;
+          existingP.lastJoinedAt = nowJoin;
+        }
+        existingP.lastSeenAt = nowJoin;
+        existingP.isActive = true;
+        existingP.leftAt = null;
       } else {
+        const nowJoin = new Date();
         onlineClass.participants.push({
           student: user._id,
           name: user.name,
           usn: user.usn || user.rollNo || user.email,
-          firstJoinedAt: new Date(),
-          lastSeenAt: new Date(),
+          firstJoinedAt: nowJoin,
+          lastJoinedAt: nowJoin,
+          lastSeenAt: nowJoin,
+          baseSecondsAttended: 0,
           totalSecondsAttended: 0,
           attendancePercentage: 0,
           attendedEightyPercent: false,
@@ -399,13 +413,18 @@ exports.leaveClass = async (req, res) => {
         part => part.student?.toString() === user._id.toString()
       );
       if (p) {
-        const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
-        const deltaSeconds = Math.min(20, Math.max(0, (now - lastSeen) / 1000));
+        const joinStart = p.lastJoinedAt || p.firstJoinedAt;
+        const segmentSeconds = joinStart
+          ? Math.max(0, (now.getTime() - new Date(joinStart).getTime()) / 1000)
+          : 0;
+        const nextTotal = (p.baseSecondsAttended || 0) + segmentSeconds;
         await OnlineClass.updateOne(
           { _id: classId, 'participants.student': user._id },
           {
-            $inc: { 'participants.$.totalSecondsAttended': deltaSeconds },
             $set: {
+              'participants.$.baseSecondsAttended': nextTotal,
+              'participants.$.totalSecondsAttended': nextTotal,
+              'participants.$.lastJoinedAt': null,
               'participants.$.lastSeenAt': now,
               'participants.$.isActive': false,
               'participants.$.leftAt': now
@@ -600,7 +619,9 @@ exports.heartbeat = async (req, res) => {
           name: user.name,
           usn: user.usn || user.rollNo || user.email,
           firstJoinedAt: now,
+          lastJoinedAt: now,
           lastSeenAt: now,
+          baseSecondsAttended: 0,
           totalSecondsAttended: 0,
           attendancePercentage: 0,
           attendedEightyPercent: false,
@@ -619,18 +640,25 @@ exports.heartbeat = async (req, res) => {
           classElapsedSeconds
         };
       } else {
-        const lastSeen = existing.lastSeenAt ? new Date(existing.lastSeenAt) : now;
-        const deltaSeconds = Math.min(20, Math.max(0, (now - lastSeen) / 1000));
-        const nextTotalSeconds = (existing.totalSecondsAttended || 0) + deltaSeconds;
-        const attendanceRatio = nextTotalSeconds / classElapsedSeconds;
-        const percentage = Math.min(100, Math.floor(attendanceRatio * 100));
-        const attendedEighty = attendanceRatio >= 0.8;
+        const joinStart = existing.lastJoinedAt || existing.firstJoinedAt || now;
+        const baseSecs = existing.isActive === false
+          ? (existing.totalSecondsAttended || existing.baseSecondsAttended || 0)
+          : (existing.baseSecondsAttended || 0);
+        const currentSegment = existing.isActive === false
+          ? 0
+          : Math.max(0, (now.getTime() - new Date(joinStart).getTime()) / 1000);
+        const nextTotalSeconds = baseSecs + currentSegment;
+        const attendanceRatio = Math.min(1, nextTotalSeconds / classElapsedSeconds);
+        const percentage = Math.min(100, Math.round(attendanceRatio * 100));
+        const attendedEighty = percentage >= 80;
 
         await OnlineClass.updateOne(
           { _id: classId, 'participants.student': user._id },
           {
-            $inc: { 'participants.$.totalSecondsAttended': deltaSeconds },
             $set: {
+              'participants.$.baseSecondsAttended': baseSecs,
+              'participants.$.lastJoinedAt': existing.isActive === false ? now : joinStart,
+              'participants.$.totalSecondsAttended': nextTotalSeconds,
               'participants.$.lastSeenAt': now,
               'participants.$.isActive': true,
               'participants.$.leftAt': null,
@@ -640,6 +668,8 @@ exports.heartbeat = async (req, res) => {
           }
         );
 
+        existing.baseSecondsAttended = baseSecs;
+        existing.lastJoinedAt = existing.isActive === false ? now : joinStart;
         existing.totalSecondsAttended = nextTotalSeconds;
         existing.lastSeenAt = now;
         existing.isActive = true;
@@ -883,7 +913,9 @@ exports.endClass = async (req, res) => {
     }
 
     const endedAt = new Date();
-    const totalDurationSeconds = Math.max(0.001, (endedAt - new Date(onlineClass.startedAt)) / 1000);
+    const startedMs = new Date(onlineClass.startedAt).getTime();
+    const endedMs = endedAt.getTime();
+    const totalDurationSeconds = Math.max(1, (endedMs - startedMs) / 1000);
     const totalDurationMinutes = Math.round(totalDurationSeconds / 60);
 
     onlineClass.status = 'ended';
@@ -901,7 +933,7 @@ exports.endClass = async (req, res) => {
       division: divisionVal
     };
     if (adminId) studentFilter.createdByAdmin = adminId;
-    if (onlineClass.institutionType) studentFilter.institutionType = onlineClass.institutionType;
+    if (onlineClass.institutionType) studentFilter.institutionType = getInstitutionTypeFilter(onlineClass.institutionType);
     if (onlineClass.standard) studentFilter.standard = onlineClass.standard;
     if (onlineClass.pucYear) studentFilter.pucYear = onlineClass.pucYear;
     if (onlineClass.pucDept) studentFilter.pucDept = onlineClass.pucDept;
@@ -919,14 +951,28 @@ exports.endClass = async (req, res) => {
       }
     }
 
-    // Include any student who actually joined the online class even if not in the initial query
+    // Compute exact attended seconds for each participant using (leave/end time - join time)
     const participantMap = new Map();
     for (const p of onlineClass.participants) {
       if (p.student) {
-        // Credit remaining seconds between last heartbeat and class end for active students
-        if (p.isActive !== false && p.lastSeenAt) {
-          const tailDelta = Math.min(20, Math.max(0, (endedAt - new Date(p.lastSeenAt)) / 1000));
-          p.totalSecondsAttended = (p.totalSecondsAttended || 0) + tailDelta;
+        const joinStartMs = p.lastJoinedAt
+          ? Math.max(startedMs, new Date(p.lastJoinedAt).getTime())
+          : (p.firstJoinedAt ? Math.max(startedMs, new Date(p.firstJoinedAt).getTime()) : startedMs);
+
+        if (p.isActive !== false) {
+          // If student's heartbeat went stale (>30s before class ended), use their lastSeenAt as leave time
+          const lastSeenMs = p.lastSeenAt ? new Date(p.lastSeenAt).getTime() : endedMs;
+          const effectiveEndMs = (endedMs - lastSeenMs > 30000) ? lastSeenMs : endedMs;
+          const segmentSecs = Math.max(0, (effectiveEndMs - joinStartMs) / 1000);
+          p.totalSecondsAttended = Math.min(totalDurationSeconds, (p.baseSecondsAttended || 0) + segmentSecs);
+        } else if (p.leftAt) {
+          // Student left explicitly at leftAt
+          const leftMs = Math.min(endedMs, new Date(p.leftAt).getTime());
+          const segmentSecs = p.lastJoinedAt ? Math.max(0, (leftMs - joinStartMs) / 1000) : 0;
+          const computed = (p.baseSecondsAttended || 0) + segmentSecs;
+          p.totalSecondsAttended = Math.min(totalDurationSeconds, Math.max(p.totalSecondsAttended || 0, computed));
+        } else {
+          p.totalSecondsAttended = Math.min(totalDurationSeconds, p.totalSecondsAttended || 0);
         }
         participantMap.set(p.student.toString(), p);
       }
@@ -945,10 +991,10 @@ exports.endClass = async (req, res) => {
       const participant = participantMap.get(sId);
 
       const secondsAttended = participant ? (participant.totalSecondsAttended || 0) : 0;
-      // Core 80% Rule: student must attain >= 80% of total class duration
-      const attendedRatio = secondsAttended / totalDurationSeconds;
-      const attendancePercent = Math.min(100, Math.floor(attendedRatio * 100));
-      const isPresent = attendedRatio >= 0.8;
+      // Core 80% Rule: (secondsAttended / (endedAt - startedAt)) >= 0.8
+      const attendedRatio = Math.min(1, secondsAttended / totalDurationSeconds);
+      const attendancePercent = Math.min(100, Math.round(attendedRatio * 100));
+      const isPresent = attendancePercent >= 80;
 
       if (participant) {
         participant.totalSecondsAttended = secondsAttended;
@@ -973,9 +1019,9 @@ exports.endClass = async (req, res) => {
     for (const [pId, p] of participantMap.entries()) {
       if (!evaluatedIds.has(pId)) {
         const secondsAttended = p.totalSecondsAttended || 0;
-        const attendedRatio = secondsAttended / totalDurationSeconds;
-        const attendancePercent = Math.min(100, Math.floor(attendedRatio * 100));
-        const isPresent = attendedRatio >= 0.8;
+        const attendedRatio = Math.min(1, secondsAttended / totalDurationSeconds);
+        const attendancePercent = Math.min(100, Math.round(attendedRatio * 100));
+        const isPresent = attendancePercent >= 80;
 
         p.attendancePercentage = attendancePercent;
         p.attendedEightyPercent = isPresent;
