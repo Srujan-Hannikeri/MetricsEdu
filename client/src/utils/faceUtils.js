@@ -721,15 +721,27 @@ export async function detectClassroomFaces(
   canvas.getContext('2d', { willReadFrequently: true }).drawImage(targetImg, 0, 0, cW, cH);
 
   // ── 4. Multi-pass + Low-Light + Tiled + Flipped Detection ─────────────────
+  const maxAllowedFaceDim = Math.round(Math.min(cW, cH) * 0.42);
+  const minAllowedFaceDim = Math.max(22, Math.round(Math.min(cW, cH) * 0.02));
+
   const collectCandidatesFrom = async (
-    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.22, minTiny = 0.25
+    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.28, minTiny = 0.30
   ) => {
     const out = [];
     const pushDet = (det) => {
       const b = getDetectorBox(det);
       if (!b) return;
+      const score = getDetectorScore(det);
+      if (score < 0.24) return;
       const r = b.width / Math.max(1, b.height);
-      if (b.width < 14 || b.height < 14 || r < 0.25 || r > 2.5) return;
+      if (
+        b.width < minAllowedFaceDim ||
+        b.height < minAllowedFaceDim ||
+        b.width > maxAllowedFaceDim ||
+        b.height > maxAllowedFaceDim ||
+        r < 0.45 ||
+        r > 1.85
+      ) return;
       const rawX = mirrorW > 0 ? (mirrorW - (b.x + b.width)) : b.x;
       const yaw = estimateFaceYaw(det.landmarks);
       out.push({
@@ -743,7 +755,7 @@ export async function detectClassroomFaces(
             width: b.width / scale,
             height: b.height / scale
           },
-          score: getDetectorScore(det)
+          score
         }
       });
     };
@@ -758,7 +770,7 @@ export async function detectClassroomFaces(
 
     try {
       const tiny = await faceapi
-        .detectAllFaces(srcCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 608, scoreThreshold: minTiny }))
+        .detectAllFaces(srcCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: minTiny }))
         .withFaceLandmarks()
         .withFaceDescriptors();
       tiny.forEach(pushDet);
@@ -771,12 +783,15 @@ export async function detectClassroomFaces(
   console.info(`[AI Vision] Full-frame pass: ${candidates.length} candidate(s)`);
   await yieldToUI();
 
-  // Low-light gamma-enhanced pass: catches faces in dim classrooms, dark shadows, or underexposed photos
-  const gammaFull = createGammaEnhancedCanvas(canvas, 0.55);
-  const lowLightCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.16, 0.18);
-  candidates.push(...lowLightCands);
-  console.info(`[AI Vision] Low-light enhanced pass: +${lowLightCands.length} candidate(s)`);
-  await yieldToUI();
+  // Low-light gamma-enhanced pass: run when image is dim/underexposed or few faces found
+  const fullAvgLum = getAverageLuminance(canvas);
+  if (fullAvgLum < 115 || candidates.length === 0) {
+    const gammaFull = createGammaEnhancedCanvas(canvas, 0.55);
+    const lowLightCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.24, 0.26);
+    candidates.push(...lowLightCands);
+    console.info(`[AI Vision] Low-light enhanced pass (lum=${Math.round(fullAvgLum)}): +${lowLightCands.length} candidate(s)`);
+    await yieldToUI();
+  }
 
   // Horizontally flipped full-frame pass: catches steep side profiles facing the opposite direction
   try {
@@ -809,9 +824,9 @@ export async function detectClassroomFaces(
       tc.width = t.w; tc.height = t.h;
       tc.getContext('2d', { willReadFrequently: true }).drawImage(canvas, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
       const avgLum = getAverageLuminance(tc);
-      const tileInput = avgLum < 95 ? createGammaEnhancedCanvas(tc, 0.55) : tc;
+      const tileInput = avgLum < 90 ? createGammaEnhancedCanvas(tc, 0.55) : tc;
       const tileCands = await collectCandidatesFrom(
-        tileInput, t.x, t.y, 0, avgLum < 95 ? 0.16 : 0.20, avgLum < 95 ? 0.18 : 0.22
+        tileInput, t.x, t.y, 0, avgLum < 90 ? 0.24 : 0.28, avgLum < 90 ? 0.26 : 0.30
       );
       candidates.push(...tileCands);
       await yieldToUI();
@@ -821,7 +836,8 @@ export async function detectClassroomFaces(
 
   // Final low-threshold fallback on gamma-enhanced canvas if still nothing detected
   if (candidates.length === 0) {
-    const retryCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.12, 0.14);
+    const gammaFallback = createGammaEnhancedCanvas(canvas, 0.55);
+    const retryCands = await collectCandidatesFrom(gammaFallback, 0, 0, 0, 0.18, 0.20);
     candidates.push(...retryCands);
     console.info(`[AI Vision] Low-threshold retry: +${retryCands.length} candidate(s)`);
   }
@@ -832,24 +848,42 @@ export async function detectClassroomFaces(
   }
 
   candidates.sort((a, b) => (b.detection.score || 0) - (a.detection.score || 0));
-  const detections = [];
+  const rawNms = [];
   for (const cand of candidates) {
     const b   = cand.detection.box;
+    const areaB = b.width * b.height;
     const bcx = b.x + b.width  / 2;
     const bcy = b.y + b.height / 2;
-    const dup = detections.some(ex => {
+    const dup = rawNms.some(ex => {
       const o = ex.detection.box;
-      // IoU
+      const areaO = o.width * o.height;
+      const ocx = o.x + o.width / 2;
+      const ocy = o.y + o.height / 2;
       const ix    = Math.max(0, Math.min(b.x+b.width, o.x+o.width)   - Math.max(b.x, o.x));
       const iy    = Math.max(0, Math.min(b.y+b.height, o.y+o.height) - Math.max(b.y, o.y));
       const inter = ix * iy;
-      const unionA = b.width*b.height + o.width*o.height - inter;
+      const unionA = areaB + areaO - inter;
       if (unionA > 0 && inter / unionA > 0.3) return true;
-      // Suppress candidate if its center falls inside an accepted box
+      // Intersection over smaller box (eliminates shifted tile boxes & giant enclosing boxes)
+      const minArea = Math.min(areaB, areaO);
+      if (minArea > 0 && inter / minArea > 0.45) return true;
+      // Suppress if either center falls inside the other box
       if (bcx >= o.x && bcx <= o.x+o.width && bcy >= o.y && bcy <= o.y+o.height) return true;
+      if (ocx >= b.x && ocx <= b.x+b.width && ocy >= b.y && ocy <= b.y+b.height) return true;
       return false;
     });
-    if (!dup) detections.push(cand);
+    if (!dup) rawNms.push(cand);
+  }
+
+  // Outlier filter: drop giant false-positive boxes (> 4x median face area when >= 3 faces exist)
+  let detections = rawNms;
+  if (rawNms.length >= 3) {
+    const areas = rawNms.map(d => d.detection.box.width * d.detection.box.height).sort((a, b) => a - b);
+    const medianArea = areas[Math.floor(areas.length / 2)];
+    detections = rawNms.filter(d => {
+      const a = d.detection.box.width * d.detection.box.height;
+      return a <= medianArea * 4.5;
+    });
   }
 
   console.info(`[AI Vision] After NMS: ${detections.length} face(s)`);
@@ -911,16 +945,17 @@ export async function detectClassroomFaces(
 
   for (let i = 0; i < detections.length; i++) {
     const det    = detections[i];
+    if ((det.detection.score || 0) < 0.26) continue;
     const probes = [det.descriptor, ...probeVariantsList[i]];
     const box    = det.detection.box;
     const fSize  = Math.min(box.width, box.height);
-    if (fSize < 14) continue;
+    if (fSize < 18) continue;
 
-    // Pose-aware threshold: keep frontal faces strict, allow slightly wider distance
-    // for side-angle faces (detected via 68-landmark yaw estimation) and small faces.
-    const baseThreshold = fSize < 70 ? 0.62 : fSize < 120 ? 0.56 : 0.50;
+    // Balanced pose-aware threshold: tight enough on small boxes to avoid background false positives,
+    // while allowing slightly more headroom for side-angle and clear front-row faces.
+    const baseThreshold = fSize < 70 ? 0.55 : fSize < 120 ? 0.54 : 0.52;
     const threshold = det.isSideAngle
-      ? Math.min(0.62, baseThreshold + (fSize >= 120 ? 0.06 : 0.04))
+      ? Math.min(0.58, baseThreshold + 0.03)
       : baseThreshold;
     const logCands  = [];
 
