@@ -1065,6 +1065,7 @@ exports.endClass = async (req, res) => {
 
     onlineClass.attendanceProcessed = true;
     onlineClass.attendanceSessionId = attendanceSession._id;
+    onlineClass.markModified('participants');
     await onlineClass.save();
 
     // Clear access cache for this ended class

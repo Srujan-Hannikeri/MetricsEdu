@@ -305,6 +305,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   const heartbeatIntervalRef = useRef(null);
   const signalTimeoutRef = useRef(null);
   const mountedRef = useRef(true);
+  const classEndedRef = useRef(false);
   const lastOfferTimeRef = useRef(new Map());
 
   // Mutable state refs to prevent stale closures inside signaling/media callbacks
@@ -1271,7 +1272,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         cleanup();
         if (!isTeacher) {
           setStudentClassEndedInfo(payload || { ended: true });
-        } else if (onClassEnded) {
+        } else if (!classEndedRef.current && onClassEnded) {
           onClassEnded(payload);
         }
         break;
@@ -1416,8 +1417,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   };
 
   const sendHeartbeatPing = async () => {
+    if (classEndedRef.current) return;
     try {
       const res = await api.pingOnlineClassHeartbeat(classId, 7);
+      if (classEndedRef.current) return;
       if (res.classStatus === 'ended') {
         cleanup();
         if (!isTeacher) {
@@ -1556,11 +1559,19 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   const handleEndClass = async () => {
     try {
       setEndingClass(true);
+      classEndedRef.current = true;
       const res = await api.endOnlineClass(classId);
       cleanup();
       setShowEndModal(false);
-      setEndSummary(res.summary);
+      setEndSummary(res.summary || {
+        totalDurationSeconds: elapsedSeconds,
+        totalEnrolled: participantsList.length,
+        totalPresent: 0,
+        totalAbsent: participantsList.length,
+        studentAttendance: []
+      });
     } catch (err) {
+      classEndedRef.current = false;
       alert('Error ending class: ' + err.message);
       setEndingClass(false);
     }
@@ -1603,12 +1614,33 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   };
 
   const formatTime = (secs) => {
-    const safeSecs = Math.max(0, Number(secs) || 0);
-    const rounded = Math.round(safeSecs * 100) / 100;
-    const m = Math.floor(rounded / 60);
-    const s = (rounded % 60).toFixed(2).padStart(5, '0');
-    return `${m.toString().padStart(2, '0')}:${s}`;
+    const total = Math.max(0, Math.floor(Number(secs) || 0));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
+
+  // Smooth 1-second clock ticker so elapsed time and student attendance tick every second without stalling
+  useEffect(() => {
+    if (loading || endSummary || studentClassEndedInfo) return;
+    const ticker = setInterval(() => {
+      setElapsedSeconds(prev => prev + 1);
+      if (!isTeacher) {
+        setStudentStats(prev => {
+          const nextAttended = (prev.totalSecondsAttended || 0) + 1;
+          const nextElapsed = Math.max(1, (prev.classElapsedSeconds || elapsedSeconds || 0) + 1);
+          const pct = Math.min(100, Math.round((nextAttended / nextElapsed) * 100));
+          return {
+            totalSecondsAttended: nextAttended,
+            attendancePercentage: pct,
+            attendedEightyPercent: pct >= 80,
+            classElapsedSeconds: nextElapsed
+          };
+        });
+      }
+    }, 1000);
+    return () => clearInterval(ticker);
+  }, [loading, endSummary, studentClassEndedInfo, isTeacher]);
 
   if (loading) {
     return (
@@ -2505,7 +2537,17 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       {/* ── Modal: Class Summary Report after Ended ─────────────────────────── */}
       {endSummary && (
         <div className="fixed inset-0 z-50 bg-[#040d1a]/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#071b34] border border-[#00C49F] rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 text-center max-h-[90vh] flex flex-col">
+          <div className="relative w-full max-w-lg bg-[#071b34] border border-[#00C49F] rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 text-center max-h-[90vh] flex flex-col">
+            <button
+              onClick={() => {
+                if (onClassEnded) onClassEnded(endSummary);
+                else if (onLeave) onLeave();
+              }}
+              aria-label="Close attendance summary"
+              className="absolute top-4 right-4 p-2 rounded-xl bg-[#040d1a] hover:bg-[#0b2444] text-slate-300 hover:text-white border border-[#133966] transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
             <div className="w-14 h-14 rounded-2xl bg-[#00a896]/20 border border-[#00a896]/40 text-[#00C49F] flex items-center justify-center mx-auto shrink-0">
               <CheckCircle2 className="w-8 h-8 text-[#00C49F]" />
 
