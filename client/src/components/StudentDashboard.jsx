@@ -193,47 +193,55 @@ export default function StudentDashboard({ user, onUserUpdated }) {
           </div>
         </div>
 
-        {/* 5-Angle Face Profile Gallery */}
-        <div className="mt-4 pt-4 border-t border-[#133966]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-              Face Angles:
-            </span>
-            {FACE_ANGLES.map(({ key, label }) => {
-              const url = key === 'front'
-                ? (user?.profileAngles?.front || user?.profileImage || '')
-                : (user?.profileAngles?.[key] || '');
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setShowAngleModal(true)}
-                  title={`${label} — click to upload/update`}
-                  className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-[#040d1a] border border-[#133966] hover:border-[#00C49F] transition-colors"
-                >
-                  <div className="w-6 h-6 rounded-lg overflow-hidden bg-[#071b34] border border-[#133966] flex items-center justify-center shrink-0">
-                    {url ? (
-                      <img src={url} alt={label} className="w-full h-full object-cover" />
-                    ) : (
-                      <Camera className="w-3 h-3 text-slate-500" />
-                    )}
-                  </div>
-                  <span className={`text-[10px] font-semibold ${url ? 'text-[#00C49F]' : 'text-slate-400'}`}>
-                    {label.replace(' View', '')}
-                  </span>
-                </button>
-              );
-            })}
+        {/* 5-Angle Face Profile Gallery (shown only until all 5 angles are uploaded) */}
+        {!(
+          (user?.profileAngles?.front || user?.profileImage) &&
+          user?.profileAngles?.left &&
+          user?.profileAngles?.right &&
+          user?.profileAngles?.top &&
+          user?.profileAngles?.bottom
+        ) && (
+          <div className="mt-4 pt-4 border-t border-[#133966]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                Face Angles:
+              </span>
+              {FACE_ANGLES.map(({ key, label }) => {
+                const url = key === 'front'
+                  ? (user?.profileAngles?.front || user?.profileImage || '')
+                  : (user?.profileAngles?.[key] || '');
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setShowAngleModal(true)}
+                    title={`${label} — click to upload/update`}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-[#040d1a] border border-[#133966] hover:border-[#00C49F] transition-colors"
+                  >
+                    <div className="w-6 h-6 rounded-lg overflow-hidden bg-[#071b34] border border-[#133966] flex items-center justify-center shrink-0">
+                      {url ? (
+                        <img src={url} alt={label} className="w-full h-full object-cover" />
+                      ) : (
+                        <Camera className="w-3 h-3 text-slate-500" />
+                      )}
+                    </div>
+                    <span className={`text-[10px] font-semibold ${url ? 'text-[#00C49F]' : 'text-slate-400'}`}>
+                      {label.replace(' View', '')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAngleModal(true)}
+              className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#00a896]/20 hover:bg-[#00a896]/35 text-[#00C49F] border border-[#00a896]/40 text-xs font-bold transition-colors"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Upload 5-Angle Photos
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowAngleModal(true)}
-            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#00a896]/20 hover:bg-[#00a896]/35 text-[#00C49F] border border-[#00a896]/40 text-xs font-bold transition-colors"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            Upload 5-Angle Photos
-          </button>
-        </div>
+        )}
       </div>
 
       <MultiAngleFaceModal
