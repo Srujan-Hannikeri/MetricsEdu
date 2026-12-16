@@ -353,6 +353,11 @@ export default function TeacherDashboard({ user }) {
   const [successBanner, setSuccessBanner] = useState('');
   const [lastSavedSession, setLastSavedSession] = useState(null);
   const [previewPhotoModal, setPreviewPhotoModal] = useState(null);
+  const [taggingFace, setTaggingFace] = useState(null); // { faceIndex, box, descriptor, cropUrl }
+  const [tagSearch, setTagSearch] = useState('');
+  const [taggingSaving, setTaggingSaving] = useState(false);
+  const [hoveringUnrecognized, setHoveringUnrecognized] = useState(false);
+  const learnedStudentIdsRef = useRef(new Set());
 
   const fileInputRef = useRef(null);
   const teacherFileInputRef = useRef(null);
@@ -653,6 +658,7 @@ export default function TeacherDashboard({ user }) {
       }
       setStudentStatusMap(updated);
       setDetectionResults(result);
+      learnedStudentIdsRef.current = new Set();
       setAnalyzeStatus('');
 
       if (result.requiresApiKey || (result.success === false && result.message)) {
@@ -684,6 +690,120 @@ export default function TeacherDashboard({ user }) {
   const handleToggleStatus = (studentId, newStatus) => {
     setStudentStatusMap(p => ({ ...p, [studentId]: newStatus }));
     setOverriddenMap(p => ({ ...p, [studentId]: true }));
+  };
+
+  const findUnrecognizedAtEvent = (e) => {
+    const canvas = canvasRef.current;
+    const detections = detectionResults?.detections;
+    if (!canvas || !detections?.length) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const labelPad = Math.max(28, Math.round(canvas.width / 40));
+    return detections.find(d => {
+      if (d.isMatch || !d.box) return false;
+      const { x, y, width, height } = d.box;
+      return cx >= x - 6 && cx <= x + width + 6 && cy >= y - labelPad && cy <= y + height + 6;
+    }) || null;
+  };
+
+  const handleCanvasMouseMove = (e) => {
+    setHoveringUnrecognized(Boolean(findUnrecognizedAtEvent(e)));
+  };
+
+  const handleCanvasClick = async (e) => {
+    const hit = findUnrecognizedAtEvent(e);
+    if (!hit) return;
+    let cropUrl = '';
+    try {
+      if (imagePreview) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = imagePreview;
+        await new Promise((res, rej) => {
+          img.onload = res;
+          img.onerror = rej;
+        });
+        const pad = 0.25;
+        const sx = Math.max(0, Math.floor(hit.box.x - hit.box.width * pad));
+        const sy = Math.max(0, Math.floor(hit.box.y - hit.box.height * pad));
+        const sw = Math.min(img.naturalWidth - sx, Math.ceil(hit.box.width * (1 + 2 * pad)));
+        const sh = Math.min(img.naturalHeight - sy, Math.ceil(hit.box.height * (1 + 2 * pad)));
+        const c = document.createElement('canvas');
+        c.width = 160; c.height = 160;
+        c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, 160, 160);
+        cropUrl = c.toDataURL('image/jpeg', 0.9);
+      }
+    } catch {}
+    setTagSearch('');
+    setTaggingFace({ ...hit, cropUrl });
+  };
+
+  const handleAssignUnrecognizedFace = async (student) => {
+    if (!taggingFace || !student) return;
+    setTaggingSaving(true);
+    try {
+      const sid = student._id.toString();
+      handleToggleStatus(sid, 'Present');
+
+      // Update detection box immediately so canvas turns green
+      const updatedDetections = (detectionResults?.detections || []).map(d =>
+        d.faceIndex === taggingFace.faceIndex
+          ? { ...d, isMatch: true, student, confidence: 100 }
+          : d
+      );
+      const matchedCount = updatedDetections.filter(d => d.isMatch).length;
+      setDetectionResults(prev => prev ? { ...prev, detections: updatedDetections, matchedCount } : prev);
+
+      if (canvasRef.current && imagePreview) {
+        const { drawClassroomCanvas } = await import('../utils/faceUtils');
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = imagePreview;
+        img.onload = () => {
+          if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, updatedDetections);
+        };
+      }
+
+      // Extract 128D descriptors from this exact box and teach AI immediately
+      const descriptorsToLearn = [];
+      if (Array.isArray(taggingFace.descriptor) && taggingFace.descriptor.length === 128) {
+        descriptorsToLearn.push(taggingFace.descriptor);
+      }
+      if (imagePreview) {
+        try {
+          const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.src = imagePreview;
+          await new Promise((res, rej) => {
+            const t = setTimeout(() => rej(new Error('timeout')), 8000);
+            img.onload = () => { clearTimeout(t); res(); };
+            img.onerror = () => { clearTimeout(t); rej(new Error('load failed')); };
+          });
+          const regionDescs = await extractDescriptorFromRegion(img, taggingFace.box);
+          if (Array.isArray(regionDescs)) descriptorsToLearn.push(...regionDescs);
+
+          if (descriptorsToLearn.length > 0) {
+            const res = await api.learnDescriptor(sid, descriptorsToLearn);
+            invalidateStudentCache(sid);
+            learnedStudentIdsRef.current.add(sid);
+            if (res?.learned) {
+              setSuccessBanner(`🧠 Marked ${student.name} Present and remembered their face for future recognition!`);
+            } else {
+              setSuccessBanner(`✓ Marked ${student.name} Present (face already in profile).`);
+            }
+          }
+        } catch (err) {
+          console.warn('[Face Tagging] Learn failed:', err.message);
+          setSuccessBanner(`✓ Marked ${student.name} Present.`);
+        }
+      }
+      setTaggingFace(null);
+    } finally {
+      setTaggingSaving(false);
+    }
   };
 
   const handleSaveAttendance = async () => {
@@ -773,7 +893,7 @@ export default function TeacherDashboard({ user }) {
         if (classroomImg) {
           for (const [sid, finalStatus] of Object.entries(studentStatusMap)) {
             const wasOverridden = overriddenMap[sid];
-            if (!wasOverridden) continue;
+            if (!wasOverridden || learnedStudentIdsRef.current.has(sid)) continue;
 
             if (finalStatus === 'Present') {
               // Case 1: student set Present by teacher (was unrecognized or wrongly absent)
@@ -1196,7 +1316,14 @@ export default function TeacherDashboard({ user }) {
             {imagePreview ? (
               <div className="space-y-4">
                 <div className="relative rounded-2xl overflow-hidden border-2 border-[#133966] bg-[#040d1a] flex items-center justify-center min-h-[300px] max-h-[560px] shadow-2xl">
-                  <canvas ref={canvasRef} className={`max-w-full max-h-[560px] object-contain ${detectionResults ? 'block' : 'hidden'}`} />
+                  <canvas
+                    ref={canvasRef}
+                    onClick={handleCanvasClick}
+                    onMouseMove={handleCanvasMouseMove}
+                    onMouseLeave={() => setHoveringUnrecognized(false)}
+                    title={hoveringUnrecognized ? 'Click to tag this unrecognized face & teach AI' : undefined}
+                    className={`max-w-full max-h-[560px] object-contain ${detectionResults ? 'block' : 'hidden'} ${hoveringUnrecognized ? 'cursor-pointer' : ''}`}
+                  />
                   {!detectionResults && (
                     <img ref={imgRef} src={imagePreview} alt="Classroom" className="max-w-full max-h-[560px] object-contain" />
                   )}
@@ -1218,6 +1345,14 @@ export default function TeacherDashboard({ user }) {
                     </div>
                   )}
                 </div>
+                {detectionResults && detectionResults.totalFaces > (detectionResults.matchedCount || 0) && (
+                  <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      Tip: Click any yellow <strong>? Unrecognized Face</strong> box in the photo to manually mark that student Present — the system will remember their face for future scans.
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-[#040d1a] border border-[#133966]">
                   <div className="flex items-center gap-4 text-xs">
                     <div><span className="text-slate-400 block text-[10px] uppercase font-bold">Enrolled</span><span className="text-white font-mono font-bold text-sm">{students.length}</span></div>
@@ -1610,6 +1745,100 @@ export default function TeacherDashboard({ user }) {
           <React.Suspense fallback={<div className="py-16 text-center text-slate-400 text-sm flex items-center justify-center gap-2"><RefreshCw className="w-4 h-4 animate-spin text-[#00C49F]" />Loading register…</div>}>
             <AttendanceRegisterPage courses={courses} user={user} />
           </React.Suspense>
+        </div>
+      )}
+
+      {/* ── TAG UNRECOGNIZED FACE MODAL ────────────────────────────────────── */}
+      {taggingFace && (
+        <div
+          className="fixed inset-0 z-50 bg-[#040d1a]/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !taggingSaving && setTaggingFace(null)}
+        >
+          <div
+            className="bg-[#071b34] border border-[#133966] rounded-3xl p-5 max-w-md w-full shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#133966] pb-3">
+              <div className="flex items-center gap-3">
+                {taggingFace.cropUrl && (
+                  <img
+                    src={taggingFace.cropUrl}
+                    alt="Unrecognized face"
+                    className="w-12 h-12 rounded-xl object-cover border-2 border-amber-400 shrink-0"
+                  />
+                )}
+                <div>
+                  <h4 className="text-sm font-black text-white">Identify &amp; Mark Present</h4>
+                  <p className="text-[11px] text-slate-300">
+                    Select the student for this face — AI will remember it for next time.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTaggingFace(null)}
+                disabled={taggingSaving}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-[#0b2444]"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={tagSearch}
+              onChange={e => setTagSearch(e.target.value)}
+              placeholder="Search student by name or USN..."
+              autoFocus
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#040d1a] border border-[#133966] text-xs text-white focus:border-[#00C49F] focus:outline-none"
+            />
+
+            <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+              {[...students]
+                .filter(s => {
+                  const q = tagSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (s.name || '').toLowerCase().includes(q) || (s.usn || '').toLowerCase().includes(q);
+                })
+                .sort((a, b) => {
+                  const aPres = studentStatusMap[a._id] === 'Present' ? 1 : 0;
+                  const bPres = studentStatusMap[b._id] === 'Present' ? 1 : 0;
+                  return aPres - bPres || (a.usn || '').localeCompare(b.usn || '');
+                })
+                .map(s => {
+                  const isPresent = studentStatusMap[s._id] === 'Present';
+                  return (
+                    <button
+                      key={s._id}
+                      type="button"
+                      disabled={taggingSaving}
+                      onClick={() => handleAssignUnrecognizedFace(s)}
+                      className="w-full flex items-center justify-between p-2.5 rounded-xl bg-[#040d1a] hover:bg-[#0b2444] border border-[#133966] hover:border-[#00C49F] transition-colors text-left disabled:opacity-50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={s.profileImage || '/logo.jpg'}
+                          alt={s.name}
+                          className="w-8 h-8 rounded-lg object-cover border border-[#133966] shrink-0"
+                          onError={e => { e.target.src = '/logo.jpg'; }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">{s.name}</div>
+                          <div className="text-[10px] font-mono text-cyan-300">{s.usn}</div>
+                        </div>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                        isPresent
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-[#00a896]/20 text-[#00C49F] border border-[#00a896]/40'
+                      }`}>
+                        {taggingSaving ? 'Saving...' : isPresent ? 'Present' : 'Mark Present'}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
         </div>
       )}
 

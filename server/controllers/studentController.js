@@ -1,6 +1,8 @@
 const User = require('../models/User');
 const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
+const OnlineClass = require('../models/OnlineClass');
+const Timetable = require('../models/Timetable');
 const { getStudentCohortFilter, dedupCourses } = require('../config/institutions');
 const { saveUploadedFile } = require('../services/uploadService');
 const deepfaceService = require('../services/deepfaceService');
@@ -385,19 +387,46 @@ exports.getStudentDashboard = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Student is not assigned to an institution.' });
     }
 
-    const courseFilter = {
+    const studentDiv = String(student.division || student.section || 'A').trim().toUpperCase();
+    const cohortCourseFilter = {
       ...getStudentCohortFilter(student),
-      createdByAdmin: student.createdByAdmin,
-      section: (student.section || student.division || 'A').toUpperCase()
+      createdByAdmin: student.createdByAdmin
     };
-    const rawCourses = await Course.find(courseFilter)
-      .select('code title teacher')
-      .populate('teacher', 'name')
-      .sort({ createdAt: 1, _id: 1 })
-      .lean();
-    const courses = dedupCourses(rawCourses);
-    const courseIds = courses.map(course => course._id);
+
+    const [cohortCourses, timetableCourseIds, recordedSessionCourseIds, unlinkedOnlineClasses] = await Promise.all([
+      Course.find(cohortCourseFilter)
+        .select('code title teacher section')
+        .populate('teacher', 'name')
+        .sort({ createdAt: 1, _id: 1 })
+        .lean(),
+      Timetable.find({
+        createdByAdmin: student.createdByAdmin,
+        division: studentDiv
+      }).distinct('course'),
+      AttendanceSession.find({ 'records.student': studentId }).distinct('course'),
+      OnlineClass.find({
+        status: 'ended',
+        attendanceSessionId: null,
+        'participants.student': studentId
+      })
+        .select('course courseCode courseTitle teacher teacherName startedAt endedAt durationSeconds participants')
+        .lean()
+    ]);
+
+    const timetableSet = new Set(timetableCourseIds.map(id => id?.toString()).filter(Boolean));
+    const recordedSet = new Set([
+      ...recordedSessionCourseIds.map(id => id?.toString()).filter(Boolean),
+      ...unlinkedOnlineClasses.map(oc => oc.course?.toString()).filter(Boolean)
+    ]);
+
+    const relevantRawCourses = cohortCourses.filter(c => {
+      const cid = c._id.toString();
+      const cSec = String(c.section || '').trim().toUpperCase();
+      return cSec === studentDiv || timetableSet.has(cid) || recordedSet.has(cid);
+    });
+    const courses = dedupCourses(relevantRawCourses.length > 0 ? relevantRawCourses : cohortCourses);
     const subjectsByIdentity = new Map();
+    const courseIdToIdentity = new Map();
     for (const course of courses) {
       const code = String(course.code || '').trim().toUpperCase();
       const title = String(course.title || '').trim().replace(/\s+/g, ' ');
@@ -415,13 +444,12 @@ exports.getStudentDashboard = async (req, res) => {
       } else if (!subject.teacher && course.teacher) {
         subject.teacher = course.teacher;
       }
-      subject.courseIds.push(course._id.toString());
+      const cidStr = course._id.toString();
+      subject.courseIds.push(cidStr);
+      courseIdToIdentity.set(cidStr, identity);
     }
 
-    const attendanceFilter = {
-      'records.student': studentId,
-      course: { $in: courseIds }
-    };
+    const attendanceFilter = { 'records.student': studentId };
     const [attendanceByCourse, recentSessions] = await Promise.all([
       AttendanceSession.aggregate([
         { $match: attendanceFilter },
@@ -459,8 +487,40 @@ exports.getStudentDashboard = async (req, res) => {
     ]);
 
     const attendanceByCourseId = new Map(
-      attendanceByCourse.map(item => [item._id.toString(), item])
+      attendanceByCourse.map(item => [
+        item._id.toString(),
+        { totalHeld: item.totalHeld, totalAttended: item.totalAttended }
+      ])
     );
+
+    // Include ended online classes that haven't generated an AttendanceSession yet
+    const extraOnlineLogs = [];
+    for (const oc of unlinkedOnlineClasses) {
+      const p = (oc.participants || []).find(part => part.student?.toString() === studentId.toString());
+      if (!p) continue;
+      const totalDur = Math.max(1, oc.durationSeconds || ((new Date(oc.endedAt || Date.now()) - new Date(oc.startedAt)) / 1000));
+      const pct = Number.isFinite(p.attendancePercentage) && p.attendancePercentage > 0
+        ? p.attendancePercentage
+        : Math.min(100, Math.round(Math.min(1, (p.totalSecondsAttended || 0) / totalDur) * 100));
+      const isPresent = Boolean(p.attendedEightyPercent) || pct >= 80;
+      const cid = oc.course?.toString();
+      if (cid) {
+        const cur = attendanceByCourseId.get(cid) || { totalHeld: 0, totalAttended: 0 };
+        cur.totalHeld += 1;
+        if (isPresent) cur.totalAttended += 1;
+        attendanceByCourseId.set(cid, cur);
+      }
+      extraOnlineLogs.push({
+        sessionId: oc._id,
+        date: oc.startedAt,
+        courseCode: oc.courseCode || 'ONLINE',
+        courseTitle: oc.courseTitle || 'Online Lecture',
+        teacherName: oc.teacherName || 'Lecturer',
+        classroom: 'WebRTC Online Class',
+        status: isPresent ? 'Present' : 'Absent',
+        confidence: pct
+      });
+    }
 
     const subjectBreakdown = Array.from(subjectsByIdentity.values()).map(subject => {
       const courseStats = subject.courseIds
@@ -484,32 +544,37 @@ exports.getStudentDashboard = async (req, res) => {
       };
     });
 
-    // Calculate overall stats
+    // Calculate overall stats (including any AttendanceSession for a course outside cohort list)
     let totalClasses = 0;
     let attendedClasses = 0;
-    subjectBreakdown.forEach(sub => {
-      totalClasses += sub.totalHeld;
-      attendedClasses += sub.totalAttended;
-    });
+    for (const [cid, stats] of attendanceByCourseId.entries()) {
+      totalClasses += stats.totalHeld;
+      attendedClasses += stats.totalAttended;
+    }
 
     const overallPercentage = totalClasses > 0
       ? Math.round((attendedClasses / totalClasses) * 100)
       : null;
 
     // Detailed recent logs
-    const recentLogs = recentSessions.map(s => {
-      const rec = s.records.find(r => r.student.toString() === studentId.toString());
-      return {
-        sessionId: s._id,
-        date: s.sessionDate,
-        courseCode: s.course ? s.course.code : 'GEN',
-        courseTitle: s.course ? s.course.title : 'General Lecture',
-        teacherName: s.teacher ? s.teacher.name : 'Lecturer',
-        classroom: s.classroom,
-        status: rec ? rec.status : 'Absent',
-        confidence: rec ? rec.confidence : 0
-      };
-    });
+    const recentLogs = [
+      ...recentSessions.map(s => {
+        const rec = s.records.find(r => r.student.toString() === studentId.toString());
+        return {
+          sessionId: s._id,
+          date: s.sessionDate,
+          courseCode: s.course ? s.course.code : 'GEN',
+          courseTitle: s.course ? s.course.title : 'General Lecture',
+          teacherName: s.teacher ? s.teacher.name : 'Lecturer',
+          classroom: s.classroom,
+          status: rec ? rec.status : 'Absent',
+          confidence: rec ? rec.confidence : 0
+        };
+      }),
+      ...extraOnlineLogs
+    ]
+      .sort((a, b) => new Date(b.date) - new Date(a.date))
+      .slice(0, 15);
 
     return res.json({
       success: true,
