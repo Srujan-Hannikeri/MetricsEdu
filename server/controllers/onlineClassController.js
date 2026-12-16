@@ -331,7 +331,7 @@ exports.joinClass = async (req, res) => {
     const { classId } = req.params;
     const user = req.user;
 
-    const onlineClass = await OnlineClass.findById(classId);
+    const onlineClass = await OnlineClass.findById(classId).lean();
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
@@ -343,28 +343,38 @@ exports.joinClass = async (req, res) => {
       return res.status(400).json({ success: false, message: 'This online class has already ended.' });
     }
 
+    const nowJoin = new Date();
     if (user.role === 'teacher') {
-      onlineClass.lastTeacherHeartbeatAt = new Date();
-      await onlineClass.save();
+      await OnlineClass.updateOne(
+        { _id: classId },
+        { $set: { lastTeacherHeartbeatAt: nowJoin } }
+      );
     } else if (user.role === 'student') {
-      const existingIdx = onlineClass.participants.findIndex(
+      const existingP = (onlineClass.participants || []).find(
         p => p.student?.toString() === user._id.toString()
       );
 
-      if (existingIdx >= 0) {
-        const existingP = onlineClass.participants[existingIdx];
-        const nowJoin = new Date();
-        // If rejoining after leaving, preserve accumulated baseSecondsAttended and start a new segment
-        if (existingP.isActive === false || !existingP.lastJoinedAt) {
-          existingP.baseSecondsAttended = existingP.totalSecondsAttended || existingP.baseSecondsAttended || 0;
-          existingP.lastJoinedAt = nowJoin;
-        }
-        existingP.lastSeenAt = nowJoin;
-        existingP.isActive = true;
-        existingP.leftAt = null;
+      if (existingP) {
+        const shouldStartSegment = existingP.isActive === false || !existingP.lastJoinedAt;
+        const nextBase = shouldStartSegment
+          ? (existingP.totalSecondsAttended || existingP.baseSecondsAttended || 0)
+          : (existingP.baseSecondsAttended || 0);
+        const nextJoin = shouldStartSegment ? nowJoin : existingP.lastJoinedAt;
+
+        await OnlineClass.updateOne(
+          { _id: classId, 'participants.student': user._id },
+          {
+            $set: {
+              'participants.$.baseSecondsAttended': nextBase,
+              'participants.$.lastJoinedAt': nextJoin,
+              'participants.$.lastSeenAt': nowJoin,
+              'participants.$.isActive': true,
+              'participants.$.leftAt': null
+            }
+          }
+        );
       } else {
-        const nowJoin = new Date();
-        onlineClass.participants.push({
+        const newParticipant = {
           student: user._id,
           name: user.name,
           usn: user.usn || user.rollNo || user.email,
@@ -377,16 +387,21 @@ exports.joinClass = async (req, res) => {
           attendedEightyPercent: false,
           isActive: true,
           leftAt: null
-        });
+        };
+        await OnlineClass.updateOne(
+          { _id: classId, 'participants.student': { $ne: user._id } },
+          { $push: { participants: newParticipant } }
+        );
       }
-      await onlineClass.save();
     }
+
+    const updatedClass = await OnlineClass.findById(classId).lean();
 
     return res.json({
       success: true,
       message: 'Joined class successfully.',
-      onlineClass,
-      session: onlineClass
+      onlineClass: updatedClass,
+      session: updatedClass
     });
   } catch (err) {
     console.error('joinClass error:', err);
@@ -960,10 +975,8 @@ exports.endClass = async (req, res) => {
           : (p.firstJoinedAt ? Math.max(startedMs, new Date(p.firstJoinedAt).getTime()) : startedMs);
 
         if (p.isActive !== false) {
-          // If student's heartbeat went stale (>30s before class ended), use their lastSeenAt as leave time
-          const lastSeenMs = p.lastSeenAt ? new Date(p.lastSeenAt).getTime() : endedMs;
-          const effectiveEndMs = (endedMs - lastSeenMs > 30000) ? lastSeenMs : endedMs;
-          const segmentSecs = Math.max(0, (effectiveEndMs - joinStartMs) / 1000);
+          // Student remained in class until class ended: end time is endedMs
+          const segmentSecs = Math.max(0, (endedMs - joinStartMs) / 1000);
           p.totalSecondsAttended = Math.min(totalDurationSeconds, (p.baseSecondsAttended || 0) + segmentSecs);
         } else if (p.leftAt) {
           // Student left explicitly at leftAt
@@ -1063,10 +1076,20 @@ exports.endClass = async (req, res) => {
 
     await attendanceSession.save();
 
-    onlineClass.attendanceProcessed = true;
-    onlineClass.attendanceSessionId = attendanceSession._id;
-    onlineClass.markModified('participants');
-    await onlineClass.save();
+    await OnlineClass.updateOne(
+      { _id: classId },
+      {
+        $set: {
+          status: 'ended',
+          endedAt,
+          durationSeconds: totalDurationSeconds,
+          durationMinutes: totalDurationMinutes,
+          attendanceProcessed: true,
+          attendanceSessionId: attendanceSession._id,
+          participants: onlineClass.participants
+        }
+      }
+    );
 
     // Clear access cache for this ended class
     for (const key of classAccessCache.keys()) {
