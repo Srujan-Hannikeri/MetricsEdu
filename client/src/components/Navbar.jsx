@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { compressProfilePhoto } from '../utils/imageUtils';
+import MultiAngleFaceModal, { FACE_ANGLES } from './MultiAngleFaceModal';
 import { 
   ShieldCheck, GraduationCap, School, LogOut, Sparkles, UserCheck, 
   X, Mail, User, BookOpen, CheckCircle2, ChevronRight, Clock, Bug,
@@ -28,6 +29,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
   const [profilePhotoOtpTarget, setProfilePhotoOtpTarget] = useState('');
   const [profilePhotoOtpVerified, setProfilePhotoOtpVerified] = useState(false);
   const [profilePhotoOtpSkipped, setProfilePhotoOtpSkipped] = useState(false);
+  const [showAngleModal, setShowAngleModal] = useState(false);
   const [profilePhotoOtpError, setProfilePhotoOtpError] = useState('');
   const profileImageInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
@@ -556,7 +558,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
             <div className="flex items-center gap-4 pb-4 border-b border-[#133966]">
               <div className="relative w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#00C49F] bg-[#040d1a] shadow-lg shrink-0">
                 <img
-                  src={user.profileImage || '/logo.jpg'}
+                  src={user.profileAngles?.front || user.profileImage || '/logo.jpg'}
                   alt={user.name}
                   className="w-full h-full object-cover"
                   onError={(e) => { e.target.src = '/logo.jpg'; }}
@@ -591,6 +593,47 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
 
             {/* Academic Details List */}
             <div className="py-4 space-y-2.5 text-xs">
+              {user.role === 'student' && (
+                <div className="p-2.5 rounded-xl bg-[#040d1a] border border-[#133966] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-semibold">Side, Top &amp; Bottom Views:</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAngleModal(true)}
+                      className="text-[11px] font-bold text-[#00C49F] hover:underline flex items-center gap-1"
+                    >
+                      <Camera className="w-3 h-3" />
+                      Upload All 5 Angles
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {FACE_ANGLES.filter(a => a.key !== 'front').map(({ key, label }) => {
+                      const url = user.profileAngles?.[key] || '';
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setShowAngleModal(true)}
+                          className="flex flex-col items-center gap-1 rounded-lg bg-[#071b34] border border-[#133966] hover:border-[#00C49F] p-1 transition-colors"
+                          title={`${label} — click to update`}
+                        >
+                          <div className="w-full aspect-square rounded overflow-hidden bg-[#040d1a] flex items-center justify-center">
+                            {url ? (
+                              <img src={url} alt={label} className="w-full h-full object-cover" />
+                            ) : (
+                              <Camera className="w-3.5 h-3.5 text-slate-500" />
+                            )}
+                          </div>
+                          <span className={`text-[9px] font-semibold ${url ? 'text-[#00C49F]' : 'text-slate-400'}`}>
+                            {label.replace(' View', '')}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#040d1a] border border-[#133966]">
                 <span className="text-slate-400">Institution Mode:</span>
                 <span className="font-bold text-white uppercase font-mono">
@@ -769,6 +812,13 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
         </div>,
         document.body
       )}
+
+      <MultiAngleFaceModal
+        isOpen={showAngleModal}
+        onClose={() => setShowAngleModal(false)}
+        user={user}
+        onUserUpdated={onUserUpdated}
+      />
 
     </header>
   );

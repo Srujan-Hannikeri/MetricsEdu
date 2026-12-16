@@ -192,6 +192,7 @@ exports.registerFace = async (req, res) => {
 
     if (profileImagePath) {
       updateFields.profileImage = profileImagePath;
+      updateFields['profileAngles.front'] = profileImagePath;
     }
 
     const updatedStudent = await User.findByIdAndUpdate(
@@ -230,6 +231,147 @@ exports.registerFace = async (req, res) => {
     });
   } catch (error) {
     console.error('Face registration error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Register or Update Multi-Angle Student Face Profile (front, left, right, top, bottom)
+exports.registerFaceAngles = async (req, res) => {
+  try {
+    const studentId = req.user._id;
+    const ANGLE_KEYS = ['front', 'left', 'right', 'top', 'bottom'];
+    const files = req.files || {};
+    const uploadedAngles = ANGLE_KEYS.filter(angle => Array.isArray(files[angle]) && files[angle][0]);
+
+    if (uploadedAngles.length === 0) {
+      return res.status(400).json({ success: false, message: 'Upload at least one face angle photo (JPEG, PNG, or WebP).' });
+    }
+
+    const verifiedUser = await profilePhotoOtpService.consumeVerifiedProfilePhotoOtp(studentId);
+    if (!verifiedUser) {
+      return res.status(403).json({ success: false, message: 'Verify the OTP sent to your registered email before updating your face photos.' });
+    }
+
+    const existingStudent = await User.findById(studentId)
+      .select('profileImage profileAngles faceDescriptor faceDescriptorVariants')
+      .lean();
+    if (!existingStudent) {
+      return res.status(404).json({ success: false, message: 'Student account not found.' });
+    }
+
+    const nextAngles = {
+      front: existingStudent.profileAngles?.front || existingStudent.profileImage || '',
+      left: existingStudent.profileAngles?.left || '',
+      right: existingStudent.profileAngles?.right || '',
+      top: existingStudent.profileAngles?.top || '',
+      bottom: existingStudent.profileAngles?.bottom || ''
+    };
+
+    await Promise.all(
+      uploadedAngles.map(async angle => {
+        const file = files[angle][0];
+        nextAngles[angle] = await saveUploadedFile(file, 'students');
+      })
+    );
+
+    const parse128 = (val) => {
+      if (!val) return [];
+      let arr = val;
+      if (typeof val === 'string') {
+        try { arr = JSON.parse(val); } catch { return []; }
+      }
+      return Array.isArray(arr) && arr.length === 128 && arr.every(Number.isFinite)
+        ? arr.map(Number)
+        : [];
+    };
+
+    let incomingPrimary = parse128(req.body.faceDescriptor);
+    let incomingVariants = [];
+    if (req.body.faceDescriptorVariants) {
+      let raw = req.body.faceDescriptorVariants;
+      if (typeof raw === 'string') {
+        try { raw = JSON.parse(raw); } catch { raw = []; }
+      }
+      if (Array.isArray(raw)) {
+        incomingVariants = raw.map(parse128).filter(v => v.length === 128);
+      }
+    }
+
+    // Merge and deduplicate 128D descriptors (keep up to 24 across all 5 angles)
+    const existing128 = parse128(existingStudent.faceDescriptor);
+    const primaryDescriptor = incomingPrimary.length === 128
+      ? incomingPrimary
+      : (existing128.length === 128 ? existing128 : (incomingVariants[0] || []));
+
+    const mergedVariants = [];
+    const addIfDistinct = (vec) => {
+      if (!Array.isArray(vec) || vec.length !== 128) return;
+      const isDup = mergedVariants.some(e => {
+        let s = 0;
+        for (let i = 0; i < 128; i++) { const d = vec[i] - e[i]; s += d * d; }
+        return Math.sqrt(s) < 0.05;
+      });
+      if (!isDup) mergedVariants.push(vec);
+    };
+
+    // Prioritize newly uploaded variants, then retain existing ones up to 24 total
+    for (const v of incomingVariants) addIfDistinct(v);
+    for (const v of (existingStudent.faceDescriptorVariants || [])) {
+      if (mergedVariants.length >= 24) break;
+      addIfDistinct(parse128(v));
+    }
+
+    const updateFields = {
+      faceRegistered: true,
+      profileAngles: nextAngles,
+      faceDescriptor: primaryDescriptor,
+      faceDescriptorVariants: mergedVariants.slice(0, 24),
+      faceRegisteredAt: new Date(),
+      photoUpdateRequired: false,
+      lastConfidenceScore: 98
+    };
+    if (files.front?.[0] && nextAngles.front) {
+      updateFields.profileImage = nextAngles.front;
+    } else if (!existingStudent.profileImage && nextAngles.front) {
+      updateFields.profileImage = nextAngles.front;
+    }
+
+    const updatedStudent = await User.findByIdAndUpdate(
+      studentId,
+      { $set: updateFields },
+      { new: true }
+    );
+    if (!updatedStudent) {
+      return res.status(404).json({ success: false, message: 'Student account not found.' });
+    }
+
+    let notificationSent = true;
+    let notificationSkipped = false;
+    try {
+      const result = await emailService.sendProfilePhotoUpdatedEmail({
+        toEmail: updatedStudent.email,
+        recipientName: updatedStudent.name,
+        role: updatedStudent.role
+      });
+      notificationSent = !result.skipped;
+      notificationSkipped = Boolean(result.skipped);
+    } catch (error) {
+      notificationSent = false;
+      console.error('Student multi-angle photo update email failed:', error.message);
+    }
+
+    return res.json({
+      success: true,
+      message: notificationSkipped
+        ? 'Multi-angle face photos updated. Confirmation email skipped in Testing mode.'
+        : notificationSent
+          ? 'Multi-angle face photos updated and confirmation email sent.'
+          : 'Multi-angle face photos updated, but the confirmation email could not be sent.',
+      notificationSent,
+      user: updatedStudent.toSafeObject()
+    });
+  } catch (error) {
+    console.error('Multi-angle face registration error:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };

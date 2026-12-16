@@ -343,7 +343,13 @@ export default function App() {
             ) : user.role === 'teacher' ? (
               <TeacherDashboard user={user} />
             ) : user.role === 'student' ? (
-              <StudentDashboard user={user} />
+              <StudentDashboard
+                user={user}
+                onUserUpdated={(updatedUser) => {
+                  setCachedUser(updatedUser);
+                  setUser(updatedUser);
+                }}
+              />
             ) : (
               <div className="p-8 text-center text-xs text-slate-400">
                 Unrecognized role. Contact system administrator.

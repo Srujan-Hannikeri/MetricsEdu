@@ -315,6 +315,7 @@ export const api = {
   // ─── Student ───────────────────────────────────────────────────────────────
   getStudentDashboard: () => request('/student/dashboard'),
   registerStudentFace: (formData) => request('/student/register-face', { method: 'POST', body: formData }),
+  registerStudentFaceAngles: (formData) => request('/student/register-face-angles', { method: 'POST', body: formData }),
 
   // ─── Admin: stats & users ─────────────────────────────────────────────────
   getAdminStats: () => request('/admin/stats'),

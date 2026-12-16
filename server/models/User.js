@@ -142,6 +142,13 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  profileAngles: {
+    front: { type: String, default: '' },
+    left: { type: String, default: '' },
+    right: { type: String, default: '' },
+    top: { type: String, default: '' },
+    bottom: { type: String, default: '' }
+  },
   faceRegistered: {
     type: Boolean,
     default: false

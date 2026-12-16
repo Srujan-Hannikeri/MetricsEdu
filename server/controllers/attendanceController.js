@@ -233,7 +233,7 @@ exports.getCourseStudents = async (req, res) => {
     }
 
     const students = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, division))
-      .select('name usn email department semester section division faceRegistered profileImage faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants')
+      .select('name usn email department semester section division faceRegistered profileImage profileAngles faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants')
       .sort({ usn: 1 })
       .lean();
 
@@ -318,7 +318,7 @@ exports.processClassroomAttendance = async (req, res) => {
     // Fetch enrolled students
     const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision))
-      .select('name usn section division profileImage faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants faceppToken')
+      .select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants faceppToken')
       .lean();
     if (enrolledStudents.length === 0) {
       return res.status(400).json({ success: false, message: 'This course has no students in its assigned section.' });
@@ -979,7 +979,7 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
     const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
-    ).select('name usn section division profileImage faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants').lean();
+    ).select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants').lean();
 
     let photoToProcess = imagePreview || samplePhotoUrl;
     let uploadedBuffer = null;
