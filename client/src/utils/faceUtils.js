@@ -394,7 +394,7 @@ async function getStudentDescriptors(student) {
     student.profileAngles?.bottom
   ].filter(u => u && !u.includes('logo.jpg'))));
 
-  if (imageUrls.length > 0 && descs.length < imageUrls.length * 2) {
+  if (imageUrls.length > 0 && descs.length < imageUrls.length * 3) {
     try {
       await loadFaceModels();
       for (const imgUrl of imageUrls) {
@@ -517,6 +517,86 @@ function estimateFaceYaw(landmarks) {
   return { yawScore, isSideAngle: yawScore >= 0.28 };
 }
 
+// Fast 256-entry LUT gamma correction to lift low-light / dark shadow faces without blowing out highlights.
+function createGammaEnhancedCanvas(srcCanvas, gamma = 0.55) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(srcCanvas, 0, 0, w, h);
+  try {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    const lut = new Uint8ClampedArray(256);
+    for (let i = 0; i < 256; i++) {
+      lut[i] = Math.min(255, Math.round(Math.pow(i / 255, gamma) * 255));
+    }
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = lut[d[i]];
+      d[i + 1] = lut[d[i + 1]];
+      d[i + 2] = lut[d[i + 2]];
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch {}
+  return out;
+}
+
+// Fast 3x3 unsharp kernel for 224x224 blurry/low-res face crops.
+function createSharpenedCanvas(srcCanvas) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(srcCanvas, 0, 0, w, h);
+  try {
+    const src = ctx.getImageData(0, 0, w, h);
+    const dst = ctx.createImageData(w, h);
+    const s = src.data;
+    const d = dst.data;
+    // 5 * center - (top + bottom + left + right)
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = (y * w + x) * 4;
+        for (let c = 0; c < 3; c++) {
+          const val = 5 * s[idx + c]
+            - s[((y - 1) * w + x) * 4 + c]
+            - s[((y + 1) * w + x) * 4 + c]
+            - s[(y * w + (x - 1)) * 4 + c]
+            - s[(y * w + (x + 1)) * 4 + c];
+          d[idx + c] = val < 0 ? 0 : val > 255 ? 255 : val;
+        }
+        d[idx + 3] = s[idx + 3];
+      }
+    }
+    ctx.putImageData(dst, 0, 0);
+  } catch {}
+  return out;
+}
+
+// Estimate average luminance (0..255) by sampling a grid of pixels.
+function getAverageLuminance(srcCanvas) {
+  try {
+    const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let sum = 0;
+    let count = 0;
+    const step = Math.max(4, Math.floor(data.length / 4000) * 4);
+    for (let i = 0; i < data.length; i += step) {
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      count++;
+    }
+    return count > 0 ? sum / count : 128;
+  } catch {
+    return 128;
+  }
+}
+
 // Extract padded 224x224 probe descriptors (flipped, and for side-angle/small faces
 // also upscaled forward + contrast-enhanced) to improve side-angle recognition.
 async function extractProbeVariants(canvas, box, scale, isSideAngle, fSize) {
@@ -572,13 +652,18 @@ async function extractProbeVariants(canvas, box, scale, isSideAngle, fSize) {
     const flipped = await extractFromCrop(makePaddedCanvas(true));
     if (flipped) variants.push(flipped);
 
-    // For side-angle or small/distant faces, also extract upscaled forward + contrast-enhanced crops
-    if (isSideAngle || fSize < 95) {
-      const forwardUp = await extractFromCrop(makePaddedCanvas(false));
+    // For side-angle, small/low-quality, or dark faces, extract upscaled, gamma-lifted, and sharpened crops
+    if (isSideAngle || fSize < 110 || !flipped) {
+      const forwardCanvas = makePaddedCanvas(false);
+      const forwardUp = await extractFromCrop(forwardCanvas);
       if (forwardUp) variants.push(forwardUp);
 
-      const contrastUp = await extractFromCrop(makePaddedCanvas(false, 'contrast(1.15) brightness(1.1)'));
-      if (contrastUp) variants.push(contrastUp);
+      const gammaCanvas = createGammaEnhancedCanvas(forwardCanvas, 0.55);
+      const gammaUp = await extractFromCrop(gammaCanvas);
+      if (gammaUp) variants.push(gammaUp);
+
+      const sharpUp = await extractFromCrop(createSharpenedCanvas(gammaCanvas));
+      if (sharpUp) variants.push(sharpUp);
     }
   } catch {}
   return variants;
@@ -627,66 +712,124 @@ export async function detectClassroomFaces(
   const srcW = targetImg.naturalWidth  || targetImg.width  || 1200;
   const srcH = targetImg.naturalHeight || targetImg.height || 700;
 
-  // Analysis canvas — cap at 1280px to keep inference fast
-  const scale = Math.min(1.0, 1280 / Math.max(srcW, srcH));
+  // Analysis canvas — cap at 1920px so group-photo & side-angle faces keep sharp features
+  const scale = Math.min(1.0, 1920 / Math.max(srcW, srcH));
   const cW = Math.round(srcW * scale);
   const cH = Math.round(srcH * scale);
   const canvas = document.createElement('canvas');
   canvas.width = cW; canvas.height = cH;
   canvas.getContext('2d', { willReadFrequently: true }).drawImage(targetImg, 0, 0, cW, cH);
 
-  // ── 4. Detect all faces with descriptors (SSD + TinyFace merged via NMS) ──
-  // Running SSD at 0.25 and merging TinyFace catches side-angle/profile faces
-  // that a single high-threshold pass would miss when frontal faces are present.
-  const ssdDetections = await faceapi
-    .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25, maxResults: 60 }))
-    .withFaceLandmarks()
-    .withFaceDescriptors();
+  // ── 4. Multi-pass + Low-Light + Tiled + Flipped Detection ─────────────────
+  const collectCandidatesFrom = async (
+    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.22, minTiny = 0.25
+  ) => {
+    const out = [];
+    const pushDet = (det) => {
+      const b = getDetectorBox(det);
+      if (!b) return;
+      const r = b.width / Math.max(1, b.height);
+      if (b.width < 14 || b.height < 14 || r < 0.25 || r > 2.5) return;
+      const rawX = mirrorW > 0 ? (mirrorW - (b.x + b.width)) : b.x;
+      const yaw = estimateFaceYaw(det.landmarks);
+      out.push({
+        descriptor: Array.from(det.descriptor),
+        isSideAngle: yaw.isSideAngle,
+        yawScore: yaw.yawScore,
+        detection: {
+          box: {
+            x: (rawX + offsetX) / scale,
+            y: (b.y + offsetY) / scale,
+            width: b.width / scale,
+            height: b.height / scale
+          },
+          score: getDetectorScore(det)
+        }
+      });
+    };
 
-  console.info(`[AI Vision] SSD pass: ${ssdDetections.length} face(s)`);
+    try {
+      const ssd = await faceapi
+        .detectAllFaces(srcCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: minSsd, maxResults: 60 }))
+        .withFaceLandmarks()
+        .withFaceDescriptors();
+      ssd.forEach(pushDet);
+    } catch {}
+
+    try {
+      const tiny = await faceapi
+        .detectAllFaces(srcCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 608, scoreThreshold: minTiny }))
+        .withFaceLandmarks()
+        .withFaceDescriptors();
+      tiny.forEach(pushDet);
+    } catch {}
+
+    return out;
+  };
+
+  let candidates = await collectCandidatesFrom(canvas);
+  console.info(`[AI Vision] Full-frame pass: ${candidates.length} candidate(s)`);
   await yieldToUI();
 
-  const tinyDetections = await faceapi
-    .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.3 }))
-    .withFaceLandmarks()
-    .withFaceDescriptors();
-
-  console.info(`[AI Vision] TinyFace pass: ${tinyDetections.length} face(s)`);
+  // Low-light gamma-enhanced pass: catches faces in dim classrooms, dark shadows, or underexposed photos
+  const gammaFull = createGammaEnhancedCanvas(canvas, 0.55);
+  const lowLightCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.16, 0.18);
+  candidates.push(...lowLightCands);
+  console.info(`[AI Vision] Low-light enhanced pass: +${lowLightCands.length} candidate(s)`);
   await yieldToUI();
 
-  let rawDetections = [...ssdDetections, ...tinyDetections];
+  // Horizontally flipped full-frame pass: catches steep side profiles facing the opposite direction
+  try {
+    const flipFull = document.createElement('canvas');
+    flipFull.width = cW; flipFull.height = cH;
+    const fctx = flipFull.getContext('2d', { willReadFrequently: true });
+    fctx.translate(cW, 0); fctx.scale(-1, 1);
+    fctx.drawImage(canvas, 0, 0, cW, cH);
+    const flipCands = await collectCandidatesFrom(flipFull, 0, 0, cW);
+    candidates.push(...flipCands);
+    console.info(`[AI Vision] Flipped pass: +${flipCands.length} candidate(s)`);
+  } catch {}
+  await yieldToUI();
 
-  // Lower threshold retry if still nothing
-  if (rawDetections.length === 0) {
-    rawDetections = await faceapi
-      .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.18, maxResults: 60 }))
-      .withFaceLandmarks()
-      .withFaceDescriptors();
-    console.info(`[AI Vision] SSD low-threshold retry: ${rawDetections.length} face(s)`);
+  // 2x2 overlapping tiles for larger group photos so every face is ~2x larger in the detector
+  if (Math.max(cW, cH) >= 900) {
+    const overlapX = Math.round(cW * 0.15);
+    const overlapY = Math.round(cH * 0.15);
+    const halfW = Math.round(cW / 2);
+    const halfH = Math.round(cH / 2);
+    const tiles = [
+      { x: 0, y: 0, w: halfW + overlapX, h: halfH + overlapY },
+      { x: Math.max(0, halfW - overlapX), y: 0, w: cW - Math.max(0, halfW - overlapX), h: halfH + overlapY },
+      { x: 0, y: Math.max(0, halfH - overlapY), w: halfW + overlapX, h: cH - Math.max(0, halfH - overlapY) },
+      { x: Math.max(0, halfW - overlapX), y: Math.max(0, halfH - overlapY), w: cW - Math.max(0, halfW - overlapX), h: cH - Math.max(0, halfH - overlapY) }
+    ];
+    for (const t of tiles) {
+      if (t.w < 60 || t.h < 60) continue;
+      const tc = document.createElement('canvas');
+      tc.width = t.w; tc.height = t.h;
+      tc.getContext('2d', { willReadFrequently: true }).drawImage(canvas, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
+      const avgLum = getAverageLuminance(tc);
+      const tileInput = avgLum < 95 ? createGammaEnhancedCanvas(tc, 0.55) : tc;
+      const tileCands = await collectCandidatesFrom(
+        tileInput, t.x, t.y, 0, avgLum < 95 ? 0.16 : 0.20, avgLum < 95 ? 0.18 : 0.22
+      );
+      candidates.push(...tileCands);
+      await yieldToUI();
+    }
+    console.info(`[AI Vision] After 2x2 tiled pass: ${candidates.length} total candidate(s)`);
   }
 
-  if (rawDetections.length === 0) {
+  // Final low-threshold fallback on gamma-enhanced canvas if still nothing detected
+  if (candidates.length === 0) {
+    const retryCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.12, 0.14);
+    candidates.push(...retryCands);
+    console.info(`[AI Vision] Low-threshold retry: +${retryCands.length} candidate(s)`);
+  }
+
+  if (candidates.length === 0) {
     return { success: true, engine: 'AI Vision', detections: [], matchedCount: 0, totalFaces: 0,
              noFaceDetected: true, message: 'No faces detected in the photo.' };
   }
-
-  // ── 5. Convert to source-image coordinates + IoU NMS ──────────────────────
-  const candidates = rawDetections.map(det => {
-    const b = getDetectorBox(det);
-    if (!b) return null;
-    const r = b.width / Math.max(1, b.height);
-    if (b.width < 15 || b.height < 15 || r < 0.28 || r > 2.4) return null;
-    const yaw = estimateFaceYaw(det.landmarks);
-    return {
-      descriptor: Array.from(det.descriptor),
-      isSideAngle: yaw.isSideAngle,
-      yawScore: yaw.yawScore,
-      detection: {
-        box: { x: b.x / scale, y: b.y / scale, width: b.width / scale, height: b.height / scale },
-        score: getDetectorScore(det)
-      }
-    };
-  }).filter(Boolean);
 
   candidates.sort((a, b) => (b.detection.score || 0) - (a.detection.score || 0));
   const detections = [];
@@ -783,20 +926,27 @@ export async function detectClassroomFaces(
 
     for (const e of matchable) {
       if (e.student?.faceRegistered === false) continue;
-      // Best distance across all probe variants (forward, flipped, padded/upscaled) vs all student variants
+      // Best distance across all probe variants (forward, flipped, padded/upscaled) vs all 5-angle student variants
       let dist = Infinity;
+      let closeHits = 0;
       for (const probe of probes) {
-        const d = bestEuclideanDist(probe, e.descs128);
-        if (d < dist) dist = d;
+        for (const ref of e.descs128) {
+          const d = calculateEuclideanDistance(probe, ref);
+          if (d < dist) dist = d;
+          if (d <= threshold) closeHits++;
+        }
       }
       if (Number.isFinite(dist)) {
-        logCands.push({ name: e.student.name, dist });
+        // Multi-variant consensus bonus: when multiple angle/probe variants agree,
+        // give a small tie-breaker boost (up to -0.025) so multi-angle matches win cleanly.
+        const consensusDist = Math.max(0, dist - 0.008 * Math.min(3, Math.max(0, closeHits - 1)));
+        logCands.push({ name: e.student.name, dist, consensusDist });
         if (dist <= threshold)
-          allPairs.push({ faceIndex: i, student: e.student, dist, threshold });
+          allPairs.push({ faceIndex: i, student: e.student, dist: consensusDist, rawDist: dist, threshold });
       }
     }
 
-    logCands.sort((a, b) => a.dist - b.dist);
+    logCands.sort((a, b) => a.consensusDist - b.consensusDist);
     console.info(
       `[AI Vision] Face ${i} (${Math.round(fSize)}px${det.isSideAngle ? ', side-angle' : ''}) threshold=${threshold}:`,
       logCands.slice(0, 3).map(c => `${c.name}=${c.dist.toFixed(3)}`).join(', ') || 'no candidates'
@@ -816,24 +966,49 @@ export async function detectClassroomFaces(
   const matchedIds    = new Set();
   const assignments   = new Array(detections.length).fill(null);
 
+  const assignMatch = (p) => {
+    const sid = p.student._id?.toString() || p.student.usn;
+    assignedFaces.add(p.faceIndex);
+    matchedIds.add(sid);
+    const fSize = Math.min(detections[p.faceIndex].detection.box.width, detections[p.faceIndex].detection.box.height);
+    const rawD = p.rawDist ?? p.dist;
+    const conf = Math.max(0, Math.min(99.5,
+      Math.round((99.5 * (1 - (rawD / p.threshold) * 0.14) - (fSize < 75 ? 2 : 0)) * 10) / 10
+    ));
+    assignments[p.faceIndex] = { student: p.student, confidence: conf };
+  };
+
+  // Pass 1: Strict 1:1 assignment with ambiguity guard across all candidates
   for (const p of allPairs) {
     const sid = p.student._id?.toString() || p.student.usn;
     if (assignedFaces.has(p.faceIndex) || matchedIds.has(sid)) continue;
 
-    // Ambiguity guard: best must beat runner-up by a margin (tighter when distance is already confident)
     const facePairs = byFace.get(p.faceIndex) || [];
     const runnerUp  = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
-    const margin    = p.dist <= 0.45 ? 0.03 : 0.045;
+    const margin    = p.dist <= 0.45 ? 0.025 : 0.04;
     if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
 
-    assignedFaces.add(p.faceIndex);
-    matchedIds.add(sid);
+    assignMatch(p);
+  }
 
-    const fSize = Math.min(detections[p.faceIndex].detection.box.width, detections[p.faceIndex].detection.box.height);
-    const conf  = Math.max(0, Math.min(99.5,
-      Math.round((99.5 * (1 - (p.dist / p.threshold) * 0.15) - (fSize < 90 ? 3 : 0)) * 10) / 10
-    ));
-    assignments[p.faceIndex] = { student: p.student, confidence: conf };
+  // Pass 2: Re-evaluate remaining unmatched faces against ONLY remaining unmatched students
+  // so an already-matched student never blocks another student's side-angle face.
+  for (const p of allPairs) {
+    const sid = p.student._id?.toString() || p.student.usn;
+    if (assignedFaces.has(p.faceIndex) || matchedIds.has(sid)) continue;
+
+    const facePairs = (byFace.get(p.faceIndex) || []).filter(x => {
+      const xSid = x.student._id?.toString() || x.student.usn;
+      return !matchedIds.has(xSid);
+    });
+    const bestRemaining = facePairs[0];
+    if (!bestRemaining || (bestRemaining.student._id?.toString() || bestRemaining.student.usn) !== sid) continue;
+
+    const runnerUp = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
+    const margin   = p.dist <= 0.45 ? 0.02 : 0.035;
+    if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
+
+    assignMatch(p);
   }
 
   // ── 8. Build result ───────────────────────────────────────────────────────
