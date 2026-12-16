@@ -134,8 +134,11 @@ const connectDatabase = async () => {
   return mongoCache.conn;
 };
 
-// Connect before every API request
+// Connect before every API request and prevent browser/proxy caching of dynamic API data
 app.use('/api', async (req, res, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.set('Expires', '0');
   try {
     await connectDatabase();
     next();

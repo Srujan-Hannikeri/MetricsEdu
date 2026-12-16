@@ -217,7 +217,8 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
         { id: 'courses',              label: 'Department Courses',       desc: 'Curriculum & subject codes',          icon: BookOpen,     color: 'text-amber-400 bg-amber-500/15 border-amber-500/30'  },
         { id: 'users',                label: 'User Directory',           desc: 'Students, teachers & credentials',   icon: UserCheck,    color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
         { id: 'marks-overview',       label: 'Marks Analytics',          desc: 'Student standings & stats',          icon: TrendingUp,   color: 'text-pink-400 bg-pink-500/15 border-pink-500/30'     },
-        { id: 'calendar',             label: 'Academic Calendar',        desc: 'Campus events & holidays',           icon: Calendar,     color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' }
+        { id: 'calendar',             label: 'Academic Calendar',        desc: 'Campus events & holidays',           icon: Calendar,     color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
+        { id: 'announcements',        label: 'Institution Announcements', desc: 'Campus-wide notices & alerts',      icon: Megaphone,    color: 'text-yellow-400 bg-yellow-500/15 border-yellow-500/30' }
       ];
     }
     return [];

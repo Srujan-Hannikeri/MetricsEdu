@@ -54,7 +54,8 @@ export default function Sidebar({
           { id: 'courses',               label: 'Courses Directory',       desc: 'Curriculum & subject codes',         icon: BookOpen     },
           { id: 'users',                 label: 'User Directory',          desc: 'Faculty, students & credentials',    icon: UserCheck    },
           { id: 'marks-overview',        label: 'Marks & Analytics',       desc: 'Institutional academic standings',   icon: TrendingUp   },
-          { id: 'calendar',              label: 'Academic Calendar',       desc: 'Term events & exam dates',           icon: Calendar     }
+          { id: 'calendar',              label: 'Academic Calendar',       desc: 'Term events & exam dates',           icon: Calendar     },
+          { id: 'announcements',         label: 'Institution Announcements', desc: 'Campus-wide notices & circulars',  icon: Megaphone    }
         ];
 
       default:

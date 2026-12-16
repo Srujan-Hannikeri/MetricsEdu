@@ -110,6 +110,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [attachment, setAttachment] = useState(null);
   const [announcementFilter, setAnnouncementFilter] = useState('all');
   const [quizAnswers, setQuizAnswers] = useState({});
+  const [openQuizzes, setOpenQuizzes] = useState({});
   const [submittingQuiz, setSubmittingQuiz] = useState({});
   const [viewingResults, setViewingResults] = useState({});
   const [quizResultsData, setQuizResultsData] = useState({});
@@ -908,7 +909,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 <input
                   ref={attachmentInputRef}
                   type="file"
-                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.webp"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.zip,.png,.jpg,.jpeg,.webp"
                   onChange={event => setAttachment(event.target.files?.[0] || null)}
                   className="sr-only"
                   tabIndex={-1}
@@ -918,7 +919,11 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-bold text-white">Study material attachment</p>
-                  <p className="truncate text-[10px] text-slate-400">{attachment?.name || 'PDF, Office documents, text, or image files'}</p>
+                  <p className="truncate text-[10px] text-slate-400">
+                    {attachment
+                      ? `${attachment.name} (${(attachment.size / (1024 * 1024)).toFixed(2)} MB)`
+                      : 'PDF, Office documents, ZIP, CSV, text, or image files (Max 100 MB)'}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1009,7 +1014,31 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 )}
                 {post.type === 'quiz' && (
                   <div className="mt-3 space-y-4">
-                    {user?.role === 'student' && post.mySubmission ? (
+                    {user?.role === 'student' && !openQuizzes[post._id] ? (
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-[#133966] bg-[#071b34]/60 p-3">
+                        <div className="text-xs">
+                          <span className="font-bold text-white block">
+                            {post.questions?.length || 0} Question{(post.questions?.length || 0) === 1 ? '' : 's'}
+                          </span>
+                          {post.mySubmission ? (
+                            <span className="text-[11px] font-bold text-emerald-400">
+                              Completed · Score: {post.mySubmission.score}/{post.mySubmission.totalQuestions} ({post.mySubmission.percentage}%)
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-amber-300">
+                              Tap Open to attempt this quiz
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setOpenQuizzes(prev => ({ ...prev, [post._id]: true }))}
+                          className="shrink-0 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] px-4 py-2 text-xs font-black text-[#040d1a] hover:opacity-90 active:scale-95 transition-all cursor-pointer touch-manipulation"
+                        >
+                          {post.mySubmission ? 'Open Result' : 'Open Quiz'}
+                        </button>
+                      </div>
+                    ) : user?.role === 'student' && post.mySubmission ? (
                       <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
@@ -1019,9 +1048,18 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                               <p className="text-[10px] text-emerald-400/80">Submitted on {new Date(post.mySubmission.submittedAt).toLocaleDateString()}</p>
                             </div>
                           </div>
-                          <div className="text-right">
-                            <span className="text-base font-black text-white">{post.mySubmission.score} / {post.mySubmission.totalQuestions}</span>
-                            <span className="ml-1.5 text-xs font-bold text-emerald-400">({post.mySubmission.percentage}%)</span>
+                          <div className="flex items-center gap-3">
+                            <div className="text-right">
+                              <span className="text-base font-black text-white">{post.mySubmission.score} / {post.mySubmission.totalQuestions}</span>
+                              <span className="ml-1.5 text-xs font-bold text-emerald-400">({post.mySubmission.percentage}%)</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setOpenQuizzes(prev => ({ ...prev, [post._id]: false }))}
+                              className="rounded-lg border border-[#133966] bg-[#040d1a] px-2.5 py-1 text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              Close
+                            </button>
                           </div>
                         </div>
                         <div className="mt-3 divide-y divide-emerald-500/10 space-y-2 text-xs text-slate-300">
@@ -1046,6 +1084,18 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                       </div>
                     ) : user?.role === 'student' ? (
                       <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-cyan-300">
+                            Answer all {post.questions?.length || 0} questions below
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setOpenQuizzes(prev => ({ ...prev, [post._id]: false }))}
+                            className="rounded-lg border border-[#133966] bg-[#071b34] px-2.5 py-1 text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
+                          >
+                            Close
+                          </button>
+                        </div>
                         {post.questions?.map((question, qIdx) => (
                           <div key={`${post._id}-q-${qIdx}`} className="rounded-xl border border-[#133966]/60 bg-[#071b34]/40 p-3">
                             <p className="text-xs font-bold text-white mb-2">{qIdx + 1}. {question.prompt}</p>

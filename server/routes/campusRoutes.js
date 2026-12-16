@@ -40,7 +40,7 @@ router.post('/blob-upload', requireAuth, async (req, res, next) => {
           'image/png',
           'image/webp'
         ],
-        maximumSizeInBytes: 20 * 1024 * 1024
+        maximumSizeInBytes: 100 * 1024 * 1024
       }
     };
     const result = await handleUpload({

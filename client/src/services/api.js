@@ -71,7 +71,7 @@ export const setCachedUser = (user) => {
 
 const getCache = new Map();
 const inflightGets = new Map();
-const GET_CACHE_TTL_MS = 20000;
+const GET_CACHE_TTL_MS = 0; // Always fetch fresh data; inflightGets still deduplicates concurrent identical requests
 
 export const getSavedTab = (role, fallback) => {
   if (typeof window === 'undefined') return fallback;
@@ -150,11 +150,14 @@ export async function request(endpoint, options = {}) {
 
   const execFetch = async (attempt = 0) => {
       const controller = new AbortController();
-      const timeoutMs = options.timeoutMs || (method === 'GET' ? 15000 : 45000);
+      const timeoutMs = options.timeoutMs || (
+        options.body instanceof FormData ? 120000 : (method === 'GET' ? 15000 : 45000)
+      );
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       let response;
       try {
         response = await fetch(`${API_BASE}${endpoint}`, {
+          cache: 'no-store',
           ...options,
           headers,
           signal: options.signal || controller.signal
