@@ -136,11 +136,13 @@ function RemoteVideoTile({
         <div className="w-full h-full flex flex-col items-center justify-center bg-[#030d1a] text-slate-400 select-none p-2">
           <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#071b34] border-2 border-[#133966] flex items-center justify-center text-white font-bold text-sm sm:text-base mb-1 shadow-inner">
             {remote?.name?.charAt(0) || 'S'}
-          </div>
+
+    </div>
           <span className="text-[9px] sm:text-[10px] text-slate-400 font-mono flex items-center gap-1">
             <VideoOff className="w-3 h-3 text-rose-400" /> Camera Off
           </span>
-        </div>
+
+    </div>
       )}
 
       {/* Screen Share Active Badge on Student View */}
@@ -148,7 +150,8 @@ function RemoteVideoTile({
         <div className="absolute top-3 left-3 px-3 py-1 rounded-xl bg-cyan-950/85 border border-cyan-500/50 text-cyan-300 text-xs font-bold flex items-center gap-1.5 shadow-lg backdrop-blur-md">
           <ScreenShare className="w-4 h-4 text-cyan-400 animate-pulse" />
           <span>Faculty Presenting Screen</span>
-        </div>
+
+    </div>
       )}
 
       {/* If autoplay muted fallback was triggered, show tap-to-unmute audio */}
@@ -179,7 +182,8 @@ function RemoteVideoTile({
               <Mic className="w-2.5 h-2.5" />
             </span>
           )}
-        </div>
+
+    </div>
       )}
 
       {/* Bottom Overlay Label */}
@@ -190,7 +194,8 @@ function RemoteVideoTile({
             <span className="text-[9px] px-1 rounded bg-[#00a896]/30 text-[#00C49F]">Faculty</span>
           )}
           {hasRaisedHand && <span className="text-[10px] animate-bounce">✋ Doubt</span>}
-        </div>
+
+    </div>
 
         {/* Teacher Controls on Student Tile: Unmute Doubt, Mute, Video */}
         {isTeacher && onRemoteControl && (
@@ -216,9 +221,12 @@ function RemoteVideoTile({
             >
               {isMuted ? <MicOff className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-rose-400" /> : <Mic className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-400" />}
             </button>
-          </div>
+
+    </div>
         )}
-      </div>
+
+    </div>
+
     </div>
   );
 }
@@ -285,6 +293,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   const [showEndModal, setShowEndModal] = useState(false);
   const [endingClass, setEndingClass] = useState(false);
   const [endSummary, setEndSummary] = useState(null);
+  const [studentClassEndedInfo, setStudentClassEndedInfo] = useState(null);
 
   // Refs for tracking and intervals
   const localVideoRef = useRef(null);
@@ -1260,7 +1269,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
       case 'class-ended': {
         cleanup();
-        if (onClassEnded) onClassEnded(payload);
+        if (!isTeacher) {
+          setStudentClassEndedInfo(payload || { ended: true });
+        } else if (onClassEnded) {
+          onClassEnded(payload);
+        }
         break;
       }
 
@@ -1407,7 +1420,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       const res = await api.pingOnlineClassHeartbeat(classId, 7);
       if (res.classStatus === 'ended') {
         cleanup();
-        if (onClassEnded) onClassEnded();
+        if (!isTeacher) {
+          setStudentClassEndedInfo(prev => prev || { ended: true });
+        } else if (onClassEnded) {
+          onClassEnded();
+        }
         return;
       }
 
@@ -1597,7 +1614,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         <div className="w-12 h-12 rounded-2xl border-4 border-[#00C49F] border-t-transparent animate-spin mb-4" />
         <h3 className="text-base font-bold">Connecting to Live Online Class...</h3>
         <p className="text-xs text-slate-400 mt-1">Establishing real-time audio & video media stream</p>
-      </div>
+
+    </div>
     );
   }
 
@@ -1613,7 +1631,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         >
           Return to Dashboard
         </button>
-      </div>
+
+    </div>
     );
   }
 
@@ -1676,7 +1695,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 text-[10px] sm:text-xs font-black tracking-wider uppercase shrink-0">
             <Radio className="w-3 sm:w-3.5 h-3 sm:h-3.5 animate-pulse text-rose-500" />
             LIVE
-          </div>
+
+    </div>
           <div className="min-w-0">
             <h2 className="text-xs sm:text-base font-extrabold text-white truncate flex items-center gap-1.5 sm:gap-2">
               <span className="truncate">{classInfo?.title || 'Live Online Class'}</span>
@@ -1687,8 +1707,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             <p className="text-[10px] sm:text-[11px] text-cyan-200/70 truncate hidden sm:block">
               {classInfo?.courseCode} · Faculty: {classInfo?.teacherName}
             </p>
-          </div>
-        </div>
+
+    </div>
+
+    </div>
 
         {/* Center / Right: Real-time Attendance & Elapsed Timer */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -1697,7 +1719,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           <div className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-[#071b34] border border-[#133966] text-[11px] sm:text-xs font-mono font-bold text-slate-300">
             <Clock className="w-3.5 h-3.5 text-[#00C49F]" />
             <span>{formatTime(elapsedSeconds)}</span>
-          </div>
+
+    </div>
 
           {/* Student's Live 80% Attendance Eligibility Badge */}
           {!isTeacher && (
@@ -1718,8 +1741,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                 <span className="font-extrabold text-[11px]">
                   {studentStats.attendancePercentage}% ({formatTime(studentStats.totalSecondsAttended)})
                 </span>
-              </div>
-            </div>
+
+    </div>
+
+    </div>
           )}
 
           {/* Teacher: Connected count & Global Controls */}
@@ -1728,7 +1753,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
               <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#071b34] border border-[#133966] text-xs font-bold text-cyan-300">
                 <Users className="w-3.5 h-3.5 text-[#00C49F]" />
                 <span>{participantsList.length} Connected</span>
-              </div>
+
+    </div>
 
               {/* Mute All / Unmute All */}
               <button
@@ -1767,7 +1793,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                 <Video className="w-3.5 h-3.5" />
                 <span>Enable Video All</span>
               </button>
-            </div>
+
+    </div>
           )}
 
           {/* Fullscreen Button */}
@@ -1778,9 +1805,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
-        </div>
 
-      </div>
+    </div>
+
+
+    </div>
 
       {/* ── Main Stage Area: Video Grid + Sidebar Panels ──────────────────────── */}
       <div className="flex-1 flex overflow-hidden relative">
@@ -1793,7 +1822,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             <button onClick={() => setStreamError('')} className="ml-auto p-1 text-slate-900 hover:text-black">
               <X className="w-3.5 h-3.5" />
             </button>
-          </div>
+
+    </div>
         )}
 
         {/* Hand Raise Alert Banner for Teacher */}
@@ -1823,7 +1853,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             >
               <X className="w-4 h-4" />
             </button>
-          </div>
+
+    </div>
         )}
 
         {/* User Notification Pill for BOTH teacher and students */}
@@ -1833,7 +1864,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             <button onClick={() => setUserNotice('')} className="p-1 text-slate-400 hover:text-white cursor-pointer">
               <X className="w-3.5 h-3.5" />
             </button>
-          </div>
+
+    </div>
         )}
 
         {/* Main Video Presentation Stage */}
@@ -1853,7 +1885,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                   <span className="px-2 py-0.5 rounded-full bg-[#00a896]/20 text-[#00C49F] border border-[#00a896]/40 text-[10px] font-mono font-bold">
                     {studentPeers.length} Active
                   </span>
-                </div>
+
+    </div>
 
                 <div className="flex items-center gap-2">
                   {/* View Switcher if Teacher is Screen Sharing */}
@@ -1879,7 +1912,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                       >
                         Screen Share
                       </button>
-                    </div>
+
+    </div>
                   )}
 
                   {/* Multi-page Pagination for more than 16 students */}
@@ -1904,7 +1938,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                       >
                         ▶
                       </button>
-                    </div>
+
+    </div>
                   )}
 
                   {/* Dedicated Fullscreen Button */}
@@ -1916,8 +1951,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                     {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                     <span className="hidden sm:inline">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
                   </button>
-                </div>
-              </div>
+
+    </div>
+
+    </div>
 
               {/* Grid Body: Teacher Screen Share OR Dynamic Responsive Students Grid */}
               {isScreenSharing && teacherViewMode === 'screen' ? (
@@ -1938,19 +1975,23 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                   <div className="absolute top-3 left-3 px-3 py-1 rounded-xl bg-cyan-950/85 border border-cyan-500/50 text-cyan-300 text-xs font-bold flex items-center gap-1.5 shadow-lg backdrop-blur-md">
                     <ScreenShare className="w-4 h-4 text-cyan-400 animate-pulse" />
                     <span>Presenting Your Screen</span>
-                  </div>
-                </div>
+
+    </div>
+
+    </div>
               ) : currentStudents.length === 0 ? (
                 /* No students connected yet: Waiting Room */
                 <div className="flex-1 w-full h-full flex flex-col items-center justify-center p-6 text-center bg-[#020813]">
                   <div className="w-16 h-16 rounded-2xl bg-[#071b34] border border-[#133966] flex items-center justify-center text-[#00C49F] mb-3 animate-pulse">
                     <Users className="w-8 h-8" />
-                  </div>
+
+    </div>
                   <h3 className="text-base font-bold text-white">Live Classroom Ready</h3>
                   <p className="text-xs text-slate-400 max-w-sm mt-1">
                     Waiting for students of Division {classInfo?.division || 'A'} to join. Once joined, video will immediately fill the screen.
                   </p>
-                </div>
+
+    </div>
               ) : (
                 /* Dynamic Responsive Student Grid: 1 student fills 100%, 2 fills 50% each, etc. */
                 <div
@@ -1970,12 +2011,15 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                         isTeacher={true}
                         onRemoteControl={handleRemoteControl}
                       />
-                    </div>
+
+    </div>
                   ))}
-                </div>
+
+    </div>
               )}
 
-            </div>
+
+    </div>
           ) : (
             /* ── STUDENT VIEW: ONLY TEACHER IS VISIBLE (CAMERA OR SCREEN SHARE) ─── */
             <div className="flex-1 w-full h-full relative bg-black flex items-center justify-center rounded-2xl overflow-hidden border border-[#133966] min-h-0">
@@ -2002,14 +2046,17 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                 <div className="flex flex-col items-center justify-center p-6 text-center">
                   <div className="w-16 h-16 rounded-2xl bg-[#071b34] border border-[#133966] flex items-center justify-center text-[#00C49F] mb-3 animate-pulse">
                     <Video className="w-8 h-8" />
-                  </div>
+
+    </div>
                   <h3 className="text-base font-bold text-white">Connecting to Faculty Live Stream...</h3>
                   <p className="text-xs text-slate-400 max-w-sm mt-1">
                     Synchronizing lecture feed with {classInfo?.teacherName || 'Faculty'}. Audio and video are establishing.
                   </p>
-                </div>
+
+    </div>
               )}
-            </div>
+
+    </div>
           )}
 
           {/* ── FLOATING SELF-PREVIEW WINDOW (Picture-in-Picture at Right Bottom for BOTH) ─── */}
@@ -2032,9 +2079,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
               <div className="w-full h-full flex flex-col items-center justify-center p-2 bg-[#040d1a]">
                 <div className="w-9 h-9 rounded-full bg-[#071b34] border border-[#00C49F] flex items-center justify-center font-bold text-white text-xs">
                   {user?.name?.charAt(0) || 'U'}
-                </div>
+
+    </div>
                 <span className="text-[9px] text-slate-400 mt-1 font-mono">Camera Off</span>
-              </div>
+
+    </div>
             )}
 
             {/* Self Preview Label */}
@@ -2043,18 +2092,23 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                 <span className="truncate max-w-[75px]">{user.name}</span>
                 <span className="text-[8px] text-[#00C49F]">(You)</span>
                 {isHandRaised && !isTeacher && <span>✋</span>}
-              </div>
+
+    </div>
               <div className="flex items-center gap-1">
                 {!isMicOn && (
                   <span className="p-0.5 rounded bg-rose-500 text-white">
                     <MicOff className="w-2.5 h-2.5" />
                   </span>
                 )}
-              </div>
-            </div>
-          </div>
 
-        </div>
+    </div>
+
+    </div>
+
+    </div>
+
+
+    </div>
 
         {/* ── Slide-Out Sidebar: Chat Panel or Participants Panel ────────────── */}
         {activePanel !== 'none' && (
@@ -2076,14 +2130,16 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                     </span>
                   </>
                 )}
-              </div>
+
+    </div>
               <button
                 onClick={() => setActivePanel('none')}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#071b34]"
               >
                 <X className="w-4 h-4" />
               </button>
-            </div>
+
+    </div>
 
             {/* Panel Body: CHAT */}
             {activePanel === 'chat' && (
@@ -2092,7 +2148,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                   {chatMessages.length === 0 ? (
                     <div className="text-center py-12 text-slate-500 text-xs">
                       No messages yet. Send a message to start the lecture discussion!
-                    </div>
+
+    </div>
                   ) : (
                     chatMessages.map((msg, idx) => (
                       <div
@@ -2115,12 +2172,15 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                           <span>
                             {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
-                        </div>
+
+    </div>
                         <p className="text-xs leading-relaxed break-words">{msg.message}</p>
-                      </div>
+
+    </div>
                     ))
                   )}
-                </div>
+
+    </div>
 
                 {/* Chat Input Bar */}
                 <form onSubmit={handleSendMessage} className="p-3 border-t border-[#133966] bg-[#071b34] flex gap-2">
@@ -2139,7 +2199,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                     <Send className="w-4 h-4" />
                   </button>
                 </form>
-              </div>
+
+    </div>
             )}
 
             {/* Panel Body: PARTICIPANTS & ATTENDANCE STATUS */}
@@ -2164,15 +2225,18 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                             Lower Hand
                           </button>
                         )}
-                      </div>
+
+    </div>
                     ))}
-                  </div>
+
+    </div>
                 )}
 
                 {/* All Participants with Live 80% indicator */}
                 <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wider px-1">
                   Enrolled Students (Division {classInfo?.division})
-                </div>
+
+    </div>
 
                 {participantsList.map((p, idx) => {
                   const currentPercent = elapsedSeconds > 0
@@ -2189,11 +2253,14 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                         <div className="font-bold text-xs text-white truncate flex items-center gap-1.5">
                           <span>{p.name}</span>
                           {raisedHands.some(h => h.studentId === p.student) && <span>✋</span>}
-                        </div>
+
+    </div>
                         <div className="text-[10px] font-mono text-slate-400 truncate">
                           {p.usn} · Attended: {formatTime(p.totalSecondsAttended || 0)}
-                        </div>
-                      </div>
+
+    </div>
+
+    </div>
 
                       {/* 80% Threshold Status Pill */}
                       <div className="shrink-0 text-right">
@@ -2207,17 +2274,21 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                         <span className="block text-[9px] text-slate-400 mt-0.5">
                           {isEligible ? 'Eligible' : '<80%'}
                         </span>
-                      </div>
-                    </div>
+
+    </div>
+
+    </div>
                   );
                 })}
-              </div>
+
+    </div>
             )}
 
           </aside>
         )}
 
-      </div>
+
+    </div>
 
       {/* ── Bottom Control Dock: All Buttons & Interactive Functions ─────────── */}
       <div className="shrink-0 h-16 sm:h-20 bg-[#040d1a] border-t border-[#133966] px-2 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2 z-20">
@@ -2226,7 +2297,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         <div className="hidden lg:flex items-center gap-2 text-xs text-slate-400 font-mono">
           <span className="w-2.5 h-2.5 rounded-full bg-[#00C49F] animate-ping" />
           <span>Live Connected · Div {classInfo?.division}</span>
-        </div>
+
+    </div>
 
         {/* Center: Essential Controls */}
         <div className="flex items-center gap-1.5 sm:gap-3 mx-auto">
@@ -2326,7 +2398,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             )}
           </button>
 
-        </div>
+
+    </div>
 
         {/* Right: End Class (Teacher) or Leave Class (Student) */}
         <div className="flex items-center gap-2">
@@ -2349,9 +2422,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
               <span className="sm:hidden">Leave</span>
             </button>
           )}
-        </div>
 
-      </div>
+    </div>
+
+
+    </div>
 
       {/* ── Modal: Teacher End Class Confirmation & 80% Rule Summary ────────── */}
       {showEndModal && (
@@ -2359,7 +2434,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           <div className="w-full max-w-md bg-[#071b34] border border-[#133966] rounded-3xl p-6 shadow-2xl text-white space-y-4 animate-in zoom-in-95">
             <div className="w-12 h-12 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center">
               <ShieldCheck className="w-6 h-6 text-[#00C49F]" />
-            </div>
+
+    </div>
 
             <div>
               <h3 className="text-lg font-black text-white">End Class & Finalize Attendance?</h3>
@@ -2367,23 +2443,27 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                 This will terminate the live session and automatically record attendance in the official database
                 for Division <strong className="text-white">{classInfo?.division}</strong>.
               </p>
-            </div>
+
+    </div>
 
             {/* 80% Threshold Rule Explainer */}
             <div className="p-3 rounded-2xl bg-[#040d1a] border border-[#133966] space-y-2 text-xs">
               <div className="flex items-center justify-between text-slate-400">
                 <span>Class Duration:</span>
                 <span className="font-bold text-white font-mono">{formatTime(elapsedSeconds)}</span>
-              </div>
+
+    </div>
               <div className="flex items-center justify-between text-slate-400">
                 <span>Rule Applied:</span>
                 <span className="font-bold text-[#00C49F]">80% Attendance Threshold</span>
-              </div>
+
+    </div>
               <p className="text-[11px] text-cyan-200/80 pt-1 border-t border-[#133966]">
                 Students who stayed for at least 80% of this duration will be automatically marked <strong className="text-emerald-400">Present</strong>.
                 Students with less than 80% attendance will be marked <strong className="text-rose-400">Absent</strong>.
               </p>
-            </div>
+
+    </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
@@ -2412,9 +2492,12 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                   </>
                 )}
               </button>
-            </div>
-          </div>
-        </div>
+
+    </div>
+
+    </div>
+
+    </div>
       )}
 
       {/* ── Modal: Class Summary Report after Ended ─────────────────────────── */}
@@ -2423,36 +2506,43 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           <div className="w-full max-w-lg bg-[#071b34] border border-[#00C49F] rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 text-center max-h-[90vh] flex flex-col">
             <div className="w-14 h-14 rounded-2xl bg-[#00a896]/20 border border-[#00a896]/40 text-[#00C49F] flex items-center justify-center mx-auto shrink-0">
               <CheckCircle2 className="w-8 h-8 text-[#00C49F]" />
-            </div>
+
+    </div>
 
             <div className="shrink-0">
               <h3 className="text-xl font-extrabold text-white">Attendance Recorded Successfully!</h3>
               <p className="text-xs text-slate-300 mt-1">
                 Duration: <strong className="text-white font-mono">{formatTime(endSummary.totalDurationSeconds || (endSummary.totalDurationMinutes * 60))}</strong> · Saved to official attendance records.
               </p>
-            </div>
+
+    </div>
 
             <div className="grid grid-cols-3 gap-2 p-3 rounded-2xl bg-[#040d1a] border border-[#133966] text-xs shrink-0">
               <div>
                 <span className="block text-slate-400 text-[10px]">Total</span>
                 <span className="font-extrabold text-base text-white">{endSummary.totalEnrolled}</span>
-              </div>
+
+    </div>
               <div>
                 <span className="block text-emerald-400 text-[10px]">Present (≥80%)</span>
                 <span className="font-extrabold text-base text-emerald-300">{endSummary.totalPresent}</span>
-              </div>
+
+    </div>
               <div>
                 <span className="block text-rose-400 text-[10px]">Absent (&lt;80%)</span>
                 <span className="font-extrabold text-base text-rose-300">{endSummary.totalAbsent}</span>
-              </div>
-            </div>
+
+    </div>
+
+    </div>
 
             {/* Per-Student Attendance Duration Breakdown */}
             {endSummary.studentAttendance && endSummary.studentAttendance.length > 0 && (
               <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl bg-[#040d1a] border border-[#133966] p-3 text-left space-y-2">
                 <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 font-bold sticky top-0 bg-[#040d1a] pb-1 border-b border-[#133966]">
                   Student Attendance Breakdown ({endSummary.studentAttendance.length})
-                </div>
+
+    </div>
                 {endSummary.studentAttendance.map((s, idx) => (
                   <div
                     key={s.studentId || idx}
@@ -2462,8 +2552,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                       <div className="font-bold text-white truncate">{s.name}</div>
                       <div className="text-[10px] font-mono text-slate-400 truncate">
                         {s.usn} · Attended: <strong className="text-cyan-300">{formatTime(s.secondsAttended || 0)}</strong>
-                      </div>
-                    </div>
+
+    </div>
+
+    </div>
                     <div className="shrink-0 flex items-center gap-2">
                       <span className="font-mono font-bold text-slate-200">{s.attendancePercent}%</span>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
@@ -2473,10 +2565,13 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                       }`}>
                         {s.status}
                       </span>
-                    </div>
-                  </div>
+
+    </div>
+
+    </div>
                 ))}
-              </div>
+
+    </div>
             )}
 
             <button
@@ -2485,6 +2580,53 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
                 else if (onLeave) onLeave();
               }}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-xs shadow-lg transition-all shrink-0 active:scale-95 touch-manipulation cursor-pointer"
+            >
+              Return to Dashboard
+            </button>
+
+    </div>
+
+    </div>
+      )}
+
+      {/* ── Modal: Student Notification When Teacher Ends Class ─────────────── */}
+      {!isTeacher && studentClassEndedInfo && (
+        <div className="fixed inset-0 z-50 bg-[#040d1a]/90 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#071b34] border border-rose-500/60 rounded-3xl p-6 shadow-2xl text-white space-y-4 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-400 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-8 h-8 text-[#00C49F]" />
+            </div>
+
+            <div>
+              <h3 className="text-xl font-extrabold text-white">Online Class Has Ended</h3>
+              <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                Your teacher ({classInfo?.teacherName || 'Faculty'}) has ended this live session. Your attendance has been calculated and recorded automatically.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 p-3 rounded-2xl bg-[#040d1a] border border-[#133966] text-xs">
+              <div>
+                <span className="block text-slate-400 text-[10px]">Time Attended</span>
+                <span className="font-extrabold text-base text-cyan-300 font-mono">
+                  {formatTime(Math.round(studentStats.totalSecondsAttended || 0))}
+                </span>
+              </div>
+              <div>
+                <span className="block text-slate-400 text-[10px]">Attendance %</span>
+                <span className={`font-extrabold text-base font-mono ${
+                  studentStats.attendancePercentage >= 80 ? 'text-emerald-400' : 'text-amber-400'
+                }`}>
+                  {studentStats.attendancePercentage}%
+                </span>
+              </div>
+            </div>
+
+            <button
+              onClick={() => {
+                if (onClassEnded) onClassEnded(studentClassEndedInfo);
+                else if (onLeave) onLeave();
+              }}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-xs shadow-lg transition-all active:scale-95 touch-manipulation cursor-pointer"
             >
               Return to Dashboard
             </button>

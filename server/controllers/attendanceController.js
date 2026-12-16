@@ -779,16 +779,23 @@ exports.getAttendanceRegister = async (req, res) => {
     const sessionQuery = { course: courseId, ...dateFilter };
     if (div) sessionQuery.division = div;
     const sessions = await AttendanceSession.find(sessionQuery)
-      .select('sessionDate timeSlot division records totalPresent totalEnrolled')
+      .select('sessionDate timeSlot division classroom records totalPresent totalEnrolled')
       .lean();
 
     const OnlineClass = require('../models/OnlineClass');
-    const onlineQuery = { course: courseId, status: { $in: ['active', 'ended'] } };
+    // Only include OnlineClass records that haven't already generated an AttendanceSession (prevents double-counting)
+    const onlineQuery = {
+      course: courseId,
+      status: { $in: ['active', 'ended'] },
+      attendanceProcessed: { $ne: true },
+      attendanceSessionId: null
+    };
+    if (div) onlineQuery.division = div;
     if (month && dateFilter.sessionDate) {
       onlineQuery.startedAt = { $gte: dateFilter.sessionDate.$gte, $lt: dateFilter.sessionDate.$lt };
     }
     const onlineSessions = await OnlineClass.find(onlineQuery)
-      .select('startedAt endedAt attendees division courseTitle')
+      .select('startedAt endedAt participants attendees division courseTitle')
       .lean();
 
     // Build roster
@@ -799,28 +806,30 @@ exports.getAttendanceRegister = async (req, res) => {
         if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: r.name || '', usn: r.usn || '' });
       }
     for (const os of onlineSessions)
-      for (const a of (os.attendees || [])) {
+      for (const a of (os.participants || os.attendees || [])) {
         const sid = a.student?.toString();
-        if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: '', usn: '' });
+        if (sid && !studentMap.has(sid)) studentMap.set(sid, { name: a.name || '', usn: a.usn || '' });
       }
 
     // Build date columns with isoMonth for grouping
     const dateColumns = sessions.map(s => {
       const d = new Date(s.sessionDate);
+      const isOnline = s.classroom === 'WebRTC Online Class';
       return {
         key:         s._id.toString(),
         date:        d,
         isoMonth:    `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,
         monthLabel:  d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }),
         label:       d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
-        timeSlot:    s.timeSlot || '',
-        type:        'classroom',
+        timeSlot:    isOnline ? 'Online' : (s.timeSlot || ''),
+        type:        isOnline ? 'online' : 'classroom',
         totalPresent:  s.totalPresent || 0,
         totalEnrolled: s.totalEnrolled || 0
       };
     });
     for (const os of onlineSessions) {
       const d = new Date(os.startedAt || os.endedAt);
+      const parts = os.participants || os.attendees || [];
       dateColumns.push({
         key:         os._id.toString(),
         date:        d,
@@ -829,8 +838,8 @@ exports.getAttendanceRegister = async (req, res) => {
         label:       d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
         timeSlot:    'Online',
         type:        'online',
-        totalPresent:  (os.attendees || []).filter(a => a.attendedEightyPercent).length,
-        totalEnrolled: (os.attendees || []).length
+        totalPresent:  parts.filter(a => a.attendedEightyPercent).length,
+        totalEnrolled: parts.length
       });
     }
     dateColumns.sort((a, b) => a.date - b.date);
@@ -847,7 +856,7 @@ exports.getAttendanceRegister = async (req, res) => {
     }
     for (const os of onlineSessions) {
       const key = os._id.toString();
-      for (const a of (os.attendees || [])) {
+      for (const a of (os.participants || os.attendees || [])) {
         const sid = a.student?.toString();
         if (sid) { matrix[sid] = matrix[sid] || {}; matrix[sid][key] = a.attendedEightyPercent ? 'P' : 'A'; }
       }
@@ -860,8 +869,15 @@ exports.getAttendanceRegister = async (req, res) => {
     const allSessions = month
       ? await AttendanceSession.find(allSessionsQuery).select('records').lean()
       : sessions;
+    const allOnlineQuery = {
+      course: courseId,
+      status: { $in: ['active', 'ended'] },
+      attendanceProcessed: { $ne: true },
+      attendanceSessionId: null
+    };
+    if (div) allOnlineQuery.division = div;
     const allOnline = month
-      ? await OnlineClass.find({ course: courseId, status: { $in: ['active','ended'] } }).select('attendees').lean()
+      ? await OnlineClass.find(allOnlineQuery).select('participants attendees').lean()
       : onlineSessions;
 
     // Full-semester totals per student
@@ -871,7 +887,7 @@ exports.getAttendanceRegister = async (req, res) => {
       for (const r of (s.records || []))
         if (r.status === 'Present') presentAllMap.set(r.student?.toString(), (presentAllMap.get(r.student?.toString()) || 0) + 1);
     for (const os of allOnline)
-      for (const a of (os.attendees || []))
+      for (const a of (os.participants || os.attendees || []))
         if (a.attendedEightyPercent) presentAllMap.set(a.student?.toString(), (presentAllMap.get(a.student?.toString()) || 0) + 1);
 
     const students = [];

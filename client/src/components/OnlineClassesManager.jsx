@@ -27,8 +27,8 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
 
   useEffect(() => {
     loadInitialData();
-    // Poll active session every 6s
-    const timer = setInterval(checkActiveSession, 6000);
+    // Poll active session every 3s so ended classes disable the Join button promptly
+    const timer = setInterval(checkActiveSession, 3000);
     return () => clearInterval(timer);
   }, [activeDivision, selectedDivision]);
 
@@ -64,7 +64,17 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
       const res = await api.getActiveOnlineClass(params);
       if (res.success) {
         const live = res.session || (res.classes && res.classes[0]) || (res.sessions && res.sessions[0]) || null;
-        setActiveSession(live);
+        if (live) {
+          setActiveSession(live);
+        } else {
+          setActiveSession(prev => {
+            if (prev && (prev.status === 'live' || prev.status === 'active')) {
+              loadHistory();
+              return { ...prev, status: 'ended' };
+            }
+            return prev;
+          });
+        }
       }
     } catch (err) {
       console.warn('Error checking active online class:', err);
@@ -115,10 +125,21 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
     }
   };
 
-  // Student joins active class (instant transition; OnlineClassRoom handles join API)
-  const handleJoinActive = () => {
-    if (!activeSession || !onJoinClass) return;
-    onJoinClass(activeSession);
+  // Student joins active class (verifies session is still live before entering)
+  const handleJoinActive = async () => {
+    if (!activeSession || activeSession.status === 'ended' || !onJoinClass) return;
+    try {
+      const details = await api.getOnlineClassById(activeSession._id);
+      const latest = details.onlineClass || details.session;
+      if (latest && latest.status === 'ended') {
+        setActiveSession({ ...latest, status: 'ended' });
+        loadHistory();
+        return;
+      }
+      onJoinClass(activeSession);
+    } catch (err) {
+      onJoinClass(activeSession);
+    }
   };
 
   return (
@@ -163,43 +184,65 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
         </div>
       </div>
 
-      {/* ── ACTIVE LIVE CLASS ALERT (If session is running) ──────────────────── */}
-      {activeSession && (activeSession.status === 'active' || activeSession.status === 'live') && (
-        <div className="bg-gradient-to-r from-emerald-950/40 via-[#071b34] to-cyan-950/40 border-2 border-[#00C49F] rounded-3xl p-5 sm:p-6 shadow-2xl relative overflow-hidden animate-in zoom-in-95 duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-                <span className="text-xs font-black uppercase text-[#00C49F] tracking-wider">
-                  Live Session In Progress Now
-                </span>
-                <span className="px-2 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold">
-                  Division {activeSession.division}
-                </span>
+      {/* ── ACTIVE OR JUST-ENDED CLASS ALERT ──────────────────────────────────── */}
+      {activeSession && (activeSession.status === 'active' || activeSession.status === 'live' || activeSession.status === 'ended') && (() => {
+        const isEnded = activeSession.status === 'ended';
+        return (
+          <div className={`bg-gradient-to-r ${
+            isEnded
+              ? 'from-rose-950/40 via-[#071b34] to-slate-900/60 border-2 border-rose-500/50'
+              : 'from-emerald-950/40 via-[#071b34] to-cyan-950/40 border-2 border-[#00C49F]'
+          } rounded-3xl p-5 sm:p-6 shadow-2xl relative overflow-hidden animate-in zoom-in-95 duration-200`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className={`w-2.5 h-2.5 rounded-full ${isEnded ? 'bg-rose-500' : 'bg-emerald-400 animate-ping'}`} />
+                  <span className={`text-xs font-black uppercase tracking-wider ${isEnded ? 'text-rose-400' : 'text-[#00C49F]'}`}>
+                    {isEnded ? 'Online Class Ended by Lecturer' : 'Live Session In Progress Now'}
+                  </span>
+                  <span className="px-2 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold">
+                    Division {activeSession.division}
+                  </span>
+                </div>
+                <h2 className="text-base sm:text-lg font-black text-white">
+                  {activeSession.courseCode}: {activeSession.courseTitle}
+                </h2>
+                {isEnded ? (
+                  <p className="text-xs text-rose-200/90 font-medium">
+                    This live class has been ended by {activeSession.teacherName || 'your teacher'}. Final attendance has been calculated and recorded.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono">
+                    <span>Lecturer: <strong className="text-white">{activeSession.teacherName}</strong></span>
+                    <span>•</span>
+                    <span>Enrolled attendees: <strong className="text-[#00C49F]">{activeSession.participants?.length || 0}</strong></span>
+                    <span>•</span>
+                    <span className="text-amber-300 font-bold">80% duration required for Present</span>
+                  </div>
+                )}
               </div>
-              <h2 className="text-base sm:text-lg font-black text-white">
-                {activeSession.courseCode}: {activeSession.courseTitle}
-              </h2>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono">
-                <span>Lecturer: <strong className="text-white">{activeSession.teacherName}</strong></span>
-                <span>•</span>
-                <span>Enrolled attendees: <strong className="text-[#00C49F]">{activeSession.participants?.length || 0}</strong></span>
-                <span>•</span>
-                <span className="text-amber-300 font-bold">80% duration required for Present</span>
-              </div>
-            </div>
 
-            <button
-              onClick={handleJoinActive}
-              className="px-5 py-3 rounded-2xl bg-gradient-to-r from-[#00a896] via-[#00C49F] to-emerald-400 hover:brightness-110 text-[#040d1a] font-black text-xs uppercase tracking-wider shadow-xl shadow-teal-500/25 flex items-center justify-center gap-2 shrink-0 transition-transform active:scale-95"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>{isTeacher ? 'Return to Live Broadcast' : 'Join Online Class Now'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+              <button
+                onClick={handleJoinActive}
+                disabled={isEnded}
+                className={`px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shrink-0 transition-transform ${
+                  isEnded
+                    ? 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed opacity-70'
+                    : 'bg-gradient-to-r from-[#00a896] via-[#00C49F] to-emerald-400 hover:brightness-110 text-[#040d1a] shadow-xl shadow-teal-500/25 active:scale-95 cursor-pointer'
+                }`}
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>
+                  {isEnded
+                    ? 'Class Ended (Join Disabled)'
+                    : (isTeacher ? 'Return to Live Broadcast' : 'Join Online Class Now')}
+                </span>
+                {!isEnded && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ── TEACHER: START NEW ONLINE CLASS FORM ─────────────────────────────── */}
       {isTeacher && (

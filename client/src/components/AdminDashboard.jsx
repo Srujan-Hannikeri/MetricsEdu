@@ -549,7 +549,11 @@ export default function AdminDashboard({ user }) {
         weeklyHours: sub.weeklyHours, division: selectedSubjectDivision, teacherId: teacherId || null, replaceTeacher: true
       }]);
       showBanner(`Teacher assigned to ${subjectCode}.`);
-      loadSemesterConfigs();
+      await Promise.all([
+        loadSemesterConfigs(),
+        loadCoursesAndTeachers(),
+        loadTimetable(selectedTimetableDiv)
+      ]);
     } catch (e) { showBanner(e.message, 'error'); }
   };
 
@@ -690,7 +694,11 @@ export default function AdminDashboard({ user }) {
     try {
       const res = await api.assignTeacherToCourse(courseId, teacherId);
       showBanner(res.message);
-      loadCoursesAndTeachers();
+      await Promise.all([
+        loadCoursesAndTeachers(),
+        loadSemesterConfigs(),
+        loadTimetable(selectedTimetableDiv)
+      ]);
     } catch (e) { showBanner(e.message, 'error'); }
   };
 

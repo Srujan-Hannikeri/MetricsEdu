@@ -368,7 +368,7 @@ exports.leaveClass = async (req, res) => {
       );
       if (p) {
         const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
-        const deltaSeconds = Math.min(15, Math.max(0, (now - lastSeen) / 1000));
+        const deltaSeconds = Math.min(20, Math.max(0, (now - lastSeen) / 1000));
         p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
         p.lastSeenAt = now;
         p.isActive = false;
@@ -567,7 +567,7 @@ exports.heartbeat = async (req, res) => {
         p = onlineClass.participants[onlineClass.participants.length - 1];
       } else {
         const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
-        const deltaSeconds = Math.min(15, Math.max(0, (now - lastSeen) / 1000));
+        const deltaSeconds = Math.min(20, Math.max(0, (now - lastSeen) / 1000));
         p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
         p.lastSeenAt = now;
         p.isActive = true;
@@ -785,6 +785,37 @@ exports.endClass = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Only the host teacher can end this online class.' });
     }
 
+    // Idempotency guard: if already ended & processed, return existing attendance summary
+    if (onlineClass.status === 'ended' && onlineClass.attendanceProcessed && onlineClass.attendanceSessionId) {
+      const existingSession = await AttendanceSession.findById(onlineClass.attendanceSessionId).lean();
+      if (existingSession) {
+        const participantMapExisting = new Map(
+          (onlineClass.participants || []).filter(p => p.student).map(p => [p.student.toString(), p])
+        );
+        return res.json({
+          success: true,
+          message: 'Online class already ended. Returning recorded attendance.',
+          summary: {
+            totalDurationMinutes: onlineClass.durationMinutes || 0,
+            totalDurationSeconds: Math.round(onlineClass.durationSeconds || 0),
+            totalEnrolled: existingSession.totalEnrolled,
+            totalPresent: existingSession.totalPresent,
+            totalAbsent: existingSession.totalAbsent,
+            overallPercentage: existingSession.attendancePercentage,
+            attendanceSessionId: existingSession._id,
+            studentAttendance: (existingSession.records || []).map(rec => ({
+              studentId: rec.student,
+              name: rec.name,
+              usn: rec.usn,
+              secondsAttended: Math.round(participantMapExisting.get(rec.student?.toString())?.totalSecondsAttended || 0),
+              attendancePercent: rec.confidence,
+              status: rec.status
+            }))
+          }
+        });
+      }
+    }
+
     const endedAt = new Date();
     const totalDurationSeconds = Math.max(0.001, (endedAt - new Date(onlineClass.startedAt)) / 1000);
     const totalDurationMinutes = Math.round(totalDurationSeconds / 60);
@@ -794,22 +825,23 @@ exports.endClass = async (req, res) => {
     onlineClass.durationSeconds = totalDurationSeconds;
     onlineClass.durationMinutes = totalDurationMinutes;
 
-    // Fetch all enrolled students for this course & division
-    // If course.enrolledStudents has students, find those in this division;
-    // else query students matching the division and cohort
+    // Fetch all enrolled students for this course, division, and tenant
     const divisionVal = onlineClass.division;
+    const adminId = getTenantAdminId(req.user);
     let studentsInDiv = [];
 
     const studentFilter = {
       role: 'student',
       division: divisionVal
     };
-
+    if (adminId) studentFilter.createdByAdmin = adminId;
     if (onlineClass.institutionType) studentFilter.institutionType = onlineClass.institutionType;
     if (onlineClass.standard) studentFilter.standard = onlineClass.standard;
     if (onlineClass.pucYear) studentFilter.pucYear = onlineClass.pucYear;
+    if (onlineClass.pucDept) studentFilter.pucDept = onlineClass.pucDept;
     if (onlineClass.semester) studentFilter.semester = onlineClass.semester;
-    if (onlineClass.department) studentFilter.department = onlineClass.department;
+    if (onlineClass.branch) studentFilter.branch = onlineClass.branch;
+    else if (onlineClass.department) studentFilter.department = onlineClass.department;
 
     studentsInDiv = await User.find(studentFilter).select('_id name usn rollNo email division').lean();
 
@@ -825,6 +857,11 @@ exports.endClass = async (req, res) => {
     const participantMap = new Map();
     for (const p of onlineClass.participants) {
       if (p.student) {
+        // Credit remaining seconds between last heartbeat and class end for active students
+        if (p.isActive !== false && p.lastSeenAt) {
+          const tailDelta = Math.min(20, Math.max(0, (endedAt - new Date(p.lastSeenAt)) / 1000));
+          p.totalSecondsAttended = (p.totalSecondsAttended || 0) + tailDelta;
+        }
         participantMap.set(p.student.toString(), p);
       }
     }

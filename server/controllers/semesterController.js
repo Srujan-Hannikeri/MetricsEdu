@@ -311,6 +311,45 @@ exports.addSubjects = async (req, res) => {
     }
     sem.subjects = Array.from(uniqueSubjects.values());
     await sem.save();
+
+    // Sync teacher assignment to matching Course and Timetable slots so Timetable updates immediately
+    for (const sub of req.body.subjects) {
+      if (!sub.replaceTeacher && !sub.teacherId) continue;
+      const normalized = normalizeSubject(sub.code, sub.title);
+      const division = String(sub.division || normalized.division || '').trim().toUpperCase();
+      const nextTeacher = sub.teacherId || null;
+
+      const courseFilter = {
+        createdByAdmin: adminUserId,
+        institutionType: getInstitutionTypeFilter(sem.institutionType || 'institute'),
+        code: normalized.code
+      };
+      if (division) courseFilter.section = division;
+      if (sem.institutionType === 'school' && sem.standard) {
+        courseFilter.standard = sem.standard;
+      } else if (sem.institutionType === 'pu_college') {
+        if (sem.pucYear) courseFilter.pucYear = sem.pucYear;
+        if (sem.pucDept) courseFilter.pucDept = sem.pucDept;
+      } else {
+        if (sem.branch) courseFilter.branch = sem.branch;
+        if (sem.semesterNumber) courseFilter.semester = sem.semesterNumber;
+      }
+
+      const matchingCourseIds = await Course.find(courseFilter).distinct('_id');
+      if (matchingCourseIds.length > 0) {
+        await Course.updateMany(
+          { _id: { $in: matchingCourseIds } },
+          { $set: { teacher: nextTeacher } }
+        );
+        const ttFilter = {
+          course: { $in: matchingCourseIds },
+          institutionType: getInstitutionTypeFilter(sem.institutionType || 'institute')
+        };
+        if (division) ttFilter.division = division;
+        await Timetable.updateMany(ttFilter, { $set: { teacher: nextTeacher } });
+      }
+    }
+
     const populated = await Semester.findById(sem._id).populate('subjects.teacher', 'name teacherId email');
     return res.json({ success: true, message: 'Subjects updated.', semester: populated });
   } catch (err) {
