@@ -82,31 +82,6 @@ export default function Sidebar({
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#040d1a] border-r border-[#133966] select-none">
-      
-      {/* ── Top Header of Menu with Close Button at the RIGHT TOP ───────────── */}
-      <div className="p-3 border-b border-[#133966] bg-[#030914] flex items-center justify-between">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-[#071b34] border border-[#133966] p-0.5 flex items-center justify-center shrink-0">
-            <img src="/logo.jpg" alt="Logo" className="w-full h-full object-contain rounded" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-black text-white truncate">Navigation Menu</div>
-            <div className="text-[9px] text-[#00C49F] font-mono font-bold">{badge.label.toUpperCase()}</div>
-          </div>
-        </div>
-
-        {/* Close Button at the right top of the menu */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-1.5 rounded-xl bg-[#071b34] hover:bg-[#0b2444] text-slate-400 hover:text-white border border-[#133966] hover:border-rose-500/40 transition-colors shrink-0 shadow-sm"
-          title="Close Menu"
-          aria-label="Close Menu"
-        >
-          <X className="w-4 h-4 text-slate-300 hover:text-white" />
-        </button>
-      </div>
-
       {/* ── User Overview & Division Tag ──────────────────────────────────────── */}
       <div className="p-3.5 border-b border-[#133966] bg-[#071b34]/40">
         <div className="flex items-center gap-3">
@@ -136,6 +111,15 @@ export default function Sidebar({
               {user.usn || user.teacherId || user.adminId || user.email}
             </p>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="lg:hidden p-1.5 rounded-xl bg-[#071b34] hover:bg-[#0b2444] text-slate-400 hover:text-white border border-[#133966] transition-colors shrink-0"
+            title="Close Menu"
+            aria-label="Close Menu"
+          >
+            <X className="w-4 h-4 text-slate-300 hover:text-white" />
+          </button>
         </div>
       </div>
 

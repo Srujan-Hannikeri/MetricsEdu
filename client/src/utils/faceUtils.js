@@ -364,6 +364,26 @@ export async function extractAngleFaceDescriptors(imageOrUrl) {
       await tryExtract(contrastC);
     }
 
+    // Center-crop direct computeFaceDescriptor fallback for steep side/top/bottom angles
+    if (variants.length === 0 && typeof faceapi.computeFaceDescriptor === 'function') {
+      try {
+        const crop = document.createElement('canvas');
+        crop.width = 150; crop.height = 150;
+        const cctx = crop.getContext('2d', { willReadFrequently: true });
+        cctx.drawImage(baseC, w * 0.15, h * 0.12, w * 0.70, h * 0.75, 0, 0, 150, 150);
+        const rawDesc = await faceapi.computeFaceDescriptor(crop);
+        if (hasValid128D(rawDesc)) variants.push(Array.from(rawDesc));
+
+        const flipCrop = document.createElement('canvas');
+        flipCrop.width = 150; flipCrop.height = 150;
+        const fctx = flipCrop.getContext('2d', { willReadFrequently: true });
+        fctx.translate(150, 0); fctx.scale(-1, 1);
+        fctx.drawImage(crop, 0, 0);
+        const rawFlipDesc = await faceapi.computeFaceDescriptor(flipCrop);
+        if (hasValid128D(rawFlipDesc)) variants.push(Array.from(rawFlipDesc));
+      } catch {}
+    }
+
     if (variants.length === 0) return null;
     return { descriptor: variants[0], variants };
   } catch (err) {
@@ -404,14 +424,20 @@ async function getStudentDescriptors(student) {
     student.profileAngles?.bottom
   ].filter(u => u && !u.includes('logo.jpg'))));
 
-  if (imageUrls.length > 0 && descs.length < imageUrls.length * 3) {
+  if (imageUrls.length > 0 && descs.length < imageUrls.length) {
     try {
       await loadFaceModels();
-      for (const imgUrl of imageUrls) {
+      await Promise.all(imageUrls.map(async (imgUrl) => {
         try {
-          const img = await loadImage(imgUrl, 8000);
-          const iw  = img.naturalWidth  || img.width  || 224;
-          const ih  = img.naturalHeight || img.height || 224;
+          const img = await loadImage(imgUrl, 6000);
+          const rawW = img.naturalWidth  || img.width  || 224;
+          const rawH = img.naturalHeight || img.height || 224;
+          const sc = Math.min(1, 320 / Math.max(rawW, rawH));
+          const iw = Math.max(112, Math.round(rawW * sc));
+          const ih = Math.max(112, Math.round(rawH * sc));
+
+          const baseC = document.createElement('canvas'); baseC.width = iw; baseC.height = ih;
+          baseC.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, iw, ih);
 
           const tryAdd = async (cvs) => {
             try {
@@ -421,7 +447,7 @@ async function getStudentDescriptors(student) {
                 .withFaceDescriptor();
               if (!hasValid128D(d?.descriptor)) {
                 d = await faceapi
-                  .detectSingleFace(cvs, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.15 }))
+                  .detectSingleFace(cvs, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.15 }))
                   .withFaceLandmarks()
                   .withFaceDescriptor();
               }
@@ -432,25 +458,15 @@ async function getStudentDescriptors(student) {
             } catch {}
           };
 
-          // Original
-          await tryAdd(img);
+          await tryAdd(baseC);
 
           // Horizontal flip
           const fc = document.createElement('canvas'); fc.width = iw; fc.height = ih;
           const fctx = fc.getContext('2d', { willReadFrequently: true });
-          fctx.translate(iw, 0); fctx.scale(-1, 1); fctx.drawImage(img, 0, 0, iw, ih);
+          fctx.translate(iw, 0); fctx.scale(-1, 1); fctx.drawImage(baseC, 0, 0, iw, ih);
           await tryAdd(fc);
-
-          // Brightness/contrast boost (only for primary profile image to keep load fast)
-          if (imgUrl === imageUrls[0]) {
-            const bc = document.createElement('canvas'); bc.width = iw; bc.height = ih;
-            const bctx = bc.getContext('2d', { willReadFrequently: true });
-            bctx.filter = 'brightness(1.2) contrast(1.1)'; bctx.drawImage(img, 0, 0, iw, ih);
-            bctx.filter = 'none';
-            await tryAdd(bc);
-          }
         } catch {}
-      }
+      }));
     } catch {}
   }
 
@@ -662,18 +678,22 @@ async function extractProbeVariants(canvas, box, scale, isSideAngle, fSize) {
     const flipped = await extractFromCrop(makePaddedCanvas(true));
     if (flipped) variants.push(flipped);
 
-    // For side-angle, small/low-quality, or dark faces, extract upscaled, gamma-lifted, and sharpened crops
-    if (isSideAngle || fSize < 110 || !flipped) {
+    // For side-angle, small/low-quality, or dark faces, extract upscaled & gamma-lifted crops
+    if (isSideAngle || fSize < 90 || !flipped) {
       const forwardCanvas = makePaddedCanvas(false);
       const forwardUp = await extractFromCrop(forwardCanvas);
       if (forwardUp) variants.push(forwardUp);
 
-      const gammaCanvas = createGammaEnhancedCanvas(forwardCanvas, 0.55);
-      const gammaUp = await extractFromCrop(gammaCanvas);
-      if (gammaUp) variants.push(gammaUp);
+      if (isSideAngle || fSize < 65 || !forwardUp) {
+        const gammaCanvas = createGammaEnhancedCanvas(forwardCanvas, 0.55);
+        const gammaUp = await extractFromCrop(gammaCanvas);
+        if (gammaUp) variants.push(gammaUp);
 
-      const sharpUp = await extractFromCrop(createSharpenedCanvas(gammaCanvas));
-      if (sharpUp) variants.push(sharpUp);
+        if (fSize < 55 && !gammaUp) {
+          const sharpUp = await extractFromCrop(createSharpenedCanvas(gammaCanvas));
+          if (sharpUp) variants.push(sharpUp);
+        }
+      }
     }
   } catch {}
   return variants;
@@ -722,20 +742,20 @@ export async function detectClassroomFaces(
   const srcW = targetImg.naturalWidth  || targetImg.width  || 1200;
   const srcH = targetImg.naturalHeight || targetImg.height || 700;
 
-  // Analysis canvas — cap at 1920px so group-photo & side-angle faces keep sharp features
-  const scale = Math.min(1.0, 1920 / Math.max(srcW, srcH));
+  // Analysis canvas — cap at 1440px for fast inference while keeping group faces sharp
+  const scale = Math.min(1.0, 1440 / Math.max(srcW, srcH));
   const cW = Math.round(srcW * scale);
   const cH = Math.round(srcH * scale);
   const canvas = document.createElement('canvas');
   canvas.width = cW; canvas.height = cH;
   canvas.getContext('2d', { willReadFrequently: true }).drawImage(targetImg, 0, 0, cW, cH);
 
-  // ── 4. Multi-pass + Low-Light + Tiled + Flipped Detection ─────────────────
+  // ── 4. Fast Multi-pass Detection (SSD + TinyFace + Flipped + Optional Halves) ──
   const maxAllowedFaceDim = Math.round(Math.min(cW, cH) * 0.42);
-  const minAllowedFaceDim = Math.max(22, Math.round(Math.min(cW, cH) * 0.02));
+  const minAllowedFaceDim = Math.max(20, Math.round(Math.min(cW, cH) * 0.018));
 
   const collectCandidatesFrom = async (
-    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.28, minTiny = 0.30
+    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.28, minTiny = 0.30, useSsd = true, useTiny = true
   ) => {
     const out = [];
     const pushDet = (det) => {
@@ -770,21 +790,25 @@ export async function detectClassroomFaces(
       });
     };
 
-    try {
-      const ssd = await faceapi
-        .detectAllFaces(srcCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: minSsd, maxResults: 60 }))
-        .withFaceLandmarks()
-        .withFaceDescriptors();
-      ssd.forEach(pushDet);
-    } catch {}
+    if (useSsd) {
+      try {
+        const ssd = await faceapi
+          .detectAllFaces(srcCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: minSsd, maxResults: 60 }))
+          .withFaceLandmarks()
+          .withFaceDescriptors();
+        ssd.forEach(pushDet);
+      } catch {}
+    }
 
-    try {
-      const tiny = await faceapi
-        .detectAllFaces(srcCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: minTiny }))
-        .withFaceLandmarks()
-        .withFaceDescriptors();
-      tiny.forEach(pushDet);
-    } catch {}
+    if (useTiny) {
+      try {
+        const tiny = await faceapi
+          .detectAllFaces(srcCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: minTiny }))
+          .withFaceLandmarks()
+          .withFaceDescriptors();
+        tiny.forEach(pushDet);
+      } catch {}
+    }
 
     return out;
   };
@@ -793,9 +817,22 @@ export async function detectClassroomFaces(
   console.info(`[AI Vision] Full-frame pass: ${candidates.length} candidate(s)`);
   await yieldToUI();
 
-  // Low-light gamma-enhanced pass: run when image is dim/underexposed or few faces found
+  // Horizontally flipped TinyFace pass: fast way to catch opposite-direction side profiles
+  try {
+    const flipFull = document.createElement('canvas');
+    flipFull.width = cW; flipFull.height = cH;
+    const fctx = flipFull.getContext('2d', { willReadFrequently: true });
+    fctx.translate(cW, 0); fctx.scale(-1, 1);
+    fctx.drawImage(canvas, 0, 0, cW, cH);
+    const flipCands = await collectCandidatesFrom(flipFull, 0, 0, cW, 0.28, 0.30, false, true);
+    candidates.push(...flipCands);
+    console.info(`[AI Vision] Flipped pass: +${flipCands.length} candidate(s)`);
+  } catch {}
+  await yieldToUI();
+
+  // Low-light gamma-enhanced pass only when image is dim or nothing found yet
   const fullAvgLum = getAverageLuminance(canvas);
-  if (fullAvgLum < 115 || candidates.length === 0) {
+  if (fullAvgLum < 105 || candidates.length === 0) {
     const gammaFull = createGammaEnhancedCanvas(canvas, 0.55);
     const lowLightCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.24, 0.26);
     candidates.push(...lowLightCands);
@@ -803,45 +840,22 @@ export async function detectClassroomFaces(
     await yieldToUI();
   }
 
-  // Horizontally flipped full-frame pass: catches steep side profiles facing the opposite direction
-  try {
-    const flipFull = document.createElement('canvas');
-    flipFull.width = cW; flipFull.height = cH;
-    const fctx = flipFull.getContext('2d', { willReadFrequently: true });
-    fctx.translate(cW, 0); fctx.scale(-1, 1);
-    fctx.drawImage(canvas, 0, 0, cW, cH);
-    const flipCands = await collectCandidatesFrom(flipFull, 0, 0, cW);
-    candidates.push(...flipCands);
-    console.info(`[AI Vision] Flipped pass: +${flipCands.length} candidate(s)`);
-  } catch {}
-  await yieldToUI();
-
-  // 2x2 overlapping tiles for larger group photos so every face is ~2x larger in the detector
-  if (Math.max(cW, cH) >= 900) {
-    const overlapX = Math.round(cW * 0.15);
-    const overlapY = Math.round(cH * 0.15);
+  // Left/Right overlapping halves (SSD only) for wide group photos to boost small/side-angle recall quickly
+  if (cW >= 1000) {
+    const overlapX = Math.round(cW * 0.12);
     const halfW = Math.round(cW / 2);
-    const halfH = Math.round(cH / 2);
-    const tiles = [
-      { x: 0, y: 0, w: halfW + overlapX, h: halfH + overlapY },
-      { x: Math.max(0, halfW - overlapX), y: 0, w: cW - Math.max(0, halfW - overlapX), h: halfH + overlapY },
-      { x: 0, y: Math.max(0, halfH - overlapY), w: halfW + overlapX, h: cH - Math.max(0, halfH - overlapY) },
-      { x: Math.max(0, halfW - overlapX), y: Math.max(0, halfH - overlapY), w: cW - Math.max(0, halfW - overlapX), h: cH - Math.max(0, halfH - overlapY) }
+    const halves = [
+      { x: 0, y: 0, w: halfW + overlapX, h: cH },
+      { x: Math.max(0, halfW - overlapX), y: 0, w: cW - Math.max(0, halfW - overlapX), h: cH }
     ];
-    for (const t of tiles) {
-      if (t.w < 60 || t.h < 60) continue;
+    for (const t of halves) {
       const tc = document.createElement('canvas');
       tc.width = t.w; tc.height = t.h;
       tc.getContext('2d', { willReadFrequently: true }).drawImage(canvas, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
-      const avgLum = getAverageLuminance(tc);
-      const tileInput = avgLum < 90 ? createGammaEnhancedCanvas(tc, 0.55) : tc;
-      const tileCands = await collectCandidatesFrom(
-        tileInput, t.x, t.y, 0, avgLum < 90 ? 0.24 : 0.28, avgLum < 90 ? 0.26 : 0.30
-      );
+      const tileCands = await collectCandidatesFrom(tc, t.x, t.y, 0, 0.28, 0.30, true, false);
       candidates.push(...tileCands);
       await yieldToUI();
     }
-    console.info(`[AI Vision] After 2x2 tiled pass: ${candidates.length} total candidate(s)`);
   }
 
   // Final low-threshold fallback on gamma-enhanced canvas if still nothing detected
@@ -961,11 +975,12 @@ export async function detectClassroomFaces(
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 18) continue;
 
-    // Balanced pose-aware threshold: tight enough on small boxes to avoid background false positives,
-    // while allowing slightly more headroom for side-angle and clear front-row faces.
+    // Balanced pose-aware threshold: keep tiny/low-score boxes strict to prevent
+    // background false positives, while giving clear side-angle faces (with 5-angle refs) headroom.
     const baseThreshold = fSize < 70 ? 0.55 : fSize < 120 ? 0.54 : 0.52;
-    const threshold = det.isSideAngle
-      ? Math.min(0.58, baseThreshold + 0.03)
+    const isClearFace = (det.detection.score || 0) >= 0.30 && fSize >= 35;
+    const threshold = det.isSideAngle && isClearFace
+      ? Math.min(0.61, baseThreshold + 0.06)
       : baseThreshold;
     const logCands  = [];
 
