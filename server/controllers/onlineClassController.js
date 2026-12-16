@@ -11,8 +11,37 @@ const {
 // In-memory signaling cache for WebRTC offers, answers, and ice candidates
 // Format: classId -> [ { id, seq, from, to, type, data, timestamp } ]
 const signalQueues = new Map();
-const MAX_QUEUE_AGE_MS = 60 * 1000; // 1 minute signal retention
+const MAX_QUEUE_AGE_MS = 90 * 1000; // 90 seconds signal retention
 let signalSequenceCounter = 1;
+
+// In-memory access cache to avoid hitting MongoDB on every signal poll/send
+// Format: `${classId}:${userId}` -> { allowed, expiresAt }
+const classAccessCache = new Map();
+const ACCESS_CACHE_TTL_MS = 60 * 1000;
+
+async function verifySignalAccess(user, classId) {
+  const cacheKey = `${classId}:${user._id.toString()}`;
+  const cached = classAccessCache.get(cacheKey);
+  const now = Date.now();
+  if (cached && cached.expiresAt > now) {
+    return { exists: cached.exists, allowed: cached.allowed };
+  }
+
+  const onlineClass = await OnlineClass.findById(classId)
+    .select('course division status')
+    .lean();
+  if (!onlineClass) {
+    return { exists: false, allowed: false };
+  }
+
+  const allowed = await studentCanAccessOnlineClass(user, onlineClass);
+  classAccessCache.set(cacheKey, {
+    exists: true,
+    allowed,
+    expiresAt: now + ACCESS_CACHE_TTL_MS
+  });
+  return { exists: true, allowed };
+}
 
 function getStudentCourseFilter(user) {
   const institutionType = normalizeInstitutionType(user.institutionType);
@@ -56,7 +85,7 @@ async function studentCanAccessOnlineClass(user, onlineClass) {
   return Boolean(await Course.exists({ _id: courseId, ...courseFilter }));
 }
 
-// Periodic cleanup of stale signals
+// Periodic cleanup of stale signals and access cache
 setInterval(() => {
   const now = Date.now();
   for (const [classId, queue] of signalQueues.entries()) {
@@ -65,6 +94,11 @@ setInterval(() => {
       signalQueues.delete(classId);
     } else {
       signalQueues.set(classId, filtered);
+    }
+  }
+  for (const [key, entry] of classAccessCache.entries()) {
+    if (entry.expiresAt <= now) {
+      classAccessCache.delete(key);
     }
   }
 }, 30000);
@@ -274,13 +308,12 @@ exports.sendSignal = async (req, res) => {
     const { to, type, payload } = req.body;
     const from = req.user._id.toString();
     const fromName = req.user.name;
-    const onlineClass = await OnlineClass.findById(classId)
-      .select('course division')
-      .lean();
-    if (!onlineClass) {
+
+    const access = await verifySignalAccess(req.user, classId);
+    if (!access.exists) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
-    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+    if (!access.allowed) {
       return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
     }
 
@@ -323,13 +356,12 @@ exports.getSignals = async (req, res) => {
     const userId = req.user._id.toString();
     const sinceSeq = parseInt(req.query.sinceSeq || '0', 10);
     const since = parseInt(req.query.since || '0', 10);
-    const onlineClass = await OnlineClass.findById(classId)
-      .select('course division')
-      .lean();
-    if (!onlineClass) {
+
+    const access = await verifySignalAccess(req.user, classId);
+    if (!access.exists) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
-    if (!(await studentCanAccessOnlineClass(req.user, onlineClass))) {
+    if (!access.allowed) {
       return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
     }
 
@@ -430,6 +462,7 @@ exports.heartbeat = async (req, res) => {
       classStatus: onlineClass.status,
       elapsedSeconds: classElapsedSeconds,
       activeParticipantCount: onlineClass.participants.length,
+      participants: onlineClass.participants,
       studentStats,
       raisedHands: onlineClass.raisedHands || []
     });
@@ -756,6 +789,13 @@ exports.endClass = async (req, res) => {
     onlineClass.attendanceProcessed = true;
     onlineClass.attendanceSessionId = attendanceSession._id;
     await onlineClass.save();
+
+    // Clear access cache for this ended class
+    for (const key of classAccessCache.keys()) {
+      if (key.startsWith(`${classId}:`)) {
+        classAccessCache.delete(key);
+      }
+    }
 
     // Broadcast end-class signal so students exit gracefully
     if (!signalQueues.has(classId)) signalQueues.set(classId, []);

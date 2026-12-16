@@ -114,17 +114,10 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
     }
   };
 
-  // Student joins active class
-  const handleJoinActive = async () => {
-    if (!activeSession) return;
-    try {
-      const res = await api.joinOnlineClass(activeSession._id);
-      if (res.success && onJoinClass) {
-        onJoinClass(activeSession);
-      }
-    } catch (err) {
-      alert(err.message || 'Error joining class.');
-    }
+  // Student joins active class (instant transition; OnlineClassRoom handles join API)
+  const handleJoinActive = () => {
+    if (!activeSession || !onJoinClass) return;
+    onJoinClass(activeSession);
   };
 
   return (

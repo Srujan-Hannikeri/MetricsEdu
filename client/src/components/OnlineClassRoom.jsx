@@ -14,7 +14,8 @@ const RTC_CONFIG = {
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.services.mozilla.com' }
-  ]
+  ],
+  iceCandidatePoolSize: 4
 };
 
 function playHandRaiseChime() {
@@ -54,6 +55,9 @@ function RemoteVideoTile({
   const videoRef = useRef(null);
   const [mutedPlayback, setMutedPlayback] = useState(false);
 
+  const isVideoOff = remote?.videoOff || false;
+  const isMuted = remote?.isMuted || false;
+
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl || !remote?.stream) return;
@@ -62,16 +66,32 @@ function RemoteVideoTile({
       videoEl.srcObject = remote.stream;
     }
 
-    const playPromise = videoEl.play();
-    if (playPromise !== undefined) {
-      playPromise.catch(err => {
-        console.warn('Autoplay error on remote tile, attempting muted fallback:', err);
-        videoEl.muted = true;
-        setMutedPlayback(true);
-        videoEl.play().catch(e => console.warn('Muted autoplay fallback error:', e));
-      });
-    }
-  }, [remote?.stream, remote?.version]);
+    const attemptPlay = () => {
+      const playPromise = videoEl.play();
+      if (playPromise !== undefined) {
+        playPromise.catch(err => {
+          console.warn('Autoplay error on remote tile, attempting muted fallback:', err);
+          videoEl.muted = true;
+          setMutedPlayback(true);
+          videoEl.play().catch(e => console.warn('Muted autoplay fallback error:', e));
+        });
+      }
+    };
+
+    attemptPlay();
+
+    // On mobile browsers, remote tracks often arrive muted until first RTP packet
+    const stream = remote.stream;
+    const handleTrackChange = () => attemptPlay();
+    stream.addEventListener('addtrack', handleTrackChange);
+    const tracks = stream.getTracks();
+    tracks.forEach(t => t.addEventListener('unmute', handleTrackChange));
+
+    return () => {
+      stream.removeEventListener('addtrack', handleTrackChange);
+      tracks.forEach(t => t.removeEventListener('unmute', handleTrackChange));
+    };
+  }, [remote?.stream, remote?.version, isVideoOff]);
 
   const hasRaisedHand = raisedHands?.some(h => {
     const rhId = (h.studentId?._id || h.studentId)?.toString();
@@ -79,14 +99,18 @@ function RemoteVideoTile({
     return rhId && pId && rhId === pId;
   });
 
-  const isVideoOff = remote?.videoOff || false;
-  const isMuted = remote?.isMuted || false;
-
   return (
     <div className={`relative rounded-2xl bg-[#071b34] border ${
       hasRaisedHand ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-[#133966]'
     } overflow-hidden flex items-center justify-center shadow-lg group w-full h-full min-h-0 min-w-0`}>
-      {isVideoOff ? (
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={isMuted || mutedPlayback}
+        className={`w-full h-full ${isMainStage ? 'object-contain bg-black' : 'object-cover'} ${isVideoOff ? 'hidden' : ''}`}
+      />
+      {isVideoOff && (
         <div className="w-full h-full flex flex-col items-center justify-center bg-[#030d1a] text-slate-400 select-none p-2">
           <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#071b34] border-2 border-[#133966] flex items-center justify-center text-white font-bold text-sm sm:text-base mb-1 shadow-inner">
             {remote?.name?.charAt(0) || 'S'}
@@ -95,14 +119,6 @@ function RemoteVideoTile({
             <VideoOff className="w-3 h-3 text-rose-400" /> Camera Off
           </span>
         </div>
-      ) : (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted={isMuted}
-          className={`w-full h-full ${isMainStage ? 'object-contain bg-black' : 'object-cover'}`}
-        />
       )}
 
       {/* Screen Share Active Badge on Student View */}
@@ -113,18 +129,19 @@ function RemoteVideoTile({
         </div>
       )}
 
-      {/* If autoplay muted fallback was triggered on main stage, show click-to-unmute audio */}
-      {mutedPlayback && isMainStage && (
+      {/* If autoplay muted fallback was triggered, show tap-to-unmute audio */}
+      {mutedPlayback && !isMuted && (
         <button
           onClick={() => {
             if (videoRef.current) {
               videoRef.current.muted = false;
+              videoRef.current.play().catch(() => {});
               setMutedPlayback(false);
             }
           }}
-          className="absolute top-3 right-3 px-2.5 py-1 rounded-xl bg-rose-600/90 text-white font-bold text-xs flex items-center gap-1 shadow-lg hover:bg-rose-500 transition-all z-20 pointer-events-auto"
+          className={`absolute ${isMainStage ? 'top-3 right-3 px-3 py-1.5 text-xs' : 'top-1.5 left-1.5 px-2 py-0.5 text-[10px]'} rounded-xl bg-rose-600/95 text-white font-bold flex items-center gap-1 shadow-lg hover:bg-rose-500 active:scale-95 transition-all z-20 pointer-events-auto touch-manipulation`}
         >
-          <span>Click to Unmute Audio 🔊</span>
+          <span>Tap to Unmute 🔊</span>
         </button>
       )}
 
@@ -255,7 +272,25 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   const processedSignalIds = useRef(new Set());
   const chatScrollRef = useRef(null);
   const heartbeatIntervalRef = useRef(null);
-  const signalIntervalRef = useRef(null);
+  const signalTimeoutRef = useRef(null);
+  const mountedRef = useRef(true);
+  const lastOfferTimeRef = useRef(new Map());
+
+  // Mutable state refs to prevent stale closures inside signaling/media callbacks
+  const classInfoRef = useRef(null);
+  const screenStreamRef = useRef(null);
+  const isScreenSharingRef = useRef(false);
+  const isMicOnRef = useRef(true);
+  const isVideoOnRef = useRef(true);
+  const activePanelRef = useRef('none');
+  const handleIncomingSignalRef = useRef(null);
+
+  useEffect(() => { classInfoRef.current = classInfo; }, [classInfo]);
+  useEffect(() => { screenStreamRef.current = screenStream; }, [screenStream]);
+  useEffect(() => { isScreenSharingRef.current = isScreenSharing; }, [isScreenSharing]);
+  useEffect(() => { isMicOnRef.current = isMicOn; }, [isMicOn]);
+  useEffect(() => { isVideoOnRef.current = isVideoOn; }, [isVideoOn]);
+  useEffect(() => { activePanelRef.current = activePanel; }, [activePanel]);
 
   // Notifications and Remote Teacher Controls state
   const [handRaiseNotification, setHandRaiseNotification] = useState(null);
@@ -289,55 +324,68 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     }
   }, [screenStream, isScreenSharing]);
 
-  // Student proactive ping: if faculty stream is not yet connected, send fast offer requests
+  // Student proactive ping: only if no teacher stream AND no active connecting/connected peer
   useEffect(() => {
     if (!isTeacher && !loading) {
       const pingInterval = setInterval(() => {
-        const tId = (classInfo?.teacher?._id || classInfo?.teacher)?.toString();
+        const tId = (classInfoRef.current?.teacher?._id || classInfoRef.current?.teacher)?.toString();
         const hasFacultyStream = Object.entries(remoteStreams).some(
           ([id, r]) => r.role === 'teacher' || (tId && id.toString() === tId)
         );
         if (!hasFacultyStream) {
-          api.sendOnlineClassSignal(classId, {
-            type: 'request-offer',
-            payload: { role: user.role, name: user.name }
-          }).catch(() => {});
+          const teacherPc = tId ? peerConnectionsRef.current.get(tId) : null;
+          const isNegotiating = teacherPc && (
+            teacherPc.connectionState === 'connecting' ||
+            teacherPc.connectionState === 'connected' ||
+            teacherPc.iceConnectionState === 'checking'
+          );
+          if (!isNegotiating) {
+            api.sendOnlineClassSignal(classId, {
+              type: 'request-offer',
+              payload: { role: user.role, name: user.name }
+            }).catch(() => {});
+          }
         }
-      }, 1500);
+      }, 4000);
       return () => clearInterval(pingInterval);
     }
-  }, [loading, isTeacher, remoteStreams, classInfo, classId]);
+  }, [loading, isTeacher, remoteStreams, classId]);
 
   // ───────────────────────────────────────────────────────────────────────────
-  // 1. Initialize Room & Media
+  // 1. Initialize Room & Media (Non-blocking media so UI opens immediately)
   // ───────────────────────────────────────────────────────────────────────────
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
 
     async function init() {
       try {
         setLoading(true);
 
-        // 1. Start local camera/mic media IMMEDIATELY and server join in parallel for instant video activation
-        const mediaPromise = initLocalMedia();
-        const joinPromise = api.joinOnlineClass(classId);
+        // Start local media in parallel without blocking room entry on mobile permission prompts
+        initLocalMedia();
 
-        const [_, joinRes] = await Promise.all([mediaPromise, joinPromise]);
-        if (!mounted) return;
+        const joinRes = await api.joinOnlineClass(classId);
+        if (!mountedRef.current) return;
 
         const info = joinRes.onlineClass || joinRes.session;
+        classInfoRef.current = info;
         setClassInfo(info);
         setChatMessages(info?.chatMessages || []);
         setRaisedHands(info?.raisedHands || []);
         setParticipantsList(info?.participants || []);
+        setLoading(false);
 
-        // 2. Notify peers that we joined
-        await api.sendOnlineClassSignal(classId, {
+        // Start heartbeat and sequential signal polling immediately
+        startHeartbeatLoop();
+        startSignalLoop();
+
+        // Notify peers that we joined
+        api.sendOnlineClassSignal(classId, {
           type: 'user-joined',
           payload: { role: user.role, name: user.name }
-        });
+        }).catch(() => {});
 
-        // If student, immediately request WebRTC offer from teacher for zero-wait video streaming
+        // If student, immediately request WebRTC offer from teacher
         if (!isTeacher) {
           api.sendOnlineClassSignal(classId, {
             type: 'request-offer',
@@ -352,28 +400,23 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             const pId = (p.student?._id || p.student || '').toString();
             if (pId && pId !== user._id.toString()) {
               setTimeout(() => {
-                initiateCallToPeer(pId, p.name, 'student');
-              }, 300);
+                if (mountedRef.current) initiateCallToPeer(pId, p.name, 'student');
+              }, 200);
             }
           }
         }
-
-        // 4. Start heartbeat and fast signal polling loops
-        startHeartbeatLoop();
-        startSignalLoop();
       } catch (err) {
-        if (!mounted) return;
+        if (!mountedRef.current) return;
         console.error('Failed to init online class:', err);
         setError(err.message || 'Unable to join the online class room.');
-      } finally {
-        if (mounted) setLoading(false);
+        setLoading(false);
       }
     }
 
     init();
 
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       cleanup();
     };
   }, [classId]);
@@ -381,53 +424,110 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   // Clean up all tracks and connections on unmount
   const cleanup = () => {
     if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
-    if (signalIntervalRef.current) clearInterval(signalIntervalRef.current);
+    if (signalTimeoutRef.current) clearTimeout(signalTimeoutRef.current);
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(t => t.stop());
     }
-    if (screenStream) {
-      screenStream.getTracks().forEach(t => t.stop());
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach(t => t.stop());
     }
     peerConnectionsRef.current.forEach(pc => pc.close());
     peerConnectionsRef.current.clear();
     iceCandidateQueueRef.current.clear();
   };
 
+  // Attach local tracks to existing peer connections and renegotiate so remote peers receive video/audio
+  const attachTracksAndRenegotiate = async (stream) => {
+    if (!stream) return;
+    const entries = Array.from(peerConnectionsRef.current.entries());
+    for (const [peerId, pc] of entries) {
+      if (pc.connectionState === 'closed') continue;
+      let addedNewTrack = false;
+
+      for (const track of stream.getTracks()) {
+        // If teacher is currently screen sharing, do not overwrite the screen share video track
+        if (isTeacher && isScreenSharingRef.current && track.kind === 'video') continue;
+
+        try {
+          const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
+          const matchingTransceiver = transceivers.find(
+            t => (t.sender?.track?.kind === track.kind) || (t.receiver?.track?.kind === track.kind)
+          );
+          if (matchingTransceiver && matchingTransceiver.sender) {
+            await matchingTransceiver.sender.replaceTrack(track);
+            if (matchingTransceiver.direction === 'recvonly') {
+              matchingTransceiver.direction = 'sendrecv';
+            }
+            addedNewTrack = true;
+          } else {
+            const existingSender = pc.getSenders().find(s => s.track && s.track.kind === track.kind);
+            if (existingSender) {
+              await existingSender.replaceTrack(track);
+            } else {
+              pc.addTrack(track, stream);
+              addedNewTrack = true;
+            }
+          }
+        } catch (e) {
+          console.warn('Attach track error:', e);
+        }
+      }
+
+      if (addedNewTrack) {
+        if (isTeacher) {
+          initiateCallToPeer(peerId, undefined, 'student', { force: true });
+        }
+      }
+    }
+
+    // If student acquired tracks after initial offer/answer, ask teacher for fresh offer so answer includes tracks
+    if (!isTeacher && entries.length > 0) {
+      api.sendOnlineClassSignal(classId, {
+        type: 'request-offer',
+        payload: { role: user.role, name: user.name }
+      }).catch(() => {});
+    }
+  };
+
   // ───────────────────────────────────────────────────────────────────────────
   // 2. Camera & Microphone Setup
   // ───────────────────────────────────────────────────────────────────────────
   const initLocalMedia = async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setIsVideoOn(false);
+      setIsMicOn(false);
+      setStreamError('Camera/Microphone API requires HTTPS or localhost.');
+      return;
+    }
+
     try {
-      // Rapid responsive constraints that start the webcam instantly
+      // Mobile-friendly constraints with front camera preference
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: true
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: { echoCancellation: true, noiseSuppression: true }
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       localStreamRef.current = stream;
       setLocalStream(stream);
+      setIsVideoOn(true);
+      setIsMicOn(true);
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = stream;
         localVideoRef.current.play().catch(() => {});
       }
 
-      // Add tracks to any existing peer connections
-      peerConnectionsRef.current.forEach(pc => {
-        stream.getTracks().forEach(track => {
-          try {
-            const senders = pc.getSenders();
-            if (!senders.some(s => s.track && s.track.kind === track.kind)) {
-              pc.addTrack(track, stream);
-            }
-          } catch (e) {}
-        });
-      });
+      await attachTracksAndRenegotiate(stream);
     } catch (err) {
       console.warn('Camera/Mic combined access failed, attempting separate devices:', err);
-      // Attempt separate video and audio capture so one failure does not block the other
       let capturedStream = null;
       try {
-        const vStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        const vStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' }
+        });
         capturedStream = vStream;
         setIsVideoOn(true);
       } catch (vErr) {
@@ -448,6 +548,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         setIsMicOn(false);
       }
 
+      if (!mountedRef.current) {
+        capturedStream?.getTracks().forEach(t => t.stop());
+        return;
+      }
+
       if (capturedStream) {
         localStreamRef.current = capturedStream;
         setLocalStream(capturedStream);
@@ -455,91 +560,177 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           localVideoRef.current.srcObject = capturedStream;
           localVideoRef.current.play().catch(() => {});
         }
+        await attachTracksAndRenegotiate(capturedStream);
       } else {
-        setStreamError('Microphone or Camera access was denied or not found. You can still participate in live chat and monitor the session.');
+        setStreamError('Microphone or Camera access was denied or not found. You can still participate in live chat and view the class.');
       }
     }
   };
 
-  // Toggle Mic
-  const toggleMic = () => {
-    if (!localStreamRef.current) return;
-    const audioTrack = localStreamRef.current.getAudioTracks()[0];
+  // Toggle Mic (instant, acquires audio track on demand if missing)
+  const toggleMic = async () => {
+    const audioTrack = localStreamRef.current?.getAudioTracks()[0];
     if (audioTrack) {
-      audioTrack.enabled = !audioTrack.enabled;
-      setIsMicOn(audioTrack.enabled);
+      const next = !audioTrack.enabled;
+      audioTrack.enabled = next;
+      setIsMicOn(next);
+      if (!isTeacher) {
+        api.sendOnlineClassSignal(classId, {
+          type: 'media-status-update',
+          payload: { studentId: user._id.toString(), isMicOn: next, isVideoOn: isVideoOnRef.current }
+        }).catch(() => {});
+      }
+      return;
+    }
+    try {
+      const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const track = aStream.getAudioTracks()[0];
+      if (!localStreamRef.current) {
+        localStreamRef.current = aStream;
+        setLocalStream(aStream);
+      } else {
+        localStreamRef.current.addTrack(track);
+      }
+      setIsMicOn(true);
+      await attachTracksAndRenegotiate(localStreamRef.current);
+    } catch (e) {
+      setUserNotice('Microphone permission denied or unavailable.');
     }
   };
 
-  // Toggle Camera
-  const toggleCamera = () => {
-    if (!localStreamRef.current) return;
-    const videoTrack = localStreamRef.current.getVideoTracks()[0];
+  // Toggle Camera (instant, acquires video track on demand if missing)
+  const toggleCamera = async () => {
+    const videoTrack = localStreamRef.current?.getVideoTracks()[0];
     if (videoTrack) {
-      videoTrack.enabled = !videoTrack.enabled;
-      setIsVideoOn(videoTrack.enabled);
+      const next = !videoTrack.enabled;
+      videoTrack.enabled = next;
+      setIsVideoOn(next);
+      if (!isTeacher) {
+        api.sendOnlineClassSignal(classId, {
+          type: 'media-status-update',
+          payload: { studentId: user._id.toString(), isMicOn: isMicOnRef.current, isVideoOn: next }
+        }).catch(() => {});
+      }
+      return;
     }
+    try {
+      const vStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+      const track = vStream.getVideoTracks()[0];
+      if (!localStreamRef.current) {
+        localStreamRef.current = vStream;
+        setLocalStream(vStream);
+      } else {
+        localStreamRef.current.addTrack(track);
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      }
+      setIsVideoOn(true);
+      await attachTracksAndRenegotiate(localStreamRef.current);
+    } catch (e) {
+      setUserNotice('Camera permission denied or unavailable.');
+    }
+  };
+
+  // Stop Screen Share (safe to call from onended without stale closures)
+  const stopScreenShare = async () => {
+    if (!isScreenSharingRef.current && !screenStreamRef.current) return;
+
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach(t => t.stop());
+      screenStreamRef.current = null;
+    }
+    setScreenStream(null);
+    isScreenSharingRef.current = false;
+    setIsScreenSharing(false);
+    setTeacherViewMode('grid');
+
+    // Replace track on existing peer connections with camera
+    const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+    for (const [peerId, pc] of peerConnectionsRef.current.entries()) {
+      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (sender) {
+        sender.replaceTrack(camTrack).catch(() => {});
+      } else if (camTrack && localStreamRef.current) {
+        try {
+          pc.addTrack(camTrack, localStreamRef.current);
+          initiateCallToPeer(peerId, undefined, 'student', { force: true });
+        } catch (e) {}
+      }
+    }
+
+    // Broadcast screen share stopped to students
+    api.sendOnlineClassSignal(classId, {
+      type: 'screen-share-status',
+      payload: { isSharing: false, by: user.name }
+    }).catch(() => {});
   };
 
   // Toggle Screen Sharing (TEACHER ONLY)
   const toggleScreenShare = async () => {
-    if (!isTeacher) return; // Prevent student screen share
+    if (!isTeacher) return;
 
-    if (isScreenSharing) {
-      // Stop screen share, switch back to camera
-      if (screenStream) {
-        screenStream.getTracks().forEach(t => t.stop());
-        setScreenStream(null);
+    if (isScreenSharingRef.current) {
+      await stopScreenShare();
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setUserNotice('Screen sharing is not supported on this device/browser.');
+      return;
+    }
+
+    try {
+      let screen;
+      try {
+        screen = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 30 } },
+          audio: false
+        });
+      } catch {
+        screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
       }
-      setIsScreenSharing(false);
 
-      // Replace track on existing peer connections with camera
-      const camTrack = localStreamRef.current?.getVideoTracks()[0];
-      if (camTrack) {
-        peerConnectionsRef.current.forEach(pc => {
+      screenStreamRef.current = screen;
+      setScreenStream(screen);
+      isScreenSharingRef.current = true;
+      setIsScreenSharing(true);
+
+      const screenTrack = screen.getVideoTracks()[0];
+      screenTrack.onended = () => {
+        stopScreenShare();
+      };
+
+      // Replace video track in peer connections with screen track (or add & renegotiate)
+      for (const [peerId, pc] of peerConnectionsRef.current.entries()) {
+        const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
+        const videoTransceiver = transceivers.find(
+          t => (t.sender?.track?.kind === 'video') || (t.receiver?.track?.kind === 'video')
+        );
+        if (videoTransceiver && videoTransceiver.sender) {
+          await videoTransceiver.sender.replaceTrack(screenTrack).catch(() => {});
+          if (videoTransceiver.direction === 'recvonly') {
+            videoTransceiver.direction = 'sendrecv';
+            initiateCallToPeer(peerId, undefined, 'student', { force: true });
+          }
+        } else {
           const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
           if (sender) {
-            sender.replaceTrack(camTrack).catch(() => {});
+            await sender.replaceTrack(screenTrack).catch(() => {});
           } else {
-            try { pc.addTrack(camTrack, localStreamRef.current); } catch (e) {}
+            try {
+              pc.addTrack(screenTrack, screen);
+              initiateCallToPeer(peerId, undefined, 'student', { force: true });
+            } catch (e) {}
           }
-        });
+        }
       }
 
-      // Broadcast screen share stopped to students
+      // Broadcast screen share active to students
       api.sendOnlineClassSignal(classId, {
         type: 'screen-share-status',
-        payload: { isSharing: false, by: user.name }
+        payload: { isSharing: true, by: user.name }
       }).catch(() => {});
-    } else {
-      try {
-        const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        setScreenStream(screen);
-        setIsScreenSharing(true);
-
-        const screenTrack = screen.getVideoTracks()[0];
-        screenTrack.onended = () => {
-          toggleScreenShare();
-        };
-
-        // Replace video track in peer connections with screen track
-        peerConnectionsRef.current.forEach(pc => {
-          const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
-          if (sender) {
-            sender.replaceTrack(screenTrack).catch(() => {});
-          } else {
-            try { pc.addTrack(screenTrack, screen); } catch (e) {}
-          }
-        });
-
-        // Broadcast screen share active to students
-        api.sendOnlineClassSignal(classId, {
-          type: 'screen-share-status',
-          payload: { isSharing: true, by: user.name }
-        }).catch(() => {});
-      } catch (err) {
-        console.warn('Screen share cancelled or failed:', err);
-      }
+    } catch (err) {
+      console.warn('Screen share cancelled or failed:', err);
     }
   };
 
@@ -562,20 +753,32 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
   const getOrCreatePeerConnection = (peerId, peerName, peerRole) => {
     if (peerConnectionsRef.current.has(peerId)) {
-      return peerConnectionsRef.current.get(peerId);
+      const existingPc = peerConnectionsRef.current.get(peerId);
+      if (existingPc.connectionState !== 'closed') {
+        return existingPc;
+      }
+      peerConnectionsRef.current.delete(peerId);
     }
 
-    const tUserId = (classInfo?.teacher?._id || classInfo?.teacher)?.toString();
+    const tUserId = (classInfoRef.current?.teacher?._id || classInfoRef.current?.teacher)?.toString();
     const isThisPeerTeacher = peerRole === 'teacher' || (tUserId && peerId?.toString() === tUserId);
     const resolvedRole = isThisPeerTeacher ? 'teacher' : (peerRole || 'student');
 
     const pc = new RTCPeerConnection(RTC_CONFIG);
 
-    // Add local tracks to this peer connection
-    const currentStream = screenStream || localStreamRef.current;
-    if (currentStream) {
-      currentStream.getTracks().forEach(track => {
-        try { pc.addTrack(track, currentStream); } catch (e) {}
+    // Add local tracks (or screen share video + mic audio if teacher is sharing screen)
+    if (isTeacher && isScreenSharingRef.current && screenStreamRef.current) {
+      screenStreamRef.current.getVideoTracks().forEach(track => {
+        try { pc.addTrack(track, screenStreamRef.current); } catch (e) {}
+      });
+      if (localStreamRef.current) {
+        localStreamRef.current.getAudioTracks().forEach(track => {
+          try { pc.addTrack(track, localStreamRef.current); } catch (e) {}
+        });
+      }
+    } else if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach(track => {
+        try { pc.addTrack(track, localStreamRef.current); } catch (e) {}
       });
     }
 
@@ -593,16 +796,19 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         const existing = prev[peerId]?.stream;
         let finalStream = stream;
         if (existing) {
-          if (event.track && !existing.getTracks().some(t => t.id === event.track.id)) {
-            existing.addTrack(event.track);
-          }
-          finalStream = new MediaStream(existing.getTracks());
+          // Keep active tracks of other kinds and replace ended/duplicate tracks of the same kind
+          const keptTracks = existing.getTracks().filter(
+            t => t.readyState !== 'ended' && t.id !== event.track?.id && t.kind !== event.track?.kind
+          );
+          if (event.track) keptTracks.push(event.track);
+          finalStream = new MediaStream(keptTracks);
         }
         return {
           ...prev,
           [peerId]: {
+            ...prev[peerId],
             stream: finalStream,
-            name: peerName || prev[peerId]?.name || (isThisPeerTeacher ? (classInfo?.teacherName || 'Faculty') : 'Participant'),
+            name: peerName || prev[peerId]?.name || (isThisPeerTeacher ? (classInfoRef.current?.teacherName || 'Faculty') : 'Participant'),
             role: resolvedRole,
             version: Date.now()
           }
@@ -622,10 +828,15 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        console.warn(`Peer ${peerId} connection disconnected/failed.`);
+      if (pc.connectionState === 'failed') {
+        console.warn(`Peer ${peerId} connection failed, restarting ICE.`);
         if (isTeacher) {
-          initiateCallToPeer(peerId, peerName, peerRole);
+          initiateCallToPeer(peerId, peerName, peerRole, { iceRestart: true, force: true });
+        } else {
+          api.sendOnlineClassSignal(classId, {
+            type: 'request-offer',
+            payload: { role: user.role, name: user.name }
+          }).catch(() => {});
         }
       }
     };
@@ -635,10 +846,34 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   };
 
   // Initiate call to a joined peer (Teacher offers to Students)
-  const initiateCallToPeer = async (peerId, peerName, peerRole) => {
+  const initiateCallToPeer = async (peerId, peerName, peerRole, options = {}) => {
     try {
+      const now = Date.now();
+      const lastOffer = lastOfferTimeRef.current.get(peerId) || 0;
+      if (!options.force && !options.iceRestart && now - lastOffer < 1000) {
+        return;
+      }
+
       const pc = getOrCreatePeerConnection(peerId, peerName, peerRole);
-      const offer = await pc.createOffer();
+
+      if (pc.signalingState !== 'stable' && !options.force && !options.iceRestart) {
+        return;
+      }
+
+      // Ensure teacher's SDP offer ALWAYS includes video & audio m-lines even if teacher camera/mic isn't ready yet,
+      // so students can still send their camera/mic back in the answer!
+      if (isTeacher && pc.getTransceivers) {
+        const transceivers = pc.getTransceivers();
+        if (!transceivers.some(t => t.sender?.track?.kind === 'video' || t.receiver?.track?.kind === 'video')) {
+          pc.addTransceiver('video', { direction: 'recvonly' });
+        }
+        if (!transceivers.some(t => t.sender?.track?.kind === 'audio' || t.receiver?.track?.kind === 'audio')) {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        }
+      }
+
+      lastOfferTimeRef.current.set(peerId, now);
+      const offer = await pc.createOffer(options.iceRestart ? { iceRestart: true } : undefined);
       await pc.setLocalDescription(offer);
 
       await api.sendOnlineClassSignal(classId, {
@@ -659,6 +894,13 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       case 'user-joined': {
         if (isTeacher) {
           await initiateCallToPeer(from, fromName, payload?.role);
+          if (isScreenSharingRef.current) {
+            api.sendOnlineClassSignal(classId, {
+              to: from,
+              type: 'screen-share-status',
+              payload: { isSharing: true, by: user.name }
+            }).catch(() => {});
+          }
         } else if (payload?.role === 'teacher') {
           // If teacher joined, notify them we are ready
           await api.sendOnlineClassSignal(classId, {
@@ -673,6 +915,13 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       case 'request-offer': {
         if (isTeacher) {
           await initiateCallToPeer(from, fromName, payload?.role || 'student');
+          if (isScreenSharingRef.current) {
+            api.sendOnlineClassSignal(classId, {
+              to: from,
+              type: 'screen-share-status',
+              payload: { isSharing: true, by: user.name }
+            }).catch(() => {});
+          }
         }
         break;
       }
@@ -680,6 +929,9 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       case 'offer': {
         try {
           const pc = getOrCreatePeerConnection(from, fromName, payload?.senderRole);
+          if (pc.signalingState !== 'stable') {
+            await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
           await drainIceCandidates(from, pc);
 
@@ -731,8 +983,16 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       }
 
       case 'chat-message': {
-        setChatMessages(prev => [...prev, payload]);
-        if (activePanel !== 'chat') {
+        setChatMessages(prev => {
+          const exists = prev.some(
+            m => m.senderId === payload.senderId &&
+              m.message === payload.message &&
+              Math.abs(new Date(m.timestamp).getTime() - new Date(payload.timestamp).getTime()) < 3000
+          );
+          if (exists) return prev;
+          return [...prev, payload];
+        });
+        if (activePanelRef.current !== 'chat') {
           setUnreadChatCount(prev => prev + 1);
         }
         break;
@@ -762,8 +1022,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       case 'remote-control': {
         if (!isTeacher) {
           const { action, by } = payload;
-          let nextMic = isMicOn;
-          let nextVideo = isVideoOn;
+          let nextMic = isMicOnRef.current;
+          let nextVideo = isVideoOnRef.current;
 
           if (action === 'mute-audio' || action === 'mute-all') {
             if (localStreamRef.current) {
@@ -856,6 +1116,9 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     }
   };
 
+  // Always keep latest handler in ref for the polling loop
+  handleIncomingSignalRef.current = handleIncomingSignal;
+
   const handleRemoteControl = async (targetId, action) => {
     if (!isTeacher) return;
 
@@ -937,18 +1200,27 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   };
 
   // ───────────────────────────────────────────────────────────────────────────
-  // 4. Sequential Safe Fast Polling Signal Loop
+  // 4. Sequential Safe Fast Polling Signal Loop (non-overlapping)
   // ───────────────────────────────────────────────────────────────────────────
   const startSignalLoop = () => {
-    signalIntervalRef.current = setInterval(async () => {
+    const poll = async () => {
+      if (!mountedRef.current) return;
       try {
         const res = await api.getOnlineClassSignals(classId, lastSignalTimeRef.current, lastSeqRef.current);
+        if (!mountedRef.current) return;
+
+        if (res.latestSeq && res.latestSeq > lastSeqRef.current && (!res.signals || res.signals.length === 0)) {
+          lastSeqRef.current = res.latestSeq;
+        }
+
         if (res.signals && res.signals.length > 0) {
           for (const sig of res.signals) {
             if (sig.id && processedSignalIds.current.has(sig.id)) continue;
             if (sig.id) processedSignalIds.current.add(sig.id);
 
-            await handleIncomingSignal(sig);
+            if (handleIncomingSignalRef.current) {
+              await handleIncomingSignalRef.current(sig);
+            }
 
             if (sig.seq && sig.seq > lastSeqRef.current) {
               lastSeqRef.current = sig.seq;
@@ -961,7 +1233,12 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       } catch (err) {
         // Silent poll error
       }
-    }, 450);
+      if (mountedRef.current) {
+        signalTimeoutRef.current = setTimeout(poll, 350);
+      }
+    };
+
+    poll();
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -984,36 +1261,34 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       if (res.elapsedSeconds) setElapsedSeconds(res.elapsedSeconds);
       if (res.studentStats) setStudentStats(res.studentStats);
       if (res.raisedHands) setRaisedHands(res.raisedHands);
-
-      // Refresh participant list metadata
-      const details = await api.getOnlineClassById(classId);
-      const parts = details.onlineClass?.participants || details.session?.participants;
-      if (parts) {
-        setParticipantsList(parts);
-      }
+      if (res.participants) setParticipantsList(res.participants);
     } catch (err) {
       console.warn('Heartbeat ping error:', err);
     }
   };
 
   // ───────────────────────────────────────────────────────────────────────────
-  // 6. Chat and Hand Raise Actions
+  // 6. Chat and Hand Raise Actions (Optimistic for zero-latency feel)
   // ───────────────────────────────────────────────────────────────────────────
-  const handleSendMessage = async (e) => {
+  const handleSendMessage = (e) => {
     e?.preventDefault();
     if (!chatInput.trim()) return;
 
     const text = chatInput.trim();
     setChatInput('');
 
-    try {
-      const res = await api.sendOnlineClassMessage(classId, text);
-      if (res.chatMessage) {
-        setChatMessages(prev => [...prev, res.chatMessage]);
-      }
-    } catch (err) {
+    const optimisticMsg = {
+      senderId: user._id,
+      senderName: user.name,
+      senderRole: user.role,
+      message: text,
+      timestamp: new Date().toISOString()
+    };
+    setChatMessages(prev => [...prev, optimisticMsg]);
+
+    api.sendOnlineClassMessage(classId, text).catch(err => {
       console.error('Failed to send message:', err);
-    }
+    });
   };
 
   useEffect(() => {
@@ -1022,71 +1297,64 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     }
   }, [chatMessages, activePanel]);
 
-  // Raise hand (STUDENTS ONLY)
-  const toggleRaiseHand = async () => {
+  // Raise hand (STUDENTS ONLY - optimistic instant update)
+  const toggleRaiseHand = () => {
     if (isTeacher) return;
-    try {
-      const res = await api.toggleOnlineClassRaiseHand(classId);
-      const nextRaised = res.isRaised !== undefined ? res.isRaised : !isHandRaised;
-      setIsHandRaised(nextRaised);
-      if (res.raisedHands) setRaisedHands(res.raisedHands);
+    const nextRaised = !isHandRaised;
+    const sId = user._id.toString();
 
-      // Direct WebRTC signal broadcast for zero-latency notification to teacher
-      api.sendOnlineClassSignal(classId, {
-        type: 'hand-raised',
-        payload: {
-          studentId: user._id.toString(),
-          studentName: user.name,
-          isRaised: nextRaised
-        }
-      }).catch(() => {});
-
-      if (nextRaised) {
-        playHandRaiseChime();
-        setUserNotice('Hand raised! Faculty has been notified with audio alert.');
-      } else {
-        setUserNotice('Hand lowered.');
-      }
-    } catch (err) {
-      console.error('Failed to toggle hand raise via API, using fallback broadcast:', err);
-      const fallbackRaised = !isHandRaised;
-      setIsHandRaised(fallbackRaised);
-
-      // Direct signal broadcast fallback
-      api.sendOnlineClassSignal(classId, {
-        type: 'hand-raised',
-        payload: {
-          studentId: user._id.toString(),
-          studentName: user.name,
-          isRaised: fallbackRaised
-        }
-      }).catch(() => {});
-
-      if (fallbackRaised) {
-        playHandRaiseChime();
-        setUserNotice('Hand raised! Faculty notified.');
-      } else {
-        setUserNotice('Hand lowered.');
-      }
+    setIsHandRaised(nextRaised);
+    if (nextRaised) {
+      playHandRaiseChime();
+      setUserNotice('Hand raised! Faculty has been notified with audio alert.');
+      setRaisedHands(prev => {
+        if (prev.some(h => (h.studentId?._id || h.studentId)?.toString() === sId)) return prev;
+        return [...prev, { studentId: sId, studentName: user.name, raisedAt: new Date() }];
+      });
+    } else {
+      setUserNotice('Hand lowered.');
+      setRaisedHands(prev => prev.filter(h => (h.studentId?._id || h.studentId)?.toString() !== sId));
     }
+
+    // Direct signal broadcast for instant notification
+    api.sendOnlineClassSignal(classId, {
+      type: 'hand-raised',
+      payload: {
+        studentId: sId,
+        studentName: user.name,
+        isRaised: nextRaised
+      }
+    }).catch(() => {});
+
+    // Persist in DB in background
+    api.toggleOnlineClassRaiseHand(classId)
+      .then(res => {
+        if (res.raisedHands) setRaisedHands(res.raisedHands);
+      })
+      .catch(err => {
+        console.warn('Hand raise DB sync warning:', err);
+      });
   };
 
-  const lowerStudentHand = async (studentId) => {
-    try {
-      const res = await api.lowerOnlineClassHand(classId, studentId);
-      if (res.raisedHands) setRaisedHands(res.raisedHands);
+  const lowerStudentHand = (studentId) => {
+    const sId = studentId.toString();
+    setRaisedHands(prev => prev.filter(h => (h.studentId?._id || h.studentId)?.toString() !== sId));
 
-      // Broadcast lower-hand event
-      api.sendOnlineClassSignal(classId, {
-        type: 'hand-raised',
-        payload: {
-          studentId: studentId.toString(),
-          isRaised: false
-        }
-      }).catch(() => {});
-    } catch (err) {
-      console.error('Failed to lower hand:', err);
-    }
+    api.sendOnlineClassSignal(classId, {
+      type: 'hand-raised',
+      payload: {
+        studentId: sId,
+        isRaised: false
+      }
+    }).catch(() => {});
+
+    api.lowerOnlineClassHand(classId, studentId)
+      .then(res => {
+        if (res.raisedHands) setRaisedHands(res.raisedHands);
+      })
+      .catch(err => {
+        console.error('Failed to lower hand:', err);
+      });
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1220,7 +1488,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     >
       
       {/* ── Top Bar: Class info, Live badge, 80% Attendance progress ─────────── */}
-      <div className="shrink-0 h-16 bg-[#040d1a]/95 backdrop-blur-md border-b border-[#133966] px-3 sm:px-6 flex items-center justify-between gap-2 z-20">
+      <div className="shrink-0 min-h-[3.5rem] h-auto py-1.5 bg-[#040d1a]/95 backdrop-blur-md border-b border-[#133966] px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 z-20">
         
         {/* Left: Class details */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -1564,7 +1832,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           )}
 
           {/* ── FLOATING SELF-PREVIEW WINDOW (Picture-in-Picture at Right Bottom for BOTH) ─── */}
-          <div className="absolute bottom-4 right-4 z-30 w-36 sm:w-48 h-24 sm:h-32 rounded-2xl border-2 border-[#00C49F] overflow-hidden shadow-2xl bg-[#071b34]/95 backdrop-blur-md group transition-all hover:scale-105">
+          <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-30 w-28 h-20 sm:w-48 sm:h-32 rounded-2xl border-2 border-[#00C49F] overflow-hidden shadow-2xl bg-[#071b34]/95 backdrop-blur-md group transition-all hover:scale-105">
             {isVideoOn ? (
               <video
                 ref={(el) => {
@@ -1771,7 +2039,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       </div>
 
       {/* ── Bottom Control Dock: All Buttons & Interactive Functions ─────────── */}
-      <div className="shrink-0 h-18 sm:h-20 bg-[#040d1a] border-t border-[#133966] px-3 sm:px-6 flex items-center justify-between gap-2 z-20">
+      <div className="shrink-0 h-16 sm:h-20 bg-[#040d1a] border-t border-[#133966] px-2 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2 z-20">
         
         {/* Left: Division & Live Status indicator */}
         <div className="hidden lg:flex items-center gap-2 text-xs text-slate-400 font-mono">
@@ -1780,12 +2048,12 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         </div>
 
         {/* Center: Essential Controls */}
-        <div className="flex items-center gap-2 sm:gap-3 mx-auto">
+        <div className="flex items-center gap-1.5 sm:gap-3 mx-auto">
           
           {/* Mic Toggle Button */}
           <button
             onClick={toggleMic}
-            className={`p-2.5 sm:p-3 rounded-2xl border transition-all ${
+            className={`p-2.5 sm:p-3 rounded-2xl border transition-all active:scale-95 touch-manipulation cursor-pointer ${
               isMicOn
                 ? 'bg-[#071b34] hover:bg-[#0b2444] border-[#133966] text-white hover:border-[#00C49F]'
                 : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-500/40 text-rose-400'
@@ -1798,7 +2066,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           {/* Camera Toggle Button */}
           <button
             onClick={toggleCamera}
-            className={`p-2.5 sm:p-3 rounded-2xl border transition-all ${
+            className={`p-2.5 sm:p-3 rounded-2xl border transition-all active:scale-95 touch-manipulation cursor-pointer ${
               isVideoOn
                 ? 'bg-[#071b34] hover:bg-[#0b2444] border-[#133966] text-white hover:border-[#00C49F]'
                 : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-500/40 text-rose-400'
@@ -1812,7 +2080,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           {isTeacher && (
             <button
               onClick={toggleScreenShare}
-              className={`p-2.5 sm:p-3 rounded-2xl border transition-all ${
+              className={`p-2.5 sm:p-3 rounded-2xl border transition-all active:scale-95 touch-manipulation cursor-pointer ${
                 isScreenSharing
                   ? 'bg-cyan-500 text-slate-950 font-bold border-cyan-400 shadow-lg shadow-cyan-500/20'
                   : 'bg-[#071b34] hover:bg-[#0b2444] border-[#133966] text-white hover:border-[#00C49F]'
@@ -1827,7 +2095,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           {!isTeacher && (
             <button
               onClick={toggleRaiseHand}
-              className={`relative p-2.5 sm:p-3 rounded-2xl border transition-all ${
+              className={`relative p-2.5 sm:p-3 rounded-2xl border transition-all active:scale-95 touch-manipulation cursor-pointer ${
                 isHandRaised
                   ? 'bg-amber-500 text-slate-950 font-bold border-amber-400 scale-105 shadow-lg shadow-amber-500/20'
                   : 'bg-[#071b34] hover:bg-[#0b2444] border-[#133966] text-white hover:border-amber-400'
@@ -1844,7 +2112,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
               setActivePanel(prev => prev === 'chat' ? 'none' : 'chat');
               setUnreadChatCount(0);
             }}
-            className={`relative p-2.5 sm:p-3 rounded-2xl border transition-all ${
+            className={`relative p-2.5 sm:p-3 rounded-2xl border transition-all active:scale-95 touch-manipulation cursor-pointer ${
               activePanel === 'chat'
                 ? 'bg-[#00a896]/20 border-[#00C49F] text-[#00C49F]'
                 : 'bg-[#071b34] hover:bg-[#0b2444] border-[#133966] text-white hover:border-[#00C49F]'
@@ -1862,7 +2130,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           {/* Participants Panel Toggle (Shows raised hands counter badge to teacher) */}
           <button
             onClick={() => setActivePanel(prev => prev === 'participants' ? 'none' : 'participants')}
-            className={`relative p-2.5 sm:p-3 rounded-2xl border transition-all ${
+            className={`relative p-2.5 sm:p-3 rounded-2xl border transition-all active:scale-95 touch-manipulation cursor-pointer ${
               activePanel === 'participants'
                 ? 'bg-[#00a896]/20 border-[#00C49F] text-[#00C49F]'
                 : 'bg-[#071b34] hover:bg-[#0b2444] border-[#133966] text-white hover:border-[#00C49F]'
@@ -1884,7 +2152,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           {isTeacher ? (
             <button
               onClick={() => setShowEndModal(true)}
-              className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1.5 sm:gap-2 shadow-lg shadow-rose-600/30 transition-all hover:scale-105"
+              className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1.5 sm:gap-2 shadow-lg shadow-rose-600/30 transition-all hover:scale-105 active:scale-95 touch-manipulation cursor-pointer"
             >
               <PhoneOff className="w-4 h-4" />
               <span className="hidden sm:inline">End Class & Record Attendance</span>
@@ -1893,7 +2161,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           ) : (
             <button
               onClick={handleStudentLeave}
-              className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-bold text-xs flex items-center gap-1.5 sm:gap-2 transition-all"
+              className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-bold text-xs flex items-center gap-1.5 sm:gap-2 transition-all active:scale-95 touch-manipulation cursor-pointer"
             >
               <PhoneOff className="w-4 h-4" />
               <span className="hidden sm:inline">Leave Class</span>
