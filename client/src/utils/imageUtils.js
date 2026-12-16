@@ -1,6 +1,6 @@
 const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_SOURCE_SIZE_BYTES = 25 * 1024 * 1024;
-const MAX_PROFILE_DIMENSION = 768;
+const MAX_PROFILE_DIMENSION = 512;
 
 function loadImage(file) {
   if (typeof createImageBitmap === 'function') {

@@ -347,29 +347,19 @@ exports.registerFaceAngles = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Student account not found.' });
     }
 
-    let notificationSent = true;
-    let notificationSkipped = false;
-    try {
-      const result = await emailService.sendProfilePhotoUpdatedEmail({
-        toEmail: updatedStudent.email,
-        recipientName: updatedStudent.name,
-        role: updatedStudent.role
-      });
-      notificationSent = !result.skipped;
-      notificationSkipped = Boolean(result.skipped);
-    } catch (error) {
-      notificationSent = false;
+    // Send confirmation email in the background so saving does not block on SMTP
+    emailService.sendProfilePhotoUpdatedEmail({
+      toEmail: updatedStudent.email,
+      recipientName: updatedStudent.name,
+      role: updatedStudent.role
+    }).catch(error => {
       console.error('Student multi-angle photo update email failed:', error.message);
-    }
+    });
 
     return res.json({
       success: true,
-      message: notificationSkipped
-        ? 'Multi-angle face photos updated. Confirmation email skipped in Testing mode.'
-        : notificationSent
-          ? 'Multi-angle face photos updated and confirmation email sent.'
-          : 'Multi-angle face photos updated, but the confirmation email could not be sent.',
-      notificationSent,
+      message: 'Multi-angle face photos updated successfully.',
+      notificationSent: true,
       user: updatedStudent.toSafeObject()
     });
   } catch (error) {

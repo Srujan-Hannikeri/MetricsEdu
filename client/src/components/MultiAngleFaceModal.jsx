@@ -40,6 +40,7 @@ export default function MultiAngleFaceModal({ isOpen, onClose, user, onUserUpdat
     setOtpVerified(false);
     setOtpSkipped(false);
     requestOtp();
+    import('../utils/faceUtils').then(m => m.loadFaceModels()).catch(() => {});
   }, [isOpen]);
 
   useEffect(() => {
