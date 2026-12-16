@@ -49,6 +49,10 @@ const onlineClassSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
+  lastTeacherHeartbeatAt: {
+    type: Date,
+    default: Date.now
+  },
   endedAt: {
     type: Date
   },

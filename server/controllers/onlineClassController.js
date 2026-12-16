@@ -214,6 +214,7 @@ exports.startClass = async (req, res) => {
       timeSlot: timeSlot || 'Online Live Session',
       status: 'live',
       startedAt: new Date(),
+      lastTeacherHeartbeatAt: new Date(),
       participants: [],
       chatMessages: [{
         senderId: teacherId,
@@ -244,17 +245,23 @@ exports.startClass = async (req, res) => {
 exports.getActiveClasses = async (req, res) => {
   try {
     const user = req.user;
-    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    const staleCutoff = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes without teacher heartbeat
 
-    // Automatically close stale/abandoned live sessions older than 3 hours
+    // Automatically close stale/abandoned live sessions where teacher is no longer active
     await OnlineClass.updateMany(
-      { status: { $in: ['live', 'active'] }, startedAt: { $lt: threeHoursAgo } },
+      {
+        status: { $in: ['live', 'active'] },
+        $or: [
+          { lastTeacherHeartbeatAt: { $lt: staleCutoff } },
+          { lastTeacherHeartbeatAt: { $exists: false }, startedAt: { $lt: staleCutoff } },
+          { lastTeacherHeartbeatAt: null, startedAt: { $lt: staleCutoff } }
+        ]
+      },
       { $set: { status: 'ended', endedAt: new Date() } }
     );
 
     const filter = {
-      status: { $in: ['live', 'active'] },
-      startedAt: { $gte: threeHoursAgo }
+      status: { $in: ['live', 'active'] }
     };
 
     if (user.role === 'student') {
@@ -332,8 +339,10 @@ exports.joinClass = async (req, res) => {
       return res.status(400).json({ success: false, message: 'This online class has already ended.' });
     }
 
-    // If student, register or update participant record
-    if (user.role === 'student') {
+    if (user.role === 'teacher') {
+      onlineClass.lastTeacherHeartbeatAt = new Date();
+      await onlineClass.save();
+    } else if (user.role === 'student') {
       const existingIdx = onlineClass.participants.findIndex(
         p => p.student?.toString() === user._id.toString()
       );
@@ -379,32 +388,37 @@ exports.leaveClass = async (req, res) => {
     const { classId } = req.params;
     const user = req.user;
 
-    const onlineClass = await OnlineClass.findById(classId);
+    const onlineClass = await OnlineClass.findById(classId).select('participants').lean();
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
 
     if (user.role === 'student') {
       const now = new Date();
-      const p = onlineClass.participants.find(
+      const p = (onlineClass.participants || []).find(
         part => part.student?.toString() === user._id.toString()
       );
       if (p) {
         const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
         const deltaSeconds = Math.min(20, Math.max(0, (now - lastSeen) / 1000));
-        p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
-        p.lastSeenAt = now;
-        p.isActive = false;
-        p.leftAt = now;
-      }
-
-      if (onlineClass.raisedHands && onlineClass.raisedHands.length > 0) {
-        onlineClass.raisedHands = onlineClass.raisedHands.filter(
-          rh => (rh.studentId?._id || rh.studentId)?.toString() !== user._id.toString()
+        await OnlineClass.updateOne(
+          { _id: classId, 'participants.student': user._id },
+          {
+            $inc: { 'participants.$.totalSecondsAttended': deltaSeconds },
+            $set: {
+              'participants.$.lastSeenAt': now,
+              'participants.$.isActive': false,
+              'participants.$.leftAt': now
+            },
+            $pull: { raisedHands: { studentId: user._id } }
+          }
+        );
+      } else {
+        await OnlineClass.updateOne(
+          { _id: classId },
+          { $pull: { raisedHands: { studentId: user._id } } }
         );
       }
-
-      await onlineClass.save();
 
       await pushSignal(classId, {
         from: user._id.toString(),
@@ -548,7 +562,7 @@ exports.heartbeat = async (req, res) => {
     const { classId } = req.params;
     const user = req.user;
 
-    const onlineClass = await OnlineClass.findById(classId);
+    const onlineClass = await OnlineClass.findById(classId).lean();
     if (!onlineClass) {
       return res.status(404).json({ success: false, message: 'Online class not found.' });
     }
@@ -568,14 +582,20 @@ exports.heartbeat = async (req, res) => {
     const classElapsedSeconds = Math.max(0.001, (now - new Date(onlineClass.startedAt)) / 1000);
 
     let studentStats = null;
+    let updatedParticipants = onlineClass.participants || [];
 
-    if (user.role === 'student') {
-      let p = onlineClass.participants.find(
+    if (user.role === 'teacher') {
+      await OnlineClass.updateOne(
+        { _id: classId },
+        { $set: { lastTeacherHeartbeatAt: now } }
+      );
+    } else if (user.role === 'student') {
+      const existing = updatedParticipants.find(
         part => part.student?.toString() === user._id.toString()
       );
 
-      if (!p) {
-        onlineClass.participants.push({
+      if (!existing) {
+        const newEntry = {
           student: user._id,
           name: user.name,
           usn: user.usn || user.rollNo || user.email,
@@ -586,35 +606,58 @@ exports.heartbeat = async (req, res) => {
           attendedEightyPercent: false,
           isActive: true,
           leftAt: null
-        });
-        p = onlineClass.participants[onlineClass.participants.length - 1];
+        };
+        await OnlineClass.updateOne(
+          { _id: classId, 'participants.student': { $ne: user._id } },
+          { $push: { participants: newEntry } }
+        );
+        updatedParticipants = [...updatedParticipants, newEntry];
+        studentStats = {
+          totalSecondsAttended: 0,
+          attendancePercentage: 0,
+          attendedEightyPercent: false,
+          classElapsedSeconds
+        };
       } else {
-        const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
+        const lastSeen = existing.lastSeenAt ? new Date(existing.lastSeenAt) : now;
         const deltaSeconds = Math.min(20, Math.max(0, (now - lastSeen) / 1000));
-        p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
-        p.lastSeenAt = now;
-        p.isActive = true;
-        p.leftAt = null;
+        const nextTotalSeconds = (existing.totalSecondsAttended || 0) + deltaSeconds;
+        const attendanceRatio = nextTotalSeconds / classElapsedSeconds;
+        const percentage = Math.min(100, Math.floor(attendanceRatio * 100));
+        const attendedEighty = attendanceRatio >= 0.8;
+
+        await OnlineClass.updateOne(
+          { _id: classId, 'participants.student': user._id },
+          {
+            $inc: { 'participants.$.totalSecondsAttended': deltaSeconds },
+            $set: {
+              'participants.$.lastSeenAt': now,
+              'participants.$.isActive': true,
+              'participants.$.leftAt': null,
+              'participants.$.attendancePercentage': percentage,
+              'participants.$.attendedEightyPercent': attendedEighty
+            }
+          }
+        );
+
+        existing.totalSecondsAttended = nextTotalSeconds;
+        existing.lastSeenAt = now;
+        existing.isActive = true;
+        existing.leftAt = null;
+        existing.attendancePercentage = percentage;
+        existing.attendedEightyPercent = attendedEighty;
+
+        studentStats = {
+          totalSecondsAttended: nextTotalSeconds,
+          attendancePercentage: percentage,
+          attendedEightyPercent: attendedEighty,
+          classElapsedSeconds
+        };
       }
-
-      // Calculate live attendance percentage
-      const attendanceRatio = p.totalSecondsAttended / classElapsedSeconds;
-      const percentage = Math.min(100, Math.floor(attendanceRatio * 100));
-      p.attendancePercentage = percentage;
-      p.attendedEightyPercent = attendanceRatio >= 0.8;
-
-      studentStats = {
-        totalSecondsAttended: p.totalSecondsAttended,
-        attendancePercentage: p.attendancePercentage,
-        attendedEightyPercent: p.attendedEightyPercent,
-        classElapsedSeconds
-      };
-
-      await onlineClass.save();
     }
 
     // Filter to currently active participants (seen within last 25s and not explicitly left)
-    const activeParticipants = (onlineClass.participants || []).filter(part => {
+    const activeParticipants = updatedParticipants.filter(part => {
       if (part.isActive === false) return false;
       const lastSeenMs = part.lastSeenAt ? new Date(part.lastSeenAt).getTime() : 0;
       return (now.getTime() - lastSeenMs) <= 25000;
