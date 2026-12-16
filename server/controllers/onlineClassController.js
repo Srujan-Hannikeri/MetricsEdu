@@ -1,4 +1,5 @@
 const OnlineClass = require('../models/OnlineClass');
+const OnlineClassSignal = require('../models/OnlineClassSignal');
 const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const User = require('../models/User');
@@ -8,11 +9,55 @@ const {
   normalizeInstitutionType
 } = require('../config/institutions');
 
-// In-memory signaling cache for WebRTC offers, answers, and ice candidates
+// In-memory signaling cache for WebRTC offers, answers, and ice candidates (local single-process)
 // Format: classId -> [ { id, seq, from, to, type, data, timestamp } ]
 const signalQueues = new Map();
 const MAX_QUEUE_AGE_MS = 90 * 1000; // 90 seconds signal retention
 let signalSequenceCounter = 1;
+const IS_SERVERLESS = Boolean(process.env.VERCEL);
+
+async function pushSignal(classId, { from, fromName, to = 'all', type, payload }) {
+  const now = Date.now();
+  const seq = IS_SERVERLESS
+    ? now * 1000 + (++signalSequenceCounter % 1000)
+    : ++signalSequenceCounter;
+  const id = `${now}_${Math.random().toString(36).substring(2, 9)}`;
+
+  const signalMsg = {
+    id,
+    seq,
+    from,
+    fromName,
+    to: to || 'all',
+    type,
+    payload,
+    timestamp: now
+  };
+
+  if (IS_SERVERLESS) {
+    await OnlineClassSignal.create({
+      classId,
+      seq,
+      from,
+      fromName,
+      to: signalMsg.to,
+      type,
+      payload,
+      timestamp: now
+    });
+    return signalMsg;
+  }
+
+  if (!signalQueues.has(classId)) {
+    signalQueues.set(classId, []);
+  }
+  const queue = signalQueues.get(classId);
+  queue.push(signalMsg);
+  if (queue.length > 300) {
+    queue.splice(0, queue.length - 300);
+  }
+  return signalMsg;
+}
 
 // In-memory access cache to avoid hitting MongoDB on every signal poll/send
 // Format: `${classId}:${userId}` -> { allowed, expiresAt }
@@ -317,28 +362,13 @@ exports.sendSignal = async (req, res) => {
       return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
     }
 
-    if (!signalQueues.has(classId)) {
-      signalQueues.set(classId, []);
-    }
-
-    const queue = signalQueues.get(classId);
-    const signalMsg = {
-      id: `${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-      seq: ++signalSequenceCounter,
+    const signalMsg = await pushSignal(classId, {
       from,
       fromName,
       to: to || 'all',
-      type, // 'offer' | 'answer' | 'ice-candidate' | 'user-joined' | 'user-left' | 'screen-share' | 'remote-control' | 'hand-raised'
-      payload,
-      timestamp: Date.now()
-    };
-
-    queue.push(signalMsg);
-
-    // Keep max 300 signals per class
-    if (queue.length > 300) {
-      queue.splice(0, queue.length - 300);
-    }
+      type,
+      payload
+    });
 
     return res.json({ success: true, signalId: signalMsg.id, seq: signalMsg.seq });
   } catch (err) {
@@ -363,6 +393,46 @@ exports.getSignals = async (req, res) => {
     }
     if (!access.allowed) {
       return res.status(403).json({ success: false, message: 'This class is not available to your division and semester.' });
+    }
+
+    if (IS_SERVERLESS) {
+      const query = {
+        classId,
+        from: { $ne: userId },
+        to: { $in: ['all', userId] }
+      };
+      if (sinceSeq > 0) {
+        query.seq = { $gt: sinceSeq };
+      } else if (since > 0) {
+        query.timestamp = { $gt: since };
+      }
+
+      const docs = await OnlineClassSignal.find(query)
+        .sort({ seq: 1 })
+        .limit(100)
+        .lean();
+
+      const signals = docs.map(d => ({
+        id: d._id.toString(),
+        seq: d.seq,
+        from: d.from,
+        fromName: d.fromName,
+        to: d.to,
+        type: d.type,
+        payload: d.payload,
+        timestamp: d.timestamp
+      }));
+
+      const latestSeq = signals.length > 0
+        ? signals[signals.length - 1].seq
+        : sinceSeq;
+
+      return res.json({
+        success: true,
+        signals,
+        latestSeq,
+        serverTime: Date.now()
+      });
     }
 
     const queue = signalQueues.get(classId) || [];
@@ -508,16 +578,12 @@ exports.sendChatMessage = async (req, res) => {
     await onlineClass.save();
 
     // Broadcast chat signal to all peers
-    if (!signalQueues.has(classId)) signalQueues.set(classId, []);
-    signalQueues.get(classId).push({
-      id: `${Date.now()}_chat`,
-      seq: ++signalSequenceCounter,
+    await pushSignal(classId, {
       from: req.user._id.toString(),
       fromName: req.user.name,
       to: 'all',
       type: 'chat-message',
-      payload: chatMsg,
-      timestamp: Date.now()
+      payload: chatMsg
     });
 
     return res.json({ success: true, chatMessage: chatMsg });
@@ -568,10 +634,7 @@ exports.toggleRaiseHand = async (req, res) => {
     await onlineClass.save();
 
     // Broadcast raise-hand signal to everyone in class
-    if (!signalQueues.has(classId)) signalQueues.set(classId, []);
-    signalQueues.get(classId).push({
-      id: `${Date.now()}_hand`,
-      seq: ++signalSequenceCounter,
+    await pushSignal(classId, {
       from: user._id.toString(),
       fromName: user.name,
       to: 'all',
@@ -580,8 +643,7 @@ exports.toggleRaiseHand = async (req, res) => {
         studentId: targetStudentId.toString(),
         studentName: user.name,
         isRaised
-      },
-      timestamp: Date.now()
+      }
     });
 
     return res.json({
@@ -618,10 +680,7 @@ exports.lowerHand = async (req, res) => {
     await onlineClass.save();
 
     // Broadcast lower-hand signal to all participants
-    if (!signalQueues.has(classId)) signalQueues.set(classId, []);
-    signalQueues.get(classId).push({
-      id: `${Date.now()}_lower`,
-      seq: ++signalSequenceCounter,
+    await pushSignal(classId, {
       from: req.user._id.toString(),
       fromName: req.user.name,
       to: 'all',
@@ -629,8 +688,7 @@ exports.lowerHand = async (req, res) => {
       payload: {
         studentId: studentId.toString(),
         isRaised: false
-      },
-      timestamp: Date.now()
+      }
     });
 
     return res.json({ success: true, raisedHands: onlineClass.raisedHands });
@@ -798,10 +856,7 @@ exports.endClass = async (req, res) => {
     }
 
     // Broadcast end-class signal so students exit gracefully
-    if (!signalQueues.has(classId)) signalQueues.set(classId, []);
-    signalQueues.get(classId).push({
-      id: `${Date.now()}_ended`,
-      seq: ++signalSequenceCounter,
+    await pushSignal(classId, {
       from: teacherId.toString(),
       fromName: req.user.name,
       to: 'all',
@@ -811,8 +866,7 @@ exports.endClass = async (req, res) => {
         totalPresent,
         totalAbsent,
         attendanceSessionId: attendanceSession._id
-      },
-      timestamp: Date.now()
+      }
     });
 
     return res.json({

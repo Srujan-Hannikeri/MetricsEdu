@@ -123,7 +123,7 @@ export async function request(endpoint, options = {}) {
   const token = getToken();
   if (token) touchActivity();
   const method = (options.method || 'GET').toUpperCase();
-  const isGet = method === 'GET' && !endpoint.startsWith('/auth/me');
+  const isGet = method === 'GET' && !endpoint.startsWith('/auth/me') && !endpoint.startsWith('/online-class/');
 
   // Invalidate GET cache on any write mutation
   if (method !== 'GET') {
