@@ -22,6 +22,9 @@ router.post('/session/:classId/end', requireAuth, isTeacher, onlineClassControll
 router.post('/:classId/join', requireAuth, onlineClassController.joinClass);
 router.post('/session/:classId/join', requireAuth, onlineClassController.joinClass);
 
+router.post('/:classId/leave', requireAuth, onlineClassController.leaveClass);
+router.post('/session/:classId/leave', requireAuth, onlineClassController.leaveClass);
+
 router.post('/:classId/heartbeat', requireAuth, onlineClassController.heartbeat);
 router.post('/session/:classId/heartbeat', requireAuth, onlineClassController.heartbeat);
 

@@ -459,6 +459,7 @@ export const api = {
   },
   getOnlineClassById: (sessionId) => request(`/online-class/session/${sessionId}`),
   joinOnlineClass: (sessionId) => request(`/online-class/session/${sessionId}/join`, { method: 'POST' }),
+  leaveOnlineClass: (sessionId) => request(`/online-class/session/${sessionId}/leave`, { method: 'POST' }),
   pingOnlineClassHeartbeat: (sessionId, deltaSeconds = 5) =>
     request(`/online-class/session/${sessionId}/heartbeat`, { method: 'POST', body: JSON.stringify({ deltaSeconds }) }),
   sendOnlineClassSignal: (sessionId, payload) =>

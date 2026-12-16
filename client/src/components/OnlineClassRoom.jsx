@@ -4,7 +4,7 @@ import {
   Users, PhoneOff, Maximize2, Minimize2, CheckCircle2, AlertTriangle,
   Clock, ShieldCheck, Send, X, Radio, ChevronRight
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, getToken } from '../services/api';
 
 const RTC_CONFIG = {
   iceServers: [
@@ -80,6 +80,7 @@ function RemoteVideoTile({
     }
 
     const attemptPlay = () => {
+      if (!videoEl || videoEl.ended) return;
       const playPromise = videoEl.play();
       if (playPromise !== undefined) {
         playPromise.catch(err => {
@@ -93,15 +94,23 @@ function RemoteVideoTile({
 
     attemptPlay();
 
-    // On mobile browsers, remote tracks often arrive muted until first RTP packet
+    // Recover automatically if mobile browser pauses or track unmutes after network hiccup
     const stream = remote.stream;
     const handleTrackChange = () => attemptPlay();
+    const handlePause = () => {
+      if (!isVideoOff && videoEl.srcObject) {
+        setTimeout(attemptPlay, 150);
+      }
+    };
+
     stream.addEventListener('addtrack', handleTrackChange);
+    videoEl.addEventListener('pause', handlePause);
     const tracks = stream.getTracks();
     tracks.forEach(t => t.addEventListener('unmute', handleTrackChange));
 
     return () => {
       stream.removeEventListener('addtrack', handleTrackChange);
+      videoEl.removeEventListener('pause', handlePause);
       tracks.forEach(t => t.removeEventListener('unmute', handleTrackChange));
     };
   }, [remote?.stream, remote?.version, isVideoOff]);
@@ -385,7 +394,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         setClassInfo(info);
         setChatMessages(info?.chatMessages || []);
         setRaisedHands(info?.raisedHands || []);
-        setParticipantsList(info?.participants || []);
+        setParticipantsList((info?.participants || []).filter(p => p.isActive !== false));
         setLoading(false);
 
         // Start heartbeat and sequential signal polling immediately
@@ -428,8 +437,30 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
     init();
 
+    // Notify server if student closes tab/browser directly
+    const handleBeforeUnload = () => {
+      if (!isTeacher) {
+        const token = getToken();
+        if (token) {
+          fetch(`/api/online-class/session/${classId}/leave`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: '{}',
+            keepalive: true
+          }).catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handleBeforeUnload);
+
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handleBeforeUnload);
       cleanup();
     };
   }, [classId]);
@@ -515,9 +546,14 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     }
 
     try {
-      // Mobile-friendly constraints with front camera preference
+      // Mobile-friendly constraints that keep framerate smooth and avoid decoder/TURN stalls
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        video: {
+          facingMode: 'user',
+          width: { ideal: 480, max: 640 },
+          height: { ideal: 360, max: 480 },
+          frameRate: { ideal: 20, max: 24 }
+        },
         audio: { echoCancellation: true, noiseSuppression: true }
       });
       if (!mountedRef.current) {
@@ -586,6 +622,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     if (audioTrack) {
       const next = !audioTrack.enabled;
       audioTrack.enabled = next;
+      isMicOnRef.current = next;
       setIsMicOn(next);
       if (!isTeacher) {
         api.sendOnlineClassSignal(classId, {
@@ -604,8 +641,9 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       } else {
         localStreamRef.current.addTrack(track);
       }
+      isMicOnRef.current = true;
       setIsMicOn(true);
-      await attachTracksAndRenegotiate(localStreamRef.current);
+      attachTracksAndRenegotiate(localStreamRef.current);
     } catch (e) {
       setUserNotice('Microphone permission denied or unavailable.');
     }
@@ -617,6 +655,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
     if (videoTrack) {
       const next = !videoTrack.enabled;
       videoTrack.enabled = next;
+      isVideoOnRef.current = next;
       setIsVideoOn(next);
       if (!isTeacher) {
         api.sendOnlineClassSignal(classId, {
@@ -636,53 +675,61 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         localStreamRef.current.addTrack(track);
         setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
       }
+      isVideoOnRef.current = true;
       setIsVideoOn(true);
-      await attachTracksAndRenegotiate(localStreamRef.current);
+      attachTracksAndRenegotiate(localStreamRef.current);
     } catch (e) {
       setUserNotice('Camera permission denied or unavailable.');
     }
   };
 
-  // Stop Screen Share (safe to call from onended without stale closures)
+  // Stop Screen Share (instant parallel track restore)
   const stopScreenShare = async () => {
     if (!isScreenSharingRef.current && !screenStreamRef.current) return;
 
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(t => t.stop());
-      screenStreamRef.current = null;
-    }
+    const oldScreen = screenStreamRef.current;
+    screenStreamRef.current = null;
     setScreenStream(null);
     isScreenSharingRef.current = false;
     setIsScreenSharing(false);
     setTeacherViewMode('grid');
 
-    // Replace track on existing peer connections with camera
-    const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
-    for (const [peerId, pc] of peerConnectionsRef.current.entries()) {
-      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
-      if (sender) {
-        sender.replaceTrack(camTrack).catch(() => {});
-      } else if (camTrack && localStreamRef.current) {
-        try {
-          pc.addTrack(camTrack, localStreamRef.current);
-          initiateCallToPeer(peerId, undefined, 'student', { force: true });
-        } catch (e) {}
-      }
+    if (oldScreen) {
+      oldScreen.getTracks().forEach(t => t.stop());
     }
 
-    // Broadcast screen share stopped to students
+    // Broadcast screen share stopped immediately
     api.sendOnlineClassSignal(classId, {
       type: 'screen-share-status',
       payload: { isSharing: false, by: user.name }
     }).catch(() => {});
+
+    // Restore camera track across all peer connections in parallel
+    const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+    await Promise.all(
+      Array.from(peerConnectionsRef.current.entries()).map(async ([peerId, pc]) => {
+        if (pc.connectionState === 'closed') return;
+        const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video') ||
+          pc.getTransceivers?.().find(t => t.receiver?.track?.kind === 'video')?.sender;
+        if (sender) {
+          await sender.replaceTrack(camTrack).catch(() => {});
+          applySenderBitrate(pc, false);
+        } else if (camTrack && localStreamRef.current) {
+          try {
+            pc.addTrack(camTrack, localStreamRef.current);
+            initiateCallToPeer(peerId, undefined, 'student', { force: true });
+          } catch (e) {}
+        }
+      })
+    );
   };
 
-  // Toggle Screen Sharing (TEACHER ONLY)
+  // Toggle Screen Sharing (TEACHER ONLY - parallel track swap for instant start)
   const toggleScreenShare = async () => {
     if (!isTeacher) return;
 
     if (isScreenSharingRef.current) {
-      await stopScreenShare();
+      stopScreenShare();
       return;
     }
 
@@ -695,16 +742,20 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       let screen;
       try {
         screen = await navigator.mediaDevices.getDisplayMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 30 } },
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 24 } },
           audio: false
         });
-      } catch {
+      } catch (constraintErr) {
+        // Do not reopen picker if user explicitly cancelled or denied permission
+        if (constraintErr?.name === 'NotAllowedError' || constraintErr?.name === 'AbortError') {
+          return;
+        }
         screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
       }
 
       screenStreamRef.current = screen;
-      setScreenStream(screen);
       isScreenSharingRef.current = true;
+      setScreenStream(screen);
       setIsScreenSharing(true);
 
       const screenTrack = screen.getVideoTracks()[0];
@@ -712,36 +763,41 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         stopScreenShare();
       };
 
-      // Replace video track in peer connections with screen track (or add & renegotiate)
-      for (const [peerId, pc] of peerConnectionsRef.current.entries()) {
-        const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
-        const videoTransceiver = transceivers.find(
-          t => (t.sender?.track?.kind === 'video') || (t.receiver?.track?.kind === 'video')
-        );
-        if (videoTransceiver && videoTransceiver.sender) {
-          await videoTransceiver.sender.replaceTrack(screenTrack).catch(() => {});
-          if (videoTransceiver.direction === 'recvonly') {
-            videoTransceiver.direction = 'sendrecv';
-            initiateCallToPeer(peerId, undefined, 'student', { force: true });
-          }
-        } else {
-          const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
-          if (sender) {
-            await sender.replaceTrack(screenTrack).catch(() => {});
-          } else {
-            try {
-              pc.addTrack(screenTrack, screen);
-              initiateCallToPeer(peerId, undefined, 'student', { force: true });
-            } catch (e) {}
-          }
-        }
-      }
-
-      // Broadcast screen share active to students
+      // Broadcast screen share active immediately
       api.sendOnlineClassSignal(classId, {
         type: 'screen-share-status',
         payload: { isSharing: true, by: user.name }
       }).catch(() => {});
+
+      // Replace video track in all peer connections in parallel
+      await Promise.all(
+        Array.from(peerConnectionsRef.current.entries()).map(async ([peerId, pc]) => {
+          if (pc.connectionState === 'closed') return;
+          const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
+          const videoTransceiver = transceivers.find(
+            t => (t.sender?.track?.kind === 'video') || (t.receiver?.track?.kind === 'video')
+          );
+          if (videoTransceiver && videoTransceiver.sender) {
+            await videoTransceiver.sender.replaceTrack(screenTrack).catch(() => {});
+            applySenderBitrate(pc, true);
+            if (videoTransceiver.direction === 'recvonly') {
+              videoTransceiver.direction = 'sendrecv';
+              initiateCallToPeer(peerId, undefined, 'student', { force: true });
+            }
+          } else {
+            const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+            if (sender) {
+              await sender.replaceTrack(screenTrack).catch(() => {});
+              applySenderBitrate(pc, true);
+            } else {
+              try {
+                pc.addTrack(screenTrack, screen);
+                initiateCallToPeer(peerId, undefined, 'student', { force: true });
+              } catch (e) {}
+            }
+          }
+        })
+      );
     } catch (err) {
       console.warn('Screen share cancelled or failed:', err);
     }
@@ -762,6 +818,22 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       }
       iceCandidateQueueRef.current.delete(peerId);
     }
+  };
+
+  // Cap video bitrate and prioritize smooth framerate so video doesn't freeze on mobile/TURN
+  const applySenderBitrate = async (pc, isScreen = false) => {
+    try {
+      const videoSender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (!videoSender || !videoSender.getParameters) return;
+      const params = videoSender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = isScreen ? 1200000 : (isTeacher ? 600000 : 350000);
+      params.encodings[0].maxFramerate = isScreen ? 20 : 24;
+      params.degradationPreference = isScreen ? 'maintain-resolution' : 'maintain-framerate';
+      await videoSender.setParameters(params).catch(() => {});
+    } catch (e) {}
   };
 
   const getOrCreatePeerConnection = (peerId, peerName, peerRole) => {
@@ -795,7 +867,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       });
     }
 
-    // Handle incoming remote stream tracks
+    // Handle incoming remote stream tracks without resetting existing stream unnecessarily
     pc.ontrack = (event) => {
       let stream = event.streams && event.streams[0];
       if (!stream) {
@@ -809,12 +881,16 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         const existing = prev[peerId]?.stream;
         let finalStream = stream;
         if (existing) {
-          // Keep active tracks of other kinds and replace ended/duplicate tracks of the same kind
-          const keptTracks = existing.getTracks().filter(
-            t => t.readyState !== 'ended' && t.id !== event.track?.id && t.kind !== event.track?.kind
-          );
-          if (event.track) keptTracks.push(event.track);
-          finalStream = new MediaStream(keptTracks);
+          // Remove ended tracks or replaced tracks of the same kind in-place to avoid video element reset
+          existing.getTracks().forEach(t => {
+            if (t.readyState === 'ended' || (event.track && t.kind === event.track.kind && t.id !== event.track.id)) {
+              existing.removeTrack(t);
+            }
+          });
+          if (event.track && !existing.getTracks().some(t => t.id === event.track.id)) {
+            existing.addTrack(event.track);
+          }
+          finalStream = existing;
         }
         return {
           ...prev,
@@ -840,8 +916,25 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       }
     };
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') {
+    let disconnectTimer = null;
+    const handleStateCheck = () => {
+      const state = pc.connectionState;
+      const iceState = pc.iceConnectionState;
+
+      if (state === 'connected' || iceState === 'connected' || iceState === 'completed') {
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
+        applySenderBitrate(pc, isTeacher && isScreenSharingRef.current);
+        return;
+      }
+
+      if (state === 'failed' || iceState === 'failed') {
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
         console.warn(`Peer ${peerId} connection failed, restarting ICE.`);
         if (isTeacher) {
           initiateCallToPeer(peerId, peerName, peerRole, { iceRestart: true, force: true });
@@ -851,8 +944,27 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
             payload: { role: user.role, name: user.name }
           }).catch(() => {});
         }
+      } else if ((state === 'disconnected' || iceState === 'disconnected') && !disconnectTimer) {
+        // Recover from stuck disconnected state after 3 seconds
+        disconnectTimer = setTimeout(() => {
+          disconnectTimer = null;
+          if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
+            console.warn(`Peer ${peerId} stuck disconnected for 3s, restarting ICE.`);
+            if (isTeacher) {
+              initiateCallToPeer(peerId, peerName, peerRole, { iceRestart: true, force: true });
+            } else {
+              api.sendOnlineClassSignal(classId, {
+                type: 'request-offer',
+                payload: { role: user.role, name: user.name }
+              }).catch(() => {});
+            }
+          }
+        }, 3000);
       }
     };
+
+    pc.onconnectionstatechange = handleStateCheck;
+    pc.oniceconnectionstatechange = handleStateCheck;
 
     peerConnectionsRef.current.set(peerId, pc);
     return pc;
@@ -1118,6 +1230,34 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         break;
       }
 
+      case 'user-left': {
+        const leftId = (payload?.userId || from)?.toString();
+        if (leftId) {
+          const pc = peerConnectionsRef.current.get(leftId);
+          if (pc) {
+            try { pc.close(); } catch (e) {}
+            peerConnectionsRef.current.delete(leftId);
+          }
+          iceCandidateQueueRef.current.delete(leftId);
+          setRemoteStreams(prev => {
+            if (!prev[leftId]) return prev;
+            const copy = { ...prev };
+            delete copy[leftId];
+            return copy;
+          });
+          setParticipantsList(prev =>
+            prev.filter(p => (p.student?._id || p.student)?.toString() !== leftId)
+          );
+          setRaisedHands(prev =>
+            prev.filter(h => (h.studentId?._id || h.studentId)?.toString() !== leftId)
+          );
+          setHandRaiseNotification(prev =>
+            (prev?.studentId?._id || prev?.studentId)?.toString() === leftId ? null : prev
+          );
+        }
+        break;
+      }
+
       case 'class-ended': {
         cleanup();
         if (onClassEnded) onClassEnded(payload);
@@ -1274,7 +1414,30 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       if (res.elapsedSeconds) setElapsedSeconds(res.elapsedSeconds);
       if (res.studentStats) setStudentStats(res.studentStats);
       if (res.raisedHands) setRaisedHands(res.raisedHands);
-      if (res.participants) setParticipantsList(res.participants);
+      if (res.participants) {
+        setParticipantsList(res.participants);
+        // Prune any student video tiles that are no longer active
+        const activeIds = new Set(
+          res.participants.map(p => (p.student?._id || p.student)?.toString()).filter(Boolean)
+        );
+        const tId = (classInfoRef.current?.teacher?._id || classInfoRef.current?.teacher)?.toString();
+        setRemoteStreams(prev => {
+          let changed = false;
+          const copy = { ...prev };
+          for (const [peerId, peer] of Object.entries(copy)) {
+            if (peer.role !== 'teacher' && (!tId || peerId !== tId) && !activeIds.has(peerId)) {
+              const pc = peerConnectionsRef.current.get(peerId);
+              if (pc) {
+                try { pc.close(); } catch (e) {}
+                peerConnectionsRef.current.delete(peerId);
+              }
+              delete copy[peerId];
+              changed = true;
+            }
+          }
+          return changed ? copy : prev;
+        });
+      }
     } catch (err) {
       console.warn('Heartbeat ping error:', err);
     }
@@ -1378,8 +1541,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       setEndingClass(true);
       const res = await api.endOnlineClass(classId);
       cleanup();
+      setShowEndModal(false);
       setEndSummary(res.summary);
-      if (onClassEnded) onClassEnded(res.summary);
     } catch (err) {
       alert('Error ending class: ' + err.message);
       setEndingClass(false);
@@ -1393,6 +1556,11 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         : 'Are you sure you want to leave the live class session?'
     );
     if (confirmed) {
+      api.sendOnlineClassSignal(classId, {
+        type: 'user-left',
+        payload: { userId: user._id.toString(), name: user.name }
+      }).catch(() => {});
+      api.leaveOnlineClass(classId).catch(() => {});
       cleanup();
       if (onLeave) onLeave();
     }
@@ -2252,19 +2420,19 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       {/* ── Modal: Class Summary Report after Ended ─────────────────────────── */}
       {endSummary && (
         <div className="fixed inset-0 z-50 bg-[#040d1a]/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#071b34] border border-[#00C49F] rounded-3xl p-6 shadow-2xl text-white space-y-4 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-[#00a896]/20 border border-[#00a896]/40 text-[#00C49F] flex items-center justify-center mx-auto">
+          <div className="w-full max-w-lg bg-[#071b34] border border-[#00C49F] rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 text-center max-h-[90vh] flex flex-col">
+            <div className="w-14 h-14 rounded-2xl bg-[#00a896]/20 border border-[#00a896]/40 text-[#00C49F] flex items-center justify-center mx-auto shrink-0">
               <CheckCircle2 className="w-8 h-8 text-[#00C49F]" />
             </div>
 
-            <div>
+            <div className="shrink-0">
               <h3 className="text-xl font-extrabold text-white">Attendance Recorded Successfully!</h3>
               <p className="text-xs text-slate-300 mt-1">
-                Official attendance session generated and saved to MongoDB.
+                Duration: <strong className="text-white font-mono">{formatTime(endSummary.totalDurationSeconds || (endSummary.totalDurationMinutes * 60))}</strong> · Saved to official attendance records.
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 p-3 rounded-2xl bg-[#040d1a] border border-[#133966] text-xs">
+            <div className="grid grid-cols-3 gap-2 p-3 rounded-2xl bg-[#040d1a] border border-[#133966] text-xs shrink-0">
               <div>
                 <span className="block text-slate-400 text-[10px]">Total</span>
                 <span className="font-extrabold text-base text-white">{endSummary.totalEnrolled}</span>
@@ -2279,9 +2447,44 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
               </div>
             </div>
 
+            {/* Per-Student Attendance Duration Breakdown */}
+            {endSummary.studentAttendance && endSummary.studentAttendance.length > 0 && (
+              <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl bg-[#040d1a] border border-[#133966] p-3 text-left space-y-2">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 font-bold sticky top-0 bg-[#040d1a] pb-1 border-b border-[#133966]">
+                  Student Attendance Breakdown ({endSummary.studentAttendance.length})
+                </div>
+                {endSummary.studentAttendance.map((s, idx) => (
+                  <div
+                    key={s.studentId || idx}
+                    className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#071b34]/80 border border-[#133966]/70 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{s.name}</div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate">
+                        {s.usn} · Attended: <strong className="text-cyan-300">{formatTime(s.secondsAttended || 0)}</strong>
+                      </div>
+                    </div>
+                    <div className="shrink-0 flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-200">{s.attendancePercent}%</span>
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                        s.status === 'Present'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                      }`}>
+                        {s.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <button
-              onClick={onLeave}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-xs shadow-lg transition-all"
+              onClick={() => {
+                if (onClassEnded) onClassEnded(endSummary);
+                else if (onLeave) onLeave();
+              }}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-xs shadow-lg transition-all shrink-0 active:scale-95 touch-manipulation cursor-pointer"
             >
               Return to Dashboard
             </button>

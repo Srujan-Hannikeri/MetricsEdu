@@ -71,7 +71,9 @@ const onlineClassSchema = new mongoose.Schema({
     lastSeenAt: { type: Date, default: Date.now },
     totalSecondsAttended: { type: Number, default: 0 },
     attendancePercentage: { type: Number, default: 0 },
-    attendedEightyPercent: { type: Boolean, default: false }
+    attendedEightyPercent: { type: Boolean, default: false },
+    isActive: { type: Boolean, default: true },
+    leftAt: { type: Date, default: null }
   }],
   chatMessages: [{
     senderId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

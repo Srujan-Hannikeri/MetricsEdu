@@ -317,6 +317,8 @@ exports.joinClass = async (req, res) => {
 
       if (existingIdx >= 0) {
         onlineClass.participants[existingIdx].lastSeenAt = new Date();
+        onlineClass.participants[existingIdx].isActive = true;
+        onlineClass.participants[existingIdx].leftAt = null;
       } else {
         onlineClass.participants.push({
           student: user._id,
@@ -326,7 +328,9 @@ exports.joinClass = async (req, res) => {
           lastSeenAt: new Date(),
           totalSecondsAttended: 0,
           attendancePercentage: 0,
-          attendedEightyPercent: false
+          attendedEightyPercent: false,
+          isActive: true,
+          leftAt: null
         });
       }
       await onlineClass.save();
@@ -340,6 +344,61 @@ exports.joinClass = async (req, res) => {
     });
   } catch (err) {
     console.error('joinClass error:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4b. Leave Online Class (Student disconnects / closes tab)
+// ─────────────────────────────────────────────────────────────────────────────
+exports.leaveClass = async (req, res) => {
+  try {
+    const { classId } = req.params;
+    const user = req.user;
+
+    const onlineClass = await OnlineClass.findById(classId);
+    if (!onlineClass) {
+      return res.status(404).json({ success: false, message: 'Online class not found.' });
+    }
+
+    if (user.role === 'student') {
+      const now = new Date();
+      const p = onlineClass.participants.find(
+        part => part.student?.toString() === user._id.toString()
+      );
+      if (p) {
+        const lastSeen = p.lastSeenAt ? new Date(p.lastSeenAt) : now;
+        const deltaSeconds = Math.min(15, Math.max(0, (now - lastSeen) / 1000));
+        p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
+        p.lastSeenAt = now;
+        p.isActive = false;
+        p.leftAt = now;
+      }
+
+      if (onlineClass.raisedHands && onlineClass.raisedHands.length > 0) {
+        onlineClass.raisedHands = onlineClass.raisedHands.filter(
+          rh => (rh.studentId?._id || rh.studentId)?.toString() !== user._id.toString()
+        );
+      }
+
+      await onlineClass.save();
+
+      await pushSignal(classId, {
+        from: user._id.toString(),
+        fromName: user.name,
+        to: 'all',
+        type: 'user-left',
+        payload: {
+          userId: user._id.toString(),
+          name: user.name,
+          role: user.role
+        }
+      });
+    }
+
+    return res.json({ success: true, message: 'Left class successfully.' });
+  } catch (err) {
+    console.error('leaveClass error:', err);
     return res.status(500).json({ success: false, message: err.message });
   }
 };
@@ -401,10 +460,10 @@ exports.getSignals = async (req, res) => {
         from: { $ne: userId },
         to: { $in: ['all', userId] }
       };
-      if (sinceSeq > 0) {
+      if (since > 0) {
+        query.timestamp = { $gte: Math.max(0, since - 2000) };
+      } else if (sinceSeq > 0) {
         query.seq = { $gt: sinceSeq };
-      } else if (since > 0) {
-        query.timestamp = { $gt: since };
       }
 
       const docs = await OnlineClassSignal.find(query)
@@ -501,7 +560,9 @@ exports.heartbeat = async (req, res) => {
           lastSeenAt: now,
           totalSecondsAttended: 0,
           attendancePercentage: 0,
-          attendedEightyPercent: false
+          attendedEightyPercent: false,
+          isActive: true,
+          leftAt: null
         });
         p = onlineClass.participants[onlineClass.participants.length - 1];
       } else {
@@ -509,6 +570,8 @@ exports.heartbeat = async (req, res) => {
         const deltaSeconds = Math.min(15, Math.max(0, (now - lastSeen) / 1000));
         p.totalSecondsAttended = (p.totalSecondsAttended || 0) + deltaSeconds;
         p.lastSeenAt = now;
+        p.isActive = true;
+        p.leftAt = null;
       }
 
       // Calculate live attendance percentage
@@ -527,12 +590,19 @@ exports.heartbeat = async (req, res) => {
       await onlineClass.save();
     }
 
+    // Filter to currently active participants (seen within last 25s and not explicitly left)
+    const activeParticipants = (onlineClass.participants || []).filter(part => {
+      if (part.isActive === false) return false;
+      const lastSeenMs = part.lastSeenAt ? new Date(part.lastSeenAt).getTime() : 0;
+      return (now.getTime() - lastSeenMs) <= 25000;
+    });
+
     return res.json({
       success: true,
       classStatus: onlineClass.status,
       elapsedSeconds: classElapsedSeconds,
-      activeParticipantCount: onlineClass.participants.length,
-      participants: onlineClass.participants,
+      activeParticipantCount: activeParticipants.length,
+      participants: activeParticipants,
       studentStats,
       raisedHands: onlineClass.raisedHands || []
     });
@@ -869,16 +939,32 @@ exports.endClass = async (req, res) => {
       }
     });
 
+    const studentAttendance = finalRecords
+      .map(rec => {
+        const p = participantMap.get(rec.student.toString());
+        return {
+          studentId: rec.student,
+          name: rec.name,
+          usn: rec.usn,
+          secondsAttended: Math.round(p?.totalSecondsAttended || 0),
+          attendancePercent: rec.confidence,
+          status: rec.status
+        };
+      })
+      .sort((a, b) => b.attendancePercent - a.attendancePercent || a.name.localeCompare(b.name));
+
     return res.json({
       success: true,
       message: 'Online class ended. Attendance calculated and recorded automatically (80% threshold).',
       summary: {
         totalDurationMinutes,
+        totalDurationSeconds: Math.round(totalDurationSeconds),
         totalEnrolled,
         totalPresent,
         totalAbsent,
         overallPercentage,
-        attendanceSessionId: attendanceSession._id
+        attendanceSessionId: attendanceSession._id,
+        studentAttendance
       }
     });
   } catch (err) {
@@ -909,6 +995,7 @@ exports.getPastClasses = async (req, res) => {
       .select('-chatMessages -raisedHands')
       .populate('course', 'code title')
       .populate('teacher', 'name teacherId')
+      .populate('attendanceSessionId', 'totalPresent totalAbsent totalEnrolled attendancePercentage records')
       .sort({ startedAt: -1 })
       .limit(30)
       .lean();

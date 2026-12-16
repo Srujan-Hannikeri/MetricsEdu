@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Video, Play, Users, Clock, Calendar, CheckCircle2, AlertCircle, RefreshCw,
-  Award, ShieldCheck, ArrowRight, BookOpen, Layers, Sparkles
+  Award, ShieldCheck, ArrowRight, BookOpen, Layers, Sparkles, X
 } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -22,6 +22,7 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
   // Active / History sessions
   const [activeSession, setActiveSession] = useState(null);
   const [history, setHistory] = useState([]);
+  const [selectedHistorySession, setSelectedHistorySession] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -382,7 +383,7 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
               </thead>
               <tbody className="divide-y divide-[#133966]/60 font-medium">
                 {history.map(h => {
-                  const durationMins = Math.round((h.totalDurationSeconds || 0) / 60);
+                  const durationMins = Math.round((h.durationSeconds || h.totalDurationSeconds || 0) / 60);
                   const att = h.attendanceSessionId;
                   return (
                     <tr key={h._id} className="hover:bg-[#0b2444]/40 transition-colors">
@@ -404,13 +405,23 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
                       </td>
                       <td className="py-3 px-4 text-center">
                         {att ? (
-                          <span className={`px-2 py-0.5 rounded-full font-mono font-bold text-[10px] border ${
-                            att.attendancePercentage >= 75
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                              : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                          }`}>
-                            {att.attendancePercentage}% ({att.totalPresent}P / {att.totalAbsent}A)
-                          </span>
+                          <div className="flex items-center justify-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-full font-mono font-bold text-[10px] border ${
+                              att.attendancePercentage >= 75
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                            }`}>
+                              {att.attendancePercentage}% ({att.totalPresent}P / {att.totalAbsent}A)
+                            </span>
+                            {isTeacher && (
+                              <button
+                                onClick={() => setSelectedHistorySession(h)}
+                                className="px-2 py-0.5 rounded-lg bg-[#040d1a] hover:bg-[#0b2444] border border-[#133966] hover:border-[#00C49F] text-[#00C49F] text-[10px] font-bold transition-all cursor-pointer"
+                              >
+                                View
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-slate-500 text-[10px]">In Progress</span>
                         )}
@@ -429,6 +440,79 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
           </div>
         )}
       </div>
+
+      {/* ── MODAL: PER-STUDENT ATTENDANCE DETAILS FOR PAST CLASS ──────────────── */}
+      {selectedHistorySession && (
+        <div className="fixed inset-0 z-50 bg-[#040d1a]/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-[#071b34] border border-[#133966] rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 max-h-[88vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-base sm:text-lg font-extrabold text-white">
+                  {selectedHistorySession.courseCode} · Div {selectedHistorySession.division} Attendance
+                </h3>
+                <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                  {new Date(selectedHistorySession.startedAt).toLocaleString()} · Duration: {Math.round((selectedHistorySession.durationSeconds || 0) / 60) || selectedHistorySession.durationMinutes || 0} mins
+                </p>
+              </div>
+              <button
+                onClick={() => setSelectedHistorySession(null)}
+                className="p-1.5 rounded-xl bg-[#040d1a] text-slate-400 hover:text-white border border-[#133966] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
+              {(() => {
+                const records = selectedHistorySession.attendanceSessionId?.records || [];
+                const partMap = new Map(
+                  (selectedHistorySession.participants || []).map(p => [
+                    (p.student?._id || p.student)?.toString(),
+                    p
+                  ])
+                );
+                if (records.length === 0) {
+                  return (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      No student attendance records found for this session.
+                    </div>
+                  );
+                }
+                return records.map((rec, idx) => {
+                  const p = partMap.get((rec.student?._id || rec.student)?.toString());
+                  const secs = Math.round(p?.totalSecondsAttended || 0);
+                  const mins = Math.floor(secs / 60);
+                  const remSecs = secs % 60;
+                  const timeStr = `${mins.toString().padStart(2, '0')}:${remSecs.toString().padStart(2, '0')}`;
+                  return (
+                    <div
+                      key={rec.student || idx}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#040d1a] border border-[#133966] text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">{rec.name}</div>
+                        <div className="text-[10px] font-mono text-slate-400 truncate">
+                          {rec.usn} · Attended: <strong className="text-cyan-300">{timeStr}</strong>
+                        </div>
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-200">{rec.confidence ?? 0}%</span>
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                          rec.status === 'Present'
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                        }`}>
+                          {rec.status}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );
