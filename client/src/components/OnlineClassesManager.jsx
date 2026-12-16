@@ -187,6 +187,9 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
       {/* ── ACTIVE OR JUST-ENDED CLASS ALERT ──────────────────────────────────── */}
       {activeSession && (activeSession.status === 'active' || activeSession.status === 'live' || activeSession.status === 'ended') && (() => {
         const isEnded = activeSession.status === 'ended';
+        const sessionTeacherId = (activeSession.teacher?._id || activeSession.teacher)?.toString();
+        const isOwnTeacherSession = isTeacher && sessionTeacherId === user._id?.toString();
+        if (isTeacher && !isOwnTeacherSession) return null;
         return (
           <div className={`bg-gradient-to-r ${
             isEnded

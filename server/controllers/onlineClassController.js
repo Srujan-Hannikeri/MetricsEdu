@@ -168,11 +168,23 @@ exports.startClass = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Course not found.' });
     }
 
-    // Check if an active class already exists for this teacher & course & division
+    // Check if an active class already exists for this teacher & course & division (within last 3 hours)
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    await OnlineClass.updateMany(
+      {
+        course: courseId,
+        division: division.toUpperCase().trim(),
+        status: { $in: ['live', 'active'] },
+        startedAt: { $lt: threeHoursAgo }
+      },
+      { $set: { status: 'ended', endedAt: new Date() } }
+    );
+
     const existingLive = await OnlineClass.findOne({
       course: courseId,
       division: division.toUpperCase().trim(),
-      status: 'live'
+      status: { $in: ['live', 'active'] },
+      startedAt: { $gte: threeHoursAgo }
     });
 
     if (existingLive) {
@@ -232,7 +244,18 @@ exports.startClass = async (req, res) => {
 exports.getActiveClasses = async (req, res) => {
   try {
     const user = req.user;
-    const filter = { status: { $in: ['live', 'active'] } };
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+
+    // Automatically close stale/abandoned live sessions older than 3 hours
+    await OnlineClass.updateMany(
+      { status: { $in: ['live', 'active'] }, startedAt: { $lt: threeHoursAgo } },
+      { $set: { status: 'ended', endedAt: new Date() } }
+    );
+
+    const filter = {
+      status: { $in: ['live', 'active'] },
+      startedAt: { $gte: threeHoursAgo }
+    };
 
     if (user.role === 'student') {
       const studentFilter = await getStudentOnlineClassFilter(user);
