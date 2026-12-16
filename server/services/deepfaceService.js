@@ -9,7 +9,7 @@ const path = require('path');
 
 const DEEPFACE_API_URL = process.env.DEEPFACE_API_URL || 'http://127.0.0.1:5005';
 const DEFAULT_MODEL = process.env.DEEPFACE_MODEL || 'Facenet512';
-const DEFAULT_DETECTOR = process.env.DEEPFACE_DETECTOR || 'opencv';
+const DEFAULT_DETECTOR = process.env.DEEPFACE_DETECTOR || 'retinaface';
 
 function cosineDistance(vec1, vec2) {
   if (!vec1 || !vec2 || vec1.length === 0 || vec2.length === 0) return 1.0;
@@ -108,7 +108,7 @@ async function represent(imageInput, options = {}) {
   if (!base64Img) return null;
 
   const configuredBackend = options.detector_backend || DEFAULT_DETECTOR;
-  const backends = [...new Set([configuredBackend, 'retinaface', 'scrfd', 'ssd', 'mtcnn', 'opencv'])];
+  const backends = [...new Set([configuredBackend, 'retinaface', 'scrfd', 'mtcnn', 'ssd', 'opencv'])];
 
   for (const backend of backends) {
     const controller = new AbortController();
@@ -176,8 +176,8 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   }
 
   // Facenet512 published EER threshold is 0.30 cosine distance.
-  // Tighten to 0.25 to cut false positives and require a 0.08 ambiguity margin.
-  const threshold = options.threshold || 0.25;
+  // Use 0.28 to support 3/4 & side-angle poses while still enforcing a 0.08 ambiguity margin.
+  const threshold = options.threshold || 0.28;
   const allPairs = [];
 
   for (let i = 0; i < detectedFaces.length; i++) {

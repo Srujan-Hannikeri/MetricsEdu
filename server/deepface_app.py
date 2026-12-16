@@ -23,7 +23,7 @@ except ImportError:
     print("[DeepFace API] 'deepface' package not installed. Run: pip install -r requirements.txt")
 
 DEFAULT_MODEL = os.environ.get("DEEPFACE_MODEL", "Facenet512")
-DEFAULT_DETECTOR = os.environ.get("DEEPFACE_DETECTOR", "opencv")
+DEFAULT_DETECTOR = os.environ.get("DEEPFACE_DETECTOR", "retinaface")
 PORT = int(os.environ.get("PORT", os.environ.get("DEEPFACE_PORT", 5005)))
 
 
@@ -93,8 +93,8 @@ def represent_endpoint():
             detector_backend,
             "retinaface",
             "scrfd",
-            "ssd",
             "mtcnn",
+            "ssd",
             "opencv",
         ]))
         representations = []

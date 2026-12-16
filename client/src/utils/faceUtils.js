@@ -224,7 +224,14 @@ export async function detectStudentFace(imageOrVideoElement) {
           const fr = await human.detect(fc);
           const ff = getHumanFaces(fr)[0];
           if (hasValidHigh(ff?.embedding)) variants.push(Array.from(ff.embedding));
-        } catch {}
+          // Slight contrast/shadow normalization (covers side-lit faces)
+      const cc = document.createElement('canvas'); cc.width = iw; cc.height = ih;
+      const cctx = cc.getContext('2d', { willReadFrequently: true });
+      cctx.filter = 'brightness(0.92) contrast(1.15)'; cctx.drawImage(img, 0, 0, iw, ih);
+      cctx.filter = 'none';
+      await tryAdd(cc);
+
+    } catch {}
         return {
           success: true, engine: 'Human',
           descriptor: primary, descriptorVariants: [],
@@ -256,7 +263,14 @@ export async function detectStudentFace(imageOrVideoElement) {
           if (!allVariants.some(e => calculateEuclideanDistance(e, v) < 0.05))
             allVariants.push(v);
         }
-      } catch {}
+        // Slight contrast/shadow normalization (covers side-lit faces)
+      const cc = document.createElement('canvas'); cc.width = iw; cc.height = ih;
+      const cctx = cc.getContext('2d', { willReadFrequently: true });
+      cctx.filter = 'brightness(0.92) contrast(1.15)'; cctx.drawImage(img, 0, 0, iw, ih);
+      cctx.filter = 'none';
+      await tryAdd(cc);
+
+    } catch {}
     };
 
     // 1. Original image
@@ -341,7 +355,14 @@ async function getStudentDescriptors(student) {
             const v = Array.from(d.descriptor);
             if (!descs.some(e => calculateEuclideanDistance(e, v) < 0.05)) descs.push(v);
           }
-        } catch {}
+          // Slight contrast/shadow normalization (covers side-lit faces)
+      const cc = document.createElement('canvas'); cc.width = iw; cc.height = ih;
+      const cctx = cc.getContext('2d', { willReadFrequently: true });
+      cctx.filter = 'brightness(0.92) contrast(1.15)'; cctx.drawImage(img, 0, 0, iw, ih);
+      cctx.filter = 'none';
+      await tryAdd(cc);
+
+    } catch {}
       };
 
       // Original
@@ -359,6 +380,13 @@ async function getStudentDescriptors(student) {
       bctx.filter = 'brightness(1.2) contrast(1.1)'; bctx.drawImage(img, 0, 0, iw, ih);
       bctx.filter = 'none';
       await tryAdd(bc);
+
+      // Slight contrast/shadow normalization (covers side-lit faces)
+      const cc = document.createElement('canvas'); cc.width = iw; cc.height = ih;
+      const cctx = cc.getContext('2d', { willReadFrequently: true });
+      cctx.filter = 'brightness(0.92) contrast(1.15)'; cctx.drawImage(img, 0, 0, iw, ih);
+      cctx.filter = 'none';
+      await tryAdd(cc);
 
     } catch {}
   }
@@ -405,6 +433,102 @@ function bestCosineDist(detected, variants) {
     if (d < best) best = d;
   }
   return best;
+}
+
+// Estimate horizontal head-turn (yaw) from 68-point facial landmarks.
+// Returns { yawScore: 0..1, isSideAngle: boolean }
+function estimateFaceYaw(landmarks) {
+  const pts = landmarks?.positions;
+  if (!Array.isArray(pts) || pts.length < 48) {
+    return { yawScore: 0, isSideAngle: false };
+  }
+  const jawLeft = pts[0].x;
+  const jawRight = pts[16].x;
+  const noseX = pts[30].x;
+
+  let lx = 0, rx = 0;
+  for (let i = 36; i <= 41; i++) lx += pts[i].x;
+  for (let i = 42; i <= 47; i++) rx += pts[i].x;
+  const leftEyeX = lx / 6;
+  const rightEyeX = rx / 6;
+
+  const jawWidth = Math.max(1, jawRight - jawLeft);
+  const noseRatio = (noseX - jawLeft) / jawWidth;
+  const jawYaw = Math.min(1, Math.abs(noseRatio - 0.5) * 2.5);
+
+  const dLeft = Math.abs(noseX - leftEyeX);
+  const dRight = Math.abs(rightEyeX - noseX);
+  const eyeYaw = Math.abs(dLeft - dRight) / Math.max(1, dLeft + dRight);
+
+  const yawScore = Math.max(jawYaw, eyeYaw);
+  return { yawScore, isSideAngle: yawScore >= 0.28 };
+}
+
+// Extract padded 224x224 probe descriptors (flipped, and for side-angle/small faces
+// also upscaled forward + contrast-enhanced) to improve side-angle recognition.
+async function extractProbeVariants(canvas, box, scale, isSideAngle, fSize) {
+  const variants = [];
+  try {
+    const pad = 0.25;
+    const bx = box.x * scale;
+    const by = box.y * scale;
+    const bw = box.width * scale;
+    const bh = box.height * scale;
+
+    const sx = Math.max(0, Math.floor(bx - bw * pad));
+    const sy = Math.max(0, Math.floor(by - bh * pad));
+    const sw = Math.min(canvas.width - sx, Math.ceil(bw * (1 + 2 * pad)));
+    const sh = Math.min(canvas.height - sy, Math.ceil(bh * (1 + 2 * pad)));
+    if (sw < 8 || sh < 8) return variants;
+
+    const extractFromCrop = async (cropCanvas) => {
+      try {
+        const d = await faceapi
+          .detectSingleFace(cropCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.12, maxResults: 1 }))
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+        if (hasValid128D(d?.descriptor)) return Array.from(d.descriptor);
+        const d2 = await faceapi
+          .detectSingleFace(cropCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.12 }))
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+        return hasValid128D(d2?.descriptor) ? Array.from(d2.descriptor) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const makePaddedCanvas = (flip = false, filter = '') => {
+      const uc = document.createElement('canvas');
+      uc.width = 224;
+      uc.height = 224;
+      const ctx = uc.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      if (filter) ctx.filter = filter;
+      if (flip) {
+        ctx.translate(224, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, 224, 224);
+      ctx.filter = 'none';
+      return uc;
+    };
+
+    // Always extract horizontally flipped padded crop (covers mirrored side-angle pose)
+    const flipped = await extractFromCrop(makePaddedCanvas(true));
+    if (flipped) variants.push(flipped);
+
+    // For side-angle or small/distant faces, also extract upscaled forward + contrast-enhanced crops
+    if (isSideAngle || fSize < 95) {
+      const forwardUp = await extractFromCrop(makePaddedCanvas(false));
+      if (forwardUp) variants.push(forwardUp);
+
+      const contrastUp = await extractFromCrop(makePaddedCanvas(false, 'contrast(1.15) brightness(1.1)'));
+      if (contrastUp) variants.push(contrastUp);
+    }
+  } catch {}
+  return variants;
 }
 
 // ── Classroom recognition ──────────────────────────────────────────────────────
@@ -458,29 +582,31 @@ export async function detectClassroomFaces(
   canvas.width = cW; canvas.height = cH;
   canvas.getContext('2d', { willReadFrequently: true }).drawImage(targetImg, 0, 0, cW, cH);
 
-  // ── 4. Detect all faces with descriptors in one pass ──────────────────────
-  // SSD with descriptor extraction — returns box + 128D per face, one shot
-  let rawDetections = await faceapi
-    .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4, maxResults: 50 }))
+  // ── 4. Detect all faces with descriptors (SSD + TinyFace merged via NMS) ──
+  // Running SSD at 0.25 and merging TinyFace catches side-angle/profile faces
+  // that a single high-threshold pass would miss when frontal faces are present.
+  const ssdDetections = await faceapi
+    .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25, maxResults: 60 }))
     .withFaceLandmarks()
     .withFaceDescriptors();
 
-  console.info(`[AI Vision] SSD primary: ${rawDetections.length} face(s)`);
+  console.info(`[AI Vision] SSD pass: ${ssdDetections.length} face(s)`);
   await yieldToUI();
 
-  // TinyFace fallback if SSD found nothing
-  if (rawDetections.length === 0) {
-    rawDetections = await faceapi
-      .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }))
-      .withFaceLandmarks()
-      .withFaceDescriptors();
-    console.info(`[AI Vision] TinyFace fallback: ${rawDetections.length} face(s)`);
-  }
+  const tinyDetections = await faceapi
+    .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.3 }))
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+
+  console.info(`[AI Vision] TinyFace pass: ${tinyDetections.length} face(s)`);
+  await yieldToUI();
+
+  let rawDetections = [...ssdDetections, ...tinyDetections];
 
   // Lower threshold retry if still nothing
   if (rawDetections.length === 0) {
     rawDetections = await faceapi
-      .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.2, maxResults: 50 }))
+      .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.18, maxResults: 60 }))
       .withFaceLandmarks()
       .withFaceDescriptors();
     console.info(`[AI Vision] SSD low-threshold retry: ${rawDetections.length} face(s)`);
@@ -496,9 +622,12 @@ export async function detectClassroomFaces(
     const b = getDetectorBox(det);
     if (!b) return null;
     const r = b.width / Math.max(1, b.height);
-    if (b.width < 15 || b.height < 15 || r < 0.3 || r > 2.2) return null;
+    if (b.width < 15 || b.height < 15 || r < 0.28 || r > 2.4) return null;
+    const yaw = estimateFaceYaw(det.landmarks);
     return {
       descriptor: Array.from(det.descriptor),
+      isSideAngle: yaw.isSideAngle,
+      yawScore: yaw.yawScore,
       detection: {
         box: { x: b.x / scale, y: b.y / scale, width: b.width / scale, height: b.height / scale },
         score: getDetectorScore(det)
@@ -575,51 +704,37 @@ export async function detectClassroomFaces(
 
   const allPairs = [];
 
-  // Pre-compute flipped descriptor for each detection — covers people turned sideways
-  const flippedDescriptors = await Promise.all(detections.map(async (det, idx) => {
+  // Pre-compute padded probe descriptors (flipped + upscaled/contrast for side-angle/small faces)
+  const probeVariantsList = await Promise.all(detections.map(async (det, idx) => {
     if (idx > 0) await yieldToUI(); // yield between each face crop to keep UI responsive
-    try {
-      const b   = det.detection.box;
-      // Crop the face region from the analysis canvas (scaled coords)
-      const sx  = Math.max(0, Math.round(b.x * scale));
-      const sy  = Math.max(0, Math.round(b.y * scale));
-      const sw  = Math.min(canvas.width  - sx, Math.round(b.width  * scale));
-      const sh  = Math.min(canvas.height - sy, Math.round(b.height * scale));
-      const fc  = document.createElement('canvas'); fc.width = sw; fc.height = sh;
-      const fctx = fc.getContext('2d', { willReadFrequently: true });
-      fctx.translate(sw, 0); fctx.scale(-1, 1);
-      fctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
-      // Upscale to 224 for better descriptor quality
-      const uc  = document.createElement('canvas'); uc.width = 224; uc.height = 224;
-      uc.getContext('2d', { willReadFrequently: true }).drawImage(fc, 0, 0, 224, 224);
-      const fd  = await faceapi
-        .detectSingleFace(uc, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.1, maxResults: 1 }))
-        .withFaceLandmarks()
-        .withFaceDescriptor();
-      return hasValid128D(fd?.descriptor) ? Array.from(fd.descriptor) : null;
-    } catch { return null; }
+    const box = det.detection.box;
+    const fSize = Math.min(box.width, box.height);
+    if (fSize < 30) return [];
+    return extractProbeVariants(canvas, box, scale, det.isSideAngle, fSize);
   }));
 
   for (let i = 0; i < detections.length; i++) {
     const det    = detections[i];
-    const fDesc  = det.descriptor;
-    const fDescF = flippedDescriptors[i]; // flipped variant, may be null
+    const probes = [det.descriptor, ...probeVariantsList[i]];
     const box    = det.detection.box;
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 30) continue;
 
-    // Wider threshold for small/distant faces (< 90px) and side-angle poses
-    const threshold = fSize < 70 ? 0.62 : fSize < 120 ? 0.56 : 0.50;
+    // Pose-aware threshold: keep frontal faces strict, allow slightly wider distance
+    // for side-angle faces (detected via 68-landmark yaw estimation) and small faces.
+    const baseThreshold = fSize < 70 ? 0.62 : fSize < 120 ? 0.56 : 0.50;
+    const threshold = det.isSideAngle
+      ? Math.min(0.62, baseThreshold + (fSize >= 120 ? 0.06 : 0.04))
+      : baseThreshold;
     const logCands  = [];
 
     for (const e of matchable) {
       if (e.student?.faceRegistered === false) continue;
-      // Best distance across: forward descriptor vs all variants,
-      //                        flipped descriptor vs all variants
-      let dist = bestEuclideanDist(fDesc, e.descs128);
-      if (fDescF) {
-        const distF = bestEuclideanDist(fDescF, e.descs128);
-        if (distF < dist) dist = distF;
+      // Best distance across all probe variants (forward, flipped, padded/upscaled) vs all student variants
+      let dist = Infinity;
+      for (const probe of probes) {
+        const d = bestEuclideanDist(probe, e.descs128);
+        if (d < dist) dist = d;
       }
       if (Number.isFinite(dist)) {
         logCands.push({ name: e.student.name, dist });
@@ -630,7 +745,7 @@ export async function detectClassroomFaces(
 
     logCands.sort((a, b) => a.dist - b.dist);
     console.info(
-      `[AI Vision] Face ${i} (${Math.round(fSize)}px) threshold=${threshold}:`,
+      `[AI Vision] Face ${i} (${Math.round(fSize)}px${det.isSideAngle ? ', side-angle' : ''}) threshold=${threshold}:`,
       logCands.slice(0, 3).map(c => `${c.name}=${c.dist.toFixed(3)}`).join(', ') || 'no candidates'
     );
   }
@@ -757,12 +872,26 @@ export async function extractDescriptorFromRegion(imageElement, box) {
       fctx.drawImage(imageElement, sx, sy, sw, sh, 0, 0, 224, 224);
       const flipped = await tryDescriptor(fc);
       if (flipped && (!orig || bestEuclid(flipped, results) > 0.05)) results.push(flipped);
+      // Slight contrast/shadow normalization (covers side-lit faces)
+      const cc = document.createElement('canvas'); cc.width = iw; cc.height = ih;
+      const cctx = cc.getContext('2d', { willReadFrequently: true });
+      cctx.filter = 'brightness(0.92) contrast(1.15)'; cctx.drawImage(img, 0, 0, iw, ih);
+      cctx.filter = 'none';
+      await tryAdd(cc);
+
     } catch {}
 
     // 3. Brightness boost (covers dim classroom lighting)
     try {
       const bright = await tryDescriptor(makeCrop('brightness(1.2) contrast(1.1)'));
       if (bright && bestEuclid(bright, results) > 0.05) results.push(bright);
+      // Slight contrast/shadow normalization (covers side-lit faces)
+      const cc = document.createElement('canvas'); cc.width = iw; cc.height = ih;
+      const cctx = cc.getContext('2d', { willReadFrequently: true });
+      cctx.filter = 'brightness(0.92) contrast(1.15)'; cctx.drawImage(img, 0, 0, iw, ih);
+      cctx.filter = 'none';
+      await tryAdd(cc);
+
     } catch {}
 
     return results.length > 0 ? results : null;
