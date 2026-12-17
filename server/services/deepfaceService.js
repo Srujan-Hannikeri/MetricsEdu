@@ -48,7 +48,7 @@ async function getProfileEmbeddings(student) {
   const results = await Promise.all(urls.map(async (url) => {
     const embeddings = await represent(url, {
       model_name: DEFAULT_MODEL,
-      detector_backend: 'retinaface'
+      detector_backend: 'ssd'
     });
     if (!Array.isArray(embeddings) || embeddings.length === 0) return null;
     return embeddings.find(item =>
@@ -195,14 +195,17 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     };
   }
 
-  // Facenet512 published EER threshold is 0.30 cosine distance.
-  const threshold = options.threshold || 0.30;
+  // Tighten Facenet512 threshold to 0.26 cosine distance to prevent wrong-person matches in large rosters.
+  const threshold = options.threshold || 0.26;
   const expectedDim = detectedFaces.find(f => Array.isArray(f.embedding) && f.embedding.length > 0)?.embedding?.length || 512;
 
-  // Preload all student 5-angle embeddings once in parallel batches (concurrency 6)
+  // Preload all student 5-angle embeddings once in parallel batches (concurrency 8),
+  // with a 8s budget so the first scan never stalls the UI.
   const studentEmbeddingsMap = new Map();
-  const CONCURRENCY = 6;
+  const CONCURRENCY = 8;
+  const preloadDeadline = Date.now() + 8000;
   for (let start = 0; start < enrolledStudents.length; start += CONCURRENCY) {
+    if (Date.now() > preloadDeadline) break;
     const batch = enrolledStudents.slice(start, start + CONCURRENCY);
     await Promise.all(batch.map(async (student) => {
       const sid = student._id.toString();
@@ -275,13 +278,14 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
 
     const facePairs = pairsByFace.get(pair.faceIndex) || [];
     const secondBest = facePairs.find(p => p.student._id.toString() !== sid);
-    if (secondBest && pair.dist + 0.05 >= secondBest.dist) continue;
+    if (secondBest && pair.dist + 0.06 >= secondBest.dist) continue;
 
     assignPair(pair);
   }
 
-  // Pass 2: Re-evaluate remaining unmatched faces against remaining unmatched students
+  // Pass 2: Re-evaluate remaining unmatched faces against remaining unmatched students (only confident matches)
   for (const pair of allPairs) {
+    if (pair.dist > 0.23) continue;
     const sid = pair.student._id.toString();
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
 

@@ -119,8 +119,12 @@ def represent_endpoint():
         results = []
         for rep in representations:
             area = rep.get("facial_area", {})
-            conf = rep.get("face_confidence", 0.98)
-            if conf and conf < 0.35:
+            conf = rep.get("face_confidence", 0.0)
+            if conf is None or conf < 0.50:
+                continue
+            w = area.get("w", 0) or 0
+            h = area.get("h", 0) or 0
+            if w < 18 or h < 18:
                 continue
             results.append({
                 "embedding": rep.get("embedding", []),

@@ -366,6 +366,7 @@ export default function TeacherDashboard({ user }) {
   const sessionsRequestId = useRef(0);
   const analyzeInFlightRef = useRef(false);
   const classroomPreviewUrlRef = useRef('');
+  const loadedRosterKeyRef = useRef('');
 
   useEffect(() => {
     saveActiveTab(user?.role, activeTab);
@@ -443,7 +444,7 @@ export default function TeacherDashboard({ user }) {
         return nowMin >= start && nowMin <= end + 30;
       });
       setActiveSlot(live || null);
-      if (live) {
+      if (live && !selectedCourseId) {
         setSelectedSlot(live);
         setSelectedCourseId(live.course?._id || '');
         setTimeSlot(live.timeSlot);
@@ -551,10 +552,16 @@ export default function TeacherDashboard({ user }) {
   }, [selectedCourseId, selectedSlot, timeSlot]);
 
   useEffect(() => {
-    if (!selectedCourseId) return;
+    if (!selectedCourseId) {
+      loadedRosterKeyRef.current = '';
+      return;
+    }
     const selectedDivision = selectedSlot?.course?._id === selectedCourseId
-      ? selectedSlot.division
+      ? (selectedSlot.division || '')
       : '';
+    const rosterKey = `${selectedCourseId}:${selectedDivision}`;
+    if (loadedRosterKeyRef.current === rosterKey) return;
+    loadedRosterKeyRef.current = rosterKey;
     loadStudents(selectedCourseId, selectedDivision);
   }, [selectedCourseId, selectedSlot]);
 
