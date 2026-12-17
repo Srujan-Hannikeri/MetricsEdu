@@ -785,10 +785,17 @@ export default function TeacherDashboard({ user }) {
           const regionDescs = await extractDescriptorFromRegion(img, taggingFace.box);
           if (Array.isArray(regionDescs)) descriptorsToLearn.push(...regionDescs);
 
-          if (descriptorsToLearn.length > 0) {
-            const res = await api.learnDescriptor(sid, descriptorsToLearn);
+          if (descriptorsToLearn.length > 0 || taggingFace.cropUrl) {
+            const res = await api.learnDescriptor(sid, descriptorsToLearn, taggingFace.cropUrl || null);
             invalidateStudentCache(sid);
             learnedStudentIdsRef.current.add(sid);
+            if (Array.isArray(res?.faceDescriptorVariants)) {
+              setStudents(prev => prev.map(s =>
+                s._id?.toString() === sid
+                  ? { ...s, faceRegistered: true, faceDescriptorVariants: res.faceDescriptorVariants }
+                  : s
+              ));
+            }
             if (res?.learned) {
               setSuccessBanner(`🧠 Marked ${student.name} Present and remembered their face for future recognition!`);
             } else {

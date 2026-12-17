@@ -210,6 +210,9 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       if (Array.isArray(student.faceDescriptor) && student.faceDescriptor.length === expectedDim) {
         embs.push(student.faceDescriptor);
       }
+      for (const lv of (student.learnedDeepFaceVariants || [])) {
+        if (Array.isArray(lv) && lv.length === expectedDim) embs.push(lv);
+      }
       const profileEmbs = await getProfileEmbeddings(student);
       for (const pe of profileEmbs) {
         if (Array.isArray(pe) && pe.length === expectedDim) embs.push(pe);

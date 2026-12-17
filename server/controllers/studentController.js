@@ -18,7 +18,7 @@ exports.learnDescriptor = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Only teachers can submit face learning data.' });
     }
 
-    const { studentId, descriptor } = req.body;
+    const { studentId, descriptor, faceCropBase64 } = req.body;
     if (!studentId) return res.status(400).json({ success: false, message: 'studentId is required.' });
 
     // Accept a single descriptor OR an array of descriptors
@@ -35,8 +35,8 @@ exports.learnDescriptor = async (req, res) => {
       })
       .filter(d => Array.isArray(d) && d.length === 128 && d.every(Number.isFinite));
 
-    if (parsedDescriptors.length === 0) {
-      return res.status(400).json({ success: false, message: 'No valid 128D descriptors provided.' });
+    if (parsedDescriptors.length === 0 && !faceCropBase64) {
+      return res.status(400).json({ success: false, message: 'No valid 128D descriptors or face crop provided.' });
     }
 
     // Verify student belongs to the same institution as the teacher
@@ -46,7 +46,7 @@ exports.learnDescriptor = async (req, res) => {
       _id: studentId,
       role: 'student',
       ...(tenantAdminId ? { createdByAdmin: tenantAdminId } : {})
-    }).select('faceDescriptorVariants faceDescriptor faceRegistered name').lean();
+    }).select('faceDescriptorVariants faceDescriptor learnedDeepFaceVariants faceRegistered name').lean();
 
     if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
 
@@ -68,25 +68,59 @@ exports.learnDescriptor = async (req, res) => {
       });
       if (isDuplicate) continue;
 
-      // Cap at 12 variants total — drop oldest if over limit
-      if (updatedVariants.length >= 12) {
-        updatedVariants = updatedVariants.slice(updatedVariants.length - 11);
+      // Cap at 30 variants total — drop oldest if over limit
+      if (updatedVariants.length >= 30) {
+        updatedVariants = updatedVariants.slice(updatedVariants.length - 29);
       }
       updatedVariants.push(parsed);
       addedCount++;
     }
 
-    if (addedCount === 0) {
-      return res.json({ success: true, learned: false, message: 'All descriptors already represented in stored variants.', variantCount: updatedVariants.length });
+    // Also extract & store 512D DeepFace embedding from the face crop if DeepFace is online
+    let updatedDeepFaceVariants = [...(student.learnedDeepFaceVariants || [])];
+    let deepfaceAdded = 0;
+    if (faceCropBase64 && typeof faceCropBase64 === 'string') {
+      try {
+        const reps = await deepfaceService.represent(faceCropBase64, { detector_backend: 'retinaface' });
+        const emb = reps?.[0]?.embedding;
+        if (Array.isArray(emb) && emb.length > 128) {
+          if (updatedDeepFaceVariants.length >= 16) {
+            updatedDeepFaceVariants = updatedDeepFaceVariants.slice(updatedDeepFaceVariants.length - 15);
+          }
+          updatedDeepFaceVariants.push(emb);
+          deepfaceAdded++;
+        }
+      } catch {}
+    }
+
+    if (addedCount === 0 && deepfaceAdded === 0) {
+      return res.json({
+        success: true,
+        learned: false,
+        message: 'All descriptors already represented in stored variants.',
+        variantCount: updatedVariants.length,
+        faceDescriptorVariants: updatedVariants
+      });
     }
 
     await User.updateOne(
       { _id: studentId },
-      { $set: { faceDescriptorVariants: updatedVariants, faceRegistered: true } }
+      {
+        $set: {
+          faceDescriptorVariants: updatedVariants,
+          learnedDeepFaceVariants: updatedDeepFaceVariants,
+          faceRegistered: true
+        }
+      }
     );
 
-    console.info(`[Face Learning] Added ${addedCount} variant(s) for student ${studentId} (${student.name}). Total: ${updatedVariants.length}`);
-    return res.json({ success: true, learned: true, variantCount: updatedVariants.length });
+    console.info(`[Face Learning] Added ${addedCount} 128D + ${deepfaceAdded} 512D variant(s) for student ${studentId} (${student.name}).`);
+    return res.json({
+      success: true,
+      learned: true,
+      variantCount: updatedVariants.length,
+      faceDescriptorVariants: updatedVariants
+    });
   } catch (error) {
     console.error('learnDescriptor error:', error);
     return res.status(500).json({ success: false, message: error.message });

@@ -979,7 +979,7 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
     const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
-    ).select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants').lean();
+    ).select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants learnedDeepFaceVariants humanFaceDescriptor humanFaceDescriptorVariants').lean();
 
     let photoToProcess = imagePreview || samplePhotoUrl;
     let uploadedBuffer = null;

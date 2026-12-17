@@ -279,12 +279,13 @@ export const api = {
     ].filter(Boolean)).toString();
     return request(`/attendance/admin/register/${courseId}${q ? '?' + q : ''}`);
   },
-  learnDescriptor: (studentId, descriptors) => request('/student/learn-descriptor', {
+  learnDescriptor: (studentId, descriptors, faceCropBase64 = null) => request('/student/learn-descriptor', {
     method: 'POST',
     body: JSON.stringify({
       studentId,
       // Accept single descriptor or array of descriptors
-      descriptor: Array.isArray(descriptors[0]) ? descriptors : [descriptors]
+      descriptor: Array.isArray(descriptors?.[0]) ? descriptors : (descriptors ? [descriptors] : []),
+      ...(faceCropBase64 ? { faceCropBase64 } : {})
     })
   }),
   getTeacherSessions: (filters = {}) => {
