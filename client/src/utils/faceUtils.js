@@ -811,7 +811,12 @@ export async function detectClassroomFaces(
     return out;
   };
 
-  let candidates = await collectCandidatesFrom(canvas, 0, 0, 0, 0.28, 0.48, true, true);
+  // Fast full-frame SSD pass first; only run TinyFace if SSD found < 4 faces
+  let candidates = await collectCandidatesFrom(canvas, 0, 0, 0, 0.28, 0.48, true, false);
+  if (candidates.length < 4) {
+    const tinyFull = await collectCandidatesFrom(canvas, 0, 0, 0, 0.28, 0.48, false, true);
+    candidates.push(...tinyFull);
+  }
   console.info(`[AI Vision] Full-frame pass: ${candidates.length} candidate(s)`);
   await yieldToUI();
 
@@ -838,8 +843,8 @@ export async function detectClassroomFaces(
     await yieldToUI();
   }
 
-  // Left/Right overlapping halves (SSD) for group photos to boost small/back-row & side-angle recall
-  if (cW >= 720) {
+  // Left/Right overlapping halves (SSD) for wide group photos to boost small/back-row & side-angle recall
+  if (cW >= 800) {
     const overlapX = Math.round(cW * 0.14);
     const halfW = Math.round(cW / 2);
     const halves = [
@@ -956,12 +961,36 @@ export async function detectClassroomFaces(
 
   const allPairs = [];
 
-  // Pre-compute padded probe descriptors (flipped + upscaled/contrast for side-angle/small faces)
+  // Stage 1 (fast, 0 extra TF calls): score primary descriptors first so clear frontal faces
+  // don't waste time running flipped/upscaled crop inference.
+  const confidentStage1Faces = new Set();
+  for (let i = 0; i < detections.length; i++) {
+    const det = detections[i];
+    if ((det.detection.score || 0) < 0.25) continue;
+    const fSize = Math.min(det.detection.box.width, det.detection.box.height);
+    if (fSize < 16 || det.isSideAngle) continue;
+
+    let bestD = Infinity;
+    let secondD = Infinity;
+    for (const e of matchable) {
+      if (e.student?.faceRegistered === false) continue;
+      const d = bestEuclideanDist(det.descriptor, e.descs128);
+      if (d < bestD) { secondD = bestD; bestD = d; }
+      else if (d < secondD) { secondD = d; }
+    }
+    if (bestD <= 0.44 && bestD + 0.045 < secondD) {
+      confidentStage1Faces.add(i);
+    }
+  }
+
+  // Stage 2: Extract padded/flipped/upscaled probe descriptors ONLY for faces that need it
+  // (side-angle, small/distant, or not yet confidently matched in Stage 1).
   const probeVariantsList = await Promise.all(detections.map(async (det, idx) => {
-    if (idx > 0) await yieldToUI(); // yield between each face crop to keep UI responsive
+    if (confidentStage1Faces.has(idx)) return [];
+    if (idx > 0) await yieldToUI();
     const box = det.detection.box;
     const fSize = Math.min(box.width, box.height);
-    if (fSize < 14) return [];
+    if (fSize < 16) return [];
     return extractProbeVariants(canvas, box, scale, det.isSideAngle, fSize);
   }));
 

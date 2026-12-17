@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const User = require('../models/User');
 
 /**
  * MetricsEdu DeepFace Service (https://github.com/serengil/deepface)
@@ -199,13 +200,18 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   const threshold = options.threshold || 0.24;
   const expectedDim = detectedFaces.find(f => Array.isArray(f.embedding) && f.embedding.length > 0)?.embedding?.length || 512;
 
-  // Preload all student 5-angle embeddings once in parallel batches (concurrency 10)
+  // Preload all student 5-angle embeddings once in parallel batches (concurrency 10),
+  // skipping HTTP extraction when 512D embeddings are already persisted in MongoDB.
   const studentEmbeddingsMap = new Map();
   const CONCURRENCY = 10;
-  const preloadDeadline = Date.now() + 35000;
+  const preloadDeadline = Date.now() + 10000;
+  const studentsNeedingWarmup = [];
   for (let start = 0; start < enrolledStudents.length; start += CONCURRENCY) {
-    if (Date.now() > preloadDeadline) break;
     const batch = enrolledStudents.slice(start, start + CONCURRENCY);
+    if (Date.now() > preloadDeadline) {
+      studentsNeedingWarmup.push(...enrolledStudents.slice(start));
+      break;
+    }
     await Promise.all(batch.map(async (student) => {
       const sid = student._id.toString();
       const embs = [];
@@ -215,12 +221,39 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
       for (const lv of (student.learnedDeepFaceVariants || [])) {
         if (Array.isArray(lv) && lv.length === expectedDim) embs.push(lv);
       }
-      const profileEmbs = await getProfileEmbeddings(student);
-      for (const pe of profileEmbs) {
-        if (Array.isArray(pe) && pe.length === expectedDim) embs.push(pe);
+      if (embs.length === 0) {
+        const profileEmbs = await getProfileEmbeddings(student);
+        const validNew = [];
+        for (const pe of profileEmbs) {
+          if (Array.isArray(pe) && pe.length === expectedDim) {
+            embs.push(pe);
+            validNew.push(pe);
+          }
+        }
+        if (validNew.length > 0) {
+          // Persist to MongoDB in background so future scans need 0 HTTP profile calls
+          User.updateOne(
+            { _id: student._id },
+            { $set: { learnedDeepFaceVariants: validNew.slice(0, 12) } }
+          ).catch(() => {});
+        }
       }
       if (embs.length > 0) studentEmbeddingsMap.set(sid, embs);
     }));
+  }
+
+  // Warm up any remaining uncached students in the background for the next scan
+  if (studentsNeedingWarmup.length > 0) {
+    Promise.all(studentsNeedingWarmup.slice(0, 25).map(async (student) => {
+      const profileEmbs = await getProfileEmbeddings(student);
+      const validNew = profileEmbs.filter(pe => Array.isArray(pe) && pe.length === expectedDim);
+      if (validNew.length > 0) {
+        await User.updateOne(
+          { _id: student._id },
+          { $set: { learnedDeepFaceVariants: validNew.slice(0, 12) } }
+        ).catch(() => {});
+      }
+    })).catch(() => {});
   }
 
   const allPairs = [];

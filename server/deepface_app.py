@@ -188,4 +188,10 @@ def verify_endpoint():
 
 
 if __name__ == "__main__":
+    if DEEPFACE_INSTALLED:
+        try:
+            DeepFace.build_model(DEFAULT_MODEL)
+            print(f"[DeepFace API] Pre-warmed model '{DEFAULT_MODEL}'.")
+        except Exception as warm_err:
+            print(f"[DeepFace API] Model pre-warm skipped: {warm_err}")
     app.run(host="0.0.0.0", port=PORT, debug=False)
