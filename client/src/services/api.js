@@ -420,7 +420,10 @@ export const api = {
   },
   generateDevIds: (token, payload) => request('/dev/generate-ids', { method: 'POST', body: JSON.stringify(payload), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
   getDevBugs: (token, params = {}) => {
-    const q = new URLSearchParams(params).toString();
+    const cleanParams = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const q = new URLSearchParams(cleanParams).toString();
     return request(`/dev/bugs${q ? '?' + q : ''}`, { headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } });
   },
   updateDevBugStatus: (token, bugId, payload) => request(`/dev/bugs/${bugId}`, { method: 'PATCH', body: JSON.stringify(payload), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),

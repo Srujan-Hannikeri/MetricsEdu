@@ -321,10 +321,11 @@ exports.generateIds = async (req, res) => {
 exports.getAllBugs = async (req, res) => {
   try {
     const { status, type, severity } = req.query;
+    const isValidFilter = (v) => v && v !== 'all' && v !== 'undefined' && v !== 'null';
     const filter = {};
-    if (status && status !== 'all') filter.status = status;
-    if (type && type !== 'all') filter.type = type;
-    if (severity && severity !== 'all') filter.severity = severity;
+    if (isValidFilter(status)) filter.status = status;
+    if (isValidFilter(type)) filter.type = type;
+    if (isValidFilter(severity)) filter.severity = severity;
 
     const [bugs, total, open, investigating, resolved] = await Promise.all([
       BugFeedback.find(filter).sort({ createdAt: -1 }).limit(300).lean(),
