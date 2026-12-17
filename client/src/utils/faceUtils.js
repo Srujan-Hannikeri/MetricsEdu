@@ -689,25 +689,6 @@ async function extractProbeVariants(canvas, box, scale, isSideAngle, fSize) {
       const sharpUp = await extractFromCrop(createSharpenedCanvas(gammaCanvas));
       if (sharpUp) variants.push(sharpUp);
     }
-
-    // Direct computeFaceDescriptor (without landmark warping) for steep side-angle profiles
-    if ((isSideAngle || !forwardUp || !flipped) && typeof faceapi.computeFaceDescriptor === 'function') {
-      try {
-        const c150 = document.createElement('canvas');
-        c150.width = 150; c150.height = 150;
-        c150.getContext('2d', { willReadFrequently: true }).drawImage(forwardCanvas, 22, 18, 180, 188, 0, 0, 150, 150);
-        const rawDesc = await faceapi.computeFaceDescriptor(c150);
-        if (hasValid128D(rawDesc)) variants.push(Array.from(rawDesc));
-
-        const f150 = document.createElement('canvas');
-        f150.width = 150; f150.height = 150;
-        const fctx = f150.getContext('2d', { willReadFrequently: true });
-        fctx.translate(150, 0); fctx.scale(-1, 1);
-        fctx.drawImage(c150, 0, 0);
-        const rawFlipDesc = await faceapi.computeFaceDescriptor(f150);
-        if (hasValid128D(rawFlipDesc)) variants.push(Array.from(rawFlipDesc));
-      } catch {}
-    }
   } catch {}
   return variants;
 }
@@ -719,16 +700,20 @@ export async function detectClassroomFaces(
 ) {
   try {
 
-  // ── 1. DeepFace server (1.5 s timeout — usually offline) ──────────────────
+  // ── 1. DeepFace server (check availability & run Facenet512 + RetinaFace) ──
   try {
-    if (photoParam instanceof File || photoParam instanceof Blob) {
+    if (photoParam instanceof File || photoParam instanceof Blob || typeof photoParam === 'string') {
       const form = new FormData();
       if (courseId) form.append('courseId', courseId);
       if (division) form.append('division', division);
       if (timeSlot) form.append('timeSlot', timeSlot);
-      form.append('classroomPhoto', photoParam);
+      if (photoParam instanceof File || photoParam instanceof Blob) {
+        form.append('classroomPhoto', photoParam);
+      } else {
+        form.append('samplePhotoUrl', photoParam);
+      }
       const ctrl = new AbortController();
-      const tid  = setTimeout(() => ctrl.abort(), 1500);
+      const tid  = setTimeout(() => ctrl.abort(), 45000);
       try {
         const r = await api.analyzeClassroomDeepFace(form, ctrl.signal);
         if (!r?.unavailable && Array.isArray(r.detections) && r.detections.length > 0 && (r.matchedCount || 0) > 0)
@@ -988,14 +973,14 @@ export async function detectClassroomFaces(
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 18) continue;
 
-    // Pose-aware & distance-aware thresholds:
-    // - Tiny distant faces (< 45px): tighter (0.51) to prevent false positives on blurry background faces
-    // - Medium/clear faces (>= 45px): 0.55 for frontal, up to 0.62 for clear side-angle faces
-    const baseThreshold = fSize < 45 ? 0.51 : 0.55;
+    // Pose-aware & distance-aware thresholds (dlib ResNet-34 EER is ~0.58-0.60):
+    // - Tiny distant faces (< 45px): strict (0.48) to prevent false positives on blurry background faces
+    // - Medium/clear faces (>= 45px): 0.58 for frontal, up to 0.63 for clear side-angle faces
+    const baseThreshold = fSize < 45 ? 0.48 : 0.58;
     const isClearFace = (det.detection.score || 0) >= 0.28 && fSize >= 35;
     const threshold = det.isSideAngle && isClearFace
-      ? Math.min(0.62, baseThreshold + 0.07)
-      : (det.isSideAngle ? Math.min(0.56, baseThreshold + 0.04) : baseThreshold);
+      ? Math.min(0.63, baseThreshold + 0.05)
+      : (det.isSideAngle ? Math.min(0.52, baseThreshold + 0.03) : baseThreshold);
     const logCands  = [];
 
     for (const e of matchable) {
@@ -1061,7 +1046,7 @@ export async function detectClassroomFaces(
     const runnerUp  = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
     const fBox      = detections[p.faceIndex]?.detection?.box;
     const fMinDim   = fBox ? Math.min(fBox.width, fBox.height) : 60;
-    const margin    = fMinDim < 45 ? 0.055 : (p.dist <= 0.45 ? 0.025 : 0.04);
+    const margin    = fMinDim < 45 ? 0.06 : (p.dist <= 0.48 ? 0.02 : 0.035);
     if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
 
     assignMatch(p);

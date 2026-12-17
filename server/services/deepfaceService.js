@@ -29,35 +29,43 @@ function cosineDistance(vec1, vec2) {
 const profileEmbeddingCache = new Map();
 const MAX_PROFILE_EMBEDDING_CACHE_ENTRIES = 500;
 
-async function getProfileEmbedding(student) {
-  if (!student?.profileImage) return null;
-  const cacheKey = `${student._id || ''}:${student.profileImage}`;
+async function getProfileEmbeddings(student) {
+  const urls = Array.from(new Set([
+    student?.profileImage,
+    student?.profileAngles?.front,
+    student?.profileAngles?.left,
+    student?.profileAngles?.right,
+    student?.profileAngles?.top,
+    student?.profileAngles?.bottom
+  ].filter(u => u && !u.includes('logo.jpg'))));
+  if (urls.length === 0) return [];
+
+  const cacheKey = `${student._id || ''}:${urls.join('|')}`;
   if (profileEmbeddingCache.has(cacheKey)) {
     return profileEmbeddingCache.get(cacheKey);
   }
 
-  const embeddings = await represent(student.profileImage, {
-    model_name: DEFAULT_MODEL,
-    detector_backend: 'retinaface'
-  });
-  if (!Array.isArray(embeddings) || embeddings.length === 0) {
-    profileEmbeddingCache.set(cacheKey, null);
-    return null;
-  }
+  const results = await Promise.all(urls.map(async (url) => {
+    const embeddings = await represent(url, {
+      model_name: DEFAULT_MODEL,
+      detector_backend: 'retinaface'
+    });
+    if (!Array.isArray(embeddings) || embeddings.length === 0) return null;
+    return embeddings.find(item =>
+      Array.isArray(item.embedding) && item.embedding.length > 128
+    )?.embedding || embeddings[0]?.embedding || null;
+  }));
 
-  const embedding = embeddings.find(item =>
-    Array.isArray(item.embedding) && item.embedding.length > 128
-  )?.embedding || embeddings[0]?.embedding || null;
-
+  const valid = results.filter(Boolean);
   if (profileEmbeddingCache.size >= MAX_PROFILE_EMBEDDING_CACHE_ENTRIES) {
     const oldestKey = profileEmbeddingCache.keys().next().value;
     if (oldestKey) profileEmbeddingCache.delete(oldestKey);
   }
-  profileEmbeddingCache.set(cacheKey, embedding);
-  return embedding;
+  profileEmbeddingCache.set(cacheKey, valid);
+  return valid;
 }
 
-function toBase64Image(imageInput) {
+async function toBase64Image(imageInput) {
   if (!imageInput) return null;
   if (Buffer.isBuffer(imageInput)) {
     return `data:image/jpeg;base64,${imageInput.toString('base64')}`;
@@ -65,7 +73,19 @@ function toBase64Image(imageInput) {
 
   if (typeof imageInput === 'string') {
     if (imageInput.startsWith('data:image/')) return imageInput;
-    if (imageInput.startsWith('http://') || imageInput.startsWith('https://')) return imageInput;
+    if (imageInput.startsWith('http://') || imageInput.startsWith('https://')) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 8000);
+        const res = await fetch(imageInput, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          return `data:image/jpeg;base64,${buf.toString('base64')}`;
+        }
+      } catch {}
+      return imageInput;
+    }
     const clean = imageInput.replace(/^\//, '');
     const serverRoot = path.join(__dirname, '..');
     const candidates = [
@@ -104,7 +124,7 @@ async function represent(imageInput, options = {}) {
   const available = await isDeepFaceApiAvailable();
   if (!available) return null;
 
-  const base64Img = toBase64Image(imageInput);
+  const base64Img = await toBase64Image(imageInput);
   if (!base64Img) return null;
 
   const configuredBackend = options.detector_backend || DEFAULT_DETECTOR;
@@ -112,7 +132,7 @@ async function represent(imageInput, options = {}) {
 
   for (const backend of backends) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    const timer = setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch(`${DEEPFACE_API_URL}/represent`, {
         method: 'POST',
@@ -176,31 +196,46 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   }
 
   // Facenet512 published EER threshold is 0.30 cosine distance.
-  // Use 0.28 to support 3/4 & side-angle poses while still enforcing a 0.08 ambiguity margin.
-  const threshold = options.threshold || 0.28;
+  const threshold = options.threshold || 0.30;
+  const expectedDim = detectedFaces.find(f => Array.isArray(f.embedding) && f.embedding.length > 0)?.embedding?.length || 512;
+
+  // Preload all student 5-angle embeddings once in parallel batches (concurrency 6)
+  const studentEmbeddingsMap = new Map();
+  const CONCURRENCY = 6;
+  for (let start = 0; start < enrolledStudents.length; start += CONCURRENCY) {
+    const batch = enrolledStudents.slice(start, start + CONCURRENCY);
+    await Promise.all(batch.map(async (student) => {
+      const sid = student._id.toString();
+      const embs = [];
+      if (Array.isArray(student.faceDescriptor) && student.faceDescriptor.length === expectedDim) {
+        embs.push(student.faceDescriptor);
+      }
+      const profileEmbs = await getProfileEmbeddings(student);
+      for (const pe of profileEmbs) {
+        if (Array.isArray(pe) && pe.length === expectedDim) embs.push(pe);
+      }
+      if (embs.length > 0) studentEmbeddingsMap.set(sid, embs);
+    }));
+  }
+
   const allPairs = [];
 
   for (let i = 0; i < detectedFaces.length; i++) {
     const face = detectedFaces[i];
     if (!Array.isArray(face.embedding) || face.embedding.length === 0) continue;
 
-    const faceVec = face.embedding;
-    let faceNorm = 0;
-    for (let k = 0; k < faceVec.length; k++) faceNorm += faceVec[k] * faceVec[k];
-    faceNorm = Math.sqrt(faceNorm);
-
     for (const student of enrolledStudents) {
-      let studentEmbedding = null;
-      if (Array.isArray(student.faceDescriptor) &&
-          student.faceDescriptor.length === face.embedding.length) {
-        studentEmbedding = student.faceDescriptor;
-      } else {
-        studentEmbedding = await getProfileEmbedding(student);
+      const sid = student._id.toString();
+      const studentEmbeddings = studentEmbeddingsMap.get(sid);
+      if (!studentEmbeddings || studentEmbeddings.length === 0) continue;
+      let bestDist = Infinity;
+      for (const emb of studentEmbeddings) {
+        if (!emb || emb.length !== face.embedding.length) continue;
+        const d = cosineDistance(face.embedding, emb);
+        if (d < bestDist) bestDist = d;
       }
-      if (!studentEmbedding || studentEmbedding.length !== face.embedding.length) continue;
-      const dist = cosineDistance(face.embedding, studentEmbedding);
-      if (dist <= threshold) {
-        allPairs.push({ faceIndex: i, student, dist });
+      if (bestDist <= threshold) {
+        allPairs.push({ faceIndex: i, student, dist: bestDist });
       }
     }
   }
@@ -220,22 +255,43 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   const matchedStudentIds = new Set();
   const assignments = new Array(detectedFaces.length).fill(null);
 
-  for (const pair of allPairs) {
+  const assignPair = (pair) => {
     const sid = pair.student._id.toString();
-    if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
-
-    // Ambiguity check: best must beat 2nd-best by at least 0.08 cosine distance
-    const facePairs = pairsByFace.get(pair.faceIndex) || [];
-    const secondBest = facePairs.find(p => p.student._id.toString() !== sid);
-    if (secondBest && pair.dist + 0.08 >= secondBest.dist) continue;
-
     assignedFaces.add(pair.faceIndex);
     matchedStudentIds.add(sid);
     assignments[pair.faceIndex] = {
       student: pair.student,
-      // Scale: dist=0 → 99.5%, dist=threshold → 85%, clamped to [85, 99.5]
-      confidence: Math.min(99.5, Math.max(85, Math.round(99.5 - (pair.dist / threshold) * 14.5)))
+      confidence: Math.min(99.5, Math.max(85, Math.round((99.5 - (pair.dist / threshold) * 14.5) * 10) / 10))
     };
+  };
+
+  // Pass 1: Strict ambiguity check across all candidates
+  for (const pair of allPairs) {
+    const sid = pair.student._id.toString();
+    if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
+
+    const facePairs = pairsByFace.get(pair.faceIndex) || [];
+    const secondBest = facePairs.find(p => p.student._id.toString() !== sid);
+    if (secondBest && pair.dist + 0.05 >= secondBest.dist) continue;
+
+    assignPair(pair);
+  }
+
+  // Pass 2: Re-evaluate remaining unmatched faces against remaining unmatched students
+  for (const pair of allPairs) {
+    const sid = pair.student._id.toString();
+    if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
+
+    const remainingPairs = (pairsByFace.get(pair.faceIndex) || []).filter(
+      p => !matchedStudentIds.has(p.student._id.toString())
+    );
+    const bestRemaining = remainingPairs[0];
+    if (!bestRemaining || bestRemaining.student._id.toString() !== sid) continue;
+
+    const secondBest = remainingPairs.find(p => p.student._id.toString() !== sid);
+    if (secondBest && pair.dist + 0.035 >= secondBest.dist) continue;
+
+    assignPair(pair);
   }
 
   const detections = detectedFaces.map((face, i) => {

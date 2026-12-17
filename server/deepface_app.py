@@ -38,7 +38,13 @@ def decode_image_data(img_input):
                 img_input = img_input.split(",", 1)[1]
             img_bytes = base64.b64decode(img_input)
             temp = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
-            temp.write(img_bytes)
+            try:
+                from PIL import Image
+                import io
+                pil_img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+                pil_img.save(temp.name, format="JPEG", quality=92)
+            except Exception:
+                temp.write(img_bytes)
             temp.close()
             return temp.name
         except Exception as e:
