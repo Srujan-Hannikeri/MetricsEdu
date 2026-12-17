@@ -333,15 +333,19 @@ export default function TeacherDashboard({ user }) {
   const [selectedTimetableDiv, setSelectedTimetableDiv] = useState('A');
   const [loadingTimetable, setLoadingTimetable] = useState(false);
 
-  // Classroom photo
-  const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState(null);
-  const [isSamplePhoto, setIsSamplePhoto] = useState(false);
+  // Classroom photos (up to 5 group photos — a student matched in ANY photo is marked Present)
+  const [classroomPhotos, setClassroomPhotos] = useState([]); // [{ id, file, preview, isSample, result }]
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeStatus, setAnalyzeStatus] = useState(''); // step-by-step progress text
-  const [detectionResults, setDetectionResults] = useState(null);
   const [studentStatusMap, setStudentStatusMap] = useState({});
   const [overriddenMap, setOverriddenMap] = useState({});
+
+  const activePhoto = classroomPhotos[activePhotoIdx] || classroomPhotos[0] || null;
+  const imagePreview = activePhoto?.preview || null;
+  const imageFile = activePhoto?.file || null;
+  const isSamplePhoto = Boolean(activePhoto?.isSample);
+  const detectionResults = activePhoto?.result || null;
 
   // Sessions
   const [sessions, setSessions] = useState([]);
@@ -409,6 +413,26 @@ export default function TeacherDashboard({ user }) {
       URL.revokeObjectURL(classroomPreviewUrlRef.current);
     }
   }, []);
+
+  // Keep canvas in sync when switching between the up-to-5 uploaded photos
+  useEffect(() => {
+    if (!activePhoto?.preview || !activePhoto?.result || !canvasRef.current) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { drawClassroomCanvas } = await import('../utils/faceUtils');
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = activePhoto.preview;
+        img.onload = () => {
+          if (!cancelled && canvasRef.current) {
+            drawClassroomCanvas(canvasRef.current, img, activePhoto.result.detections || []);
+          }
+        };
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [activePhotoIdx, activePhoto?.preview, activePhoto?.result]);
 
   // ── Load all timetable slots assigned to this teacher ───────────────────
   const loadAssignedSlots = async (includeDepartment = false) => {
@@ -567,15 +591,22 @@ export default function TeacherDashboard({ user }) {
     loadStudents(selectedCourseId, selectedDivision);
   }, [selectedCourseId, selectedSlot]);
 
+  const clearClassroomPhotos = () => {
+    hasUserSelectedPhotoRef.current = false;
+    setClassroomPhotos(prev => {
+      prev.forEach(p => {
+        if (p.preview?.startsWith('blob:')) URL.revokeObjectURL(p.preview);
+      });
+      return [];
+    });
+    setActivePhotoIdx(0);
+  };
+
   const loadStudents = async (cId, division, clearPhoto = false) => {
     const requestId = ++studentsRequestId.current;
     setLoadingStudents(true);
     if (clearPhoto) {
-      hasUserSelectedPhotoRef.current = false;
-      setDetectionResults(null);
-      setImagePreview(null);
-      setImageFile(null);
-      setIsSamplePhoto(false);
+      clearClassroomPhotos();
     }
     try {
       const data = await api.getCourseStudents(cId, division);
@@ -593,11 +624,7 @@ export default function TeacherDashboard({ user }) {
 
   // When a slot is picked from "My Classes" panel
   const handleSelectSlot = (slot) => {
-    hasUserSelectedPhotoRef.current = false;
-    setDetectionResults(null);
-    setImagePreview(null);
-    setImageFile(null);
-    setIsSamplePhoto(false);
+    clearClassroomPhotos();
     setSelectedSlot(slot);
     setSelectedCourseId(slot.course?._id || '');
     setTimeSlot(slot.timeSlot || TIME_SLOTS[0]);
@@ -605,24 +632,37 @@ export default function TeacherDashboard({ user }) {
     setActiveTab('take-attendance');
   };
 
-  // Photo handlers
+  // Photo handlers (supports up to 5 group photos)
   const handlePhotoUpload = async (e) => {
     if (!isWindowOpen) return;
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
+    const remainingSlots = Math.max(0, 5 - classroomPhotos.length);
+    if (remainingSlots === 0) {
+      alert('You can add up to 5 classroom photos. Remove one to add another.');
+      return;
+    }
+    const toProcess = files.slice(0, remainingSlots);
     setSuccessBanner('');
-    setDetectionResults(null);
     hasUserSelectedPhotoRef.current = true;
     try {
-      const optimizedFile = await compressClassroomPhoto(file);
-      if (classroomPreviewUrlRef.current) {
-        URL.revokeObjectURL(classroomPreviewUrlRef.current);
-      }
-      classroomPreviewUrlRef.current = URL.createObjectURL(optimizedFile);
-      setImageFile(optimizedFile);
-      setIsSamplePhoto(false);
-      setImagePreview(classroomPreviewUrlRef.current);
+      const prepared = await Promise.all(toProcess.map(async (file, idx) => {
+        const optimizedFile = await compressClassroomPhoto(file);
+        const preview = URL.createObjectURL(optimizedFile);
+        return {
+          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          file: optimizedFile,
+          preview,
+          isSample: false,
+          result: null
+        };
+      }));
+      setClassroomPhotos(prev => {
+        const next = [...prev, ...prepared].slice(0, 5);
+        setActivePhotoIdx(prev.length);
+        return next;
+      });
     } catch (error) {
       alert(error.message || 'Could not prepare the classroom photo.');
     }
@@ -631,74 +671,125 @@ export default function TeacherDashboard({ user }) {
   const handleUseSampleClassroom = (path = '/classroom_60_divA.jpg') => {
     if (!isWindowOpen) return;
     hasUserSelectedPhotoRef.current = true;
-    if (classroomPreviewUrlRef.current) {
-      URL.revokeObjectURL(classroomPreviewUrlRef.current);
-      classroomPreviewUrlRef.current = '';
-    }
-    setImageFile(null); setIsSamplePhoto(true);
-    setImagePreview(path); setDetectionResults(null);
+    setSuccessBanner('');
+    setClassroomPhotos(prev => {
+      const existingIdx = prev.findIndex(p => p.isSample && p.preview === path);
+      if (existingIdx !== -1) {
+        setActivePhotoIdx(existingIdx);
+        return prev;
+      }
+      if (prev.length >= 5) {
+        alert('You can add up to 5 classroom photos. Remove one to add another.');
+        return prev;
+      }
+      const next = [...prev, {
+        id: `sample-${Date.now()}`,
+        file: null,
+        preview: path,
+        isSample: true,
+        result: null
+      }];
+      setActivePhotoIdx(next.length - 1);
+      return next;
+    });
+  };
+
+  const handleRemoveClassroomPhoto = (idxToRemove) => {
+    setClassroomPhotos(prev => {
+      const target = prev[idxToRemove];
+      if (target?.preview?.startsWith('blob:')) URL.revokeObjectURL(target.preview);
+      const next = prev.filter((_, i) => i !== idxToRemove);
+      setActivePhotoIdx(cur => (next.length === 0 ? 0 : Math.min(cur, next.length - 1)));
+      return next;
+    });
   };
 
   const handleAnalyzePhoto = async () => {
-    if (!isWindowOpen || !imagePreview || analyzeInFlightRef.current) return;
+    if (!isWindowOpen || classroomPhotos.length === 0 || analyzeInFlightRef.current) return;
     analyzeInFlightRef.current = true;
     setIsAnalyzing(true); setAnalyzeStatus('Loading AI models…'); setSuccessBanner('');
     try {
-      // Pre-load models first so the UI shows the step, then yield
       const { detectClassroomFaces, drawClassroomCanvas, loadFaceModels } = await import('../utils/faceUtils');
       await loadFaceModels();
-      setAnalyzeStatus('Loading classroom photo…');
-      await new Promise(r => setTimeout(r, 0)); // yield
-
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.src = imagePreview;
-      await new Promise((resolve, reject) => {
-        const timeoutId = setTimeout(() => reject(new Error('The photo took too long to load. Please use a smaller image.')), 15000);
-        img.onload = () => { clearTimeout(timeoutId); resolve(); };
-        img.onerror = () => { clearTimeout(timeoutId); reject(new Error('Could not load the classroom photo.')); };
-      });
-
-      setAnalyzeStatus('Detecting faces…');
-      await new Promise(r => setTimeout(r, 0)); // yield before heavy TF.js work
 
       const targetDivision = selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '';
-      const photoPayload = imageFile || imagePreview;
-      const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
+      const updatedPhotos = [...classroomPhotos];
+      const matchedUnionIds = new Set();
+      let totalFacesAll = 0;
 
-      setAnalyzeStatus('Matching students…');
-      await new Promise(r => setTimeout(r, 0));
+      for (let i = 0; i < updatedPhotos.length; i++) {
+        const photo = updatedPhotos[i];
+        setAnalyzeStatus(
+          updatedPhotos.length > 1
+            ? `Scanning photo ${i + 1} of ${updatedPhotos.length}…`
+            : 'Loading classroom photo…'
+        );
+        await new Promise(r => setTimeout(r, 0));
+
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = photo.preview;
+        await new Promise((resolve, reject) => {
+          const timeoutId = setTimeout(() => reject(new Error('The photo took too long to load. Please use a smaller image.')), 15000);
+          img.onload = () => { clearTimeout(timeoutId); resolve(); };
+          img.onerror = () => { clearTimeout(timeoutId); reject(new Error('Could not load the classroom photo.')); };
+        });
+
+        setAnalyzeStatus(
+          updatedPhotos.length > 1
+            ? `Detecting & matching faces in photo ${i + 1} of ${updatedPhotos.length}…`
+            : 'Detecting & matching faces…'
+        );
+        await new Promise(r => setTimeout(r, 0));
+
+        const photoPayload = photo.file || photo.preview;
+        const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
+        updatedPhotos[i] = { ...photo, result };
+        totalFacesAll += result?.totalFaces || 0;
+
+        if (result?.detections?.length > 0) {
+          result.detections.forEach(d => {
+            if (d.isMatch && d.student) {
+              const sid = (d.student._id || d.student.id || d.student).toString();
+              matchedUnionIds.add(sid);
+            }
+          });
+        }
+      }
 
       const updated = {};
       students.forEach(s => { updated[s._id] = 'Absent'; });
-      if (result.detections?.length > 0) {
-        result.detections.forEach(d => {
-          if (d.isMatch && d.student) {
-            const studentId = d.student._id || d.student.id || d.student;
-            updated[studentId] = 'Present';
-          }
-        });
-      }
+      matchedUnionIds.forEach(sid => { updated[sid] = 'Present'; });
+
+      setClassroomPhotos(updatedPhotos);
       setStudentStatusMap(updated);
-      setDetectionResults(result);
       learnedStudentIdsRef.current = new Set();
       setAnalyzeStatus('');
 
-      if (result.requiresApiKey || (result.success === false && result.message)) {
-        setSuccessBanner(`⚠️ ${result.message}`);
-      } else if (result.totalFaces === 0) {
-        setSuccessBanner('⚠️ No human face detected in the photo. All students remain Absent.');
-      } else if (result.matchedCount === 0) {
-        if ((result.registeredProfileCount || 0) === 0) {
+      const activeRes = updatedPhotos[activePhotoIdx]?.result || updatedPhotos[0]?.result;
+      if (totalFacesAll === 0) {
+        setSuccessBanner('⚠️ No human face detected in the uploaded photo(s). All students remain Absent.');
+      } else if (matchedUnionIds.size === 0) {
+        if ((activeRes?.registeredProfileCount || 0) === 0) {
           setSuccessBanner('⚠️ Faces detected, but no enrolled student has a registered profile photo or face descriptor. Re-register profile photos to enable recognition.');
         } else {
           setSuccessBanner('⚠️ Faces detected, but the matches were not reliable enough to name. 0 students marked Present.');
         }
       } else {
-        setSuccessBanner(`✓ AI Vision recognized ${result.matchedCount} out of ${result.totalFaces} face(s) in the photo!`);
+        setSuccessBanner(
+          `✓ AI Vision recognized ${matchedUnionIds.size} unique student(s) across ${updatedPhotos.length} photo${updatedPhotos.length > 1 ? 's' : ''} (${totalFacesAll} total face(s) detected)!`
+        );
       }
 
-      setTimeout(() => { if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, result.detections); }, 100);
+      const activeItem = updatedPhotos[activePhotoIdx] || updatedPhotos[0];
+      if (activeItem?.result && canvasRef.current) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = activeItem.preview;
+        img.onload = () => {
+          if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, activeItem.result.detections || []);
+        };
+      }
     } catch (e) {
       setAnalyzeStatus('');
       alert('Face recognition error: ' + e.message);
@@ -770,14 +861,18 @@ export default function TeacherDashboard({ user }) {
       const sid = student._id.toString();
       handleToggleStatus(sid, 'Present');
 
-      // Update detection box immediately so canvas turns green
+      // Update detection box immediately in the active photo so canvas turns green
       const updatedDetections = (detectionResults?.detections || []).map(d =>
         d.faceIndex === taggingFace.faceIndex
           ? { ...d, isMatch: true, student, confidence: 100 }
           : d
       );
       const matchedCount = updatedDetections.filter(d => d.isMatch).length;
-      setDetectionResults(prev => prev ? { ...prev, detections: updatedDetections, matchedCount } : prev);
+      setClassroomPhotos(prev => prev.map((p, idx) =>
+        idx === activePhotoIdx && p.result
+          ? { ...p, result: { ...p.result, detections: updatedDetections, matchedCount } }
+          : p
+      ));
 
       if (canvasRef.current && imagePreview) {
         const { drawClassroomCanvas } = await import('../utils/faceUtils');
@@ -841,10 +936,11 @@ export default function TeacherDashboard({ user }) {
     if (!isWindowOpen) { alert(windowStatus.reason); return; }
     setSavingAttendance(true); setSuccessBanner('');
     try {
-      // Upload both photos in parallel to cut wait time in half
+      const primaryPhoto = classroomPhotos[0] || activePhoto;
+      // Upload teacher + primary classroom photos in parallel to cut wait time in half
       const [teacherPhotoUrl, classroomPhotoUrl] = await Promise.all([
-        teacherSelfieFile ? api.uploadBlob(teacherSelfieFile, 'classroom') : Promise.resolve(null),
-        imageFile         ? api.uploadBlob(imageFile,         'classroom') : Promise.resolve(null)
+        teacherSelfieFile  ? api.uploadBlob(teacherSelfieFile, 'classroom') : Promise.resolve(null),
+        primaryPhoto?.file ? api.uploadBlob(primaryPhoto.file, 'classroom') : Promise.resolve(null)
       ]);
 
       const formData = new FormData();
@@ -860,22 +956,31 @@ export default function TeacherDashboard({ user }) {
       else if (teacherSelfiePreview) formData.append('teacherPhoto', teacherSelfiePreview);
 
       // Classroom photo
-      if (classroomPhotoUrl)                    formData.append('classroomPhotoUrl', classroomPhotoUrl);
-      else if (imageFile)                        formData.append('classroomPhoto',    imageFile);
-      else if (isSamplePhoto && imagePreview)    formData.append('samplePhotoUrl',    imagePreview);
+      if (classroomPhotoUrl)                              formData.append('classroomPhotoUrl', classroomPhotoUrl);
+      else if (primaryPhoto?.file)                        formData.append('classroomPhoto',    primaryPhoto.file);
+      else if (primaryPhoto?.isSample && primaryPhoto?.preview) formData.append('samplePhotoUrl', primaryPhoto.preview);
 
-      if (detectionResults?.detections) {
-        // Strip descriptor arrays before sending — server only needs box/isMatch/student/confidence.
-        // Descriptors are 128-float arrays that can be 50KB+ for a full class — removing them
-        // cuts the POST body by ~90% and is the main cause of slow saves.
-        const slimDetections = detectionResults.detections.map(d => ({
-          faceIndex: d.faceIndex,
-          box:       d.box,
-          isMatch:   d.isMatch,
-          student:   d.student ? { _id: d.student._id || d.student.id, name: d.student.name, usn: d.student.usn } : null,
-          confidence: d.confidence
-        }));
-        formData.append('detections', JSON.stringify(slimDetections));
+      // Merge detections across all analyzed photos (any student matched in any photo is kept)
+      const mergedDetections = [];
+      const seenMatchedIds = new Set();
+      for (const p of classroomPhotos) {
+        for (const d of (p.result?.detections || [])) {
+          if (d.isMatch && d.student) {
+            const sid = (d.student._id || d.student.id || d.student).toString();
+            if (seenMatchedIds.has(sid)) continue;
+            seenMatchedIds.add(sid);
+          }
+          mergedDetections.push({
+            faceIndex: mergedDetections.length,
+            box:       d.box,
+            isMatch:   d.isMatch,
+            student:   d.student ? { _id: d.student._id || d.student.id, name: d.student.name, usn: d.student.usn } : null,
+            confidence: d.confidence
+          });
+        }
+      }
+      if (mergedDetections.length > 0) {
+        formData.append('detections', JSON.stringify(mergedDetections));
       }
       formData.append('manualOverrides',   JSON.stringify(studentStatusMap));
 
@@ -1206,11 +1311,7 @@ export default function TeacherDashboard({ user }) {
               <div className="md:col-span-2">
                 <label className="text-xs font-semibold text-slate-300 mb-1.5 block">Subject / Course</label>
                 <select value={selectedCourseId} onChange={e => {
-                  hasUserSelectedPhotoRef.current = false;
-                  setDetectionResults(null);
-                  setImagePreview(null);
-                  setImageFile(null);
-                  setIsSamplePhoto(false);
+                  clearClassroomPhotos();
                   setSelectedCourseId(e.target.value);
                 }}
                   className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]">
@@ -1342,16 +1443,60 @@ export default function TeacherDashboard({ user }) {
                   className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#38bdf8] text-xs font-bold border border-cyan-500/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Sparkles className="w-3.5 h-3.5" /> Sample (Div B)
                 </button>
-                <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!isWindowOpen}
+                <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!isWindowOpen || classroomPhotos.length >= 5}
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-extrabold shadow-md flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
-                  <Upload className="w-3.5 h-3.5" /> Upload Photo
+                  <Upload className="w-3.5 h-3.5" /> {classroomPhotos.length > 0 ? `Add Photo (${classroomPhotos.length}/5)` : 'Upload Photos (Up to 5)'}
                 </button>
-                <input type="file" ref={fileInputRef} onChange={handlePhotoUpload} accept=".jpg,.jpeg,.png,.webp" disabled={!isWindowOpen} className="hidden" />
+                <input type="file" multiple ref={fileInputRef} onChange={handlePhotoUpload} accept=".jpg,.jpeg,.png,.webp" disabled={!isWindowOpen} className="hidden" />
               </div>
             </div>
 
-            {imagePreview ? (
+            {classroomPhotos.length > 0 ? (
               <div className="space-y-4">
+                {/* 5-Photo Thumbnail Strip */}
+                <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                  {classroomPhotos.map((p, idx) => {
+                    const isActive = idx === activePhotoIdx;
+                    const pMatched = p.result?.matchedCount || 0;
+                    const pTotal = p.result?.totalFaces || 0;
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => setActivePhotoIdx(idx)}
+                        className={`relative group cursor-pointer shrink-0 w-24 rounded-xl overflow-hidden border-2 transition-all bg-[#040d1a] ${
+                          isActive ? 'border-[#00C49F] shadow-lg shadow-teal-500/20' : 'border-[#133966] hover:border-cyan-400/60'
+                        }`}
+                      >
+                        <img src={p.preview} alt={`Group ${idx + 1}`} className="w-24 h-16 object-cover" />
+                        <button
+                          type="button"
+                          onClick={(ev) => { ev.stopPropagation(); handleRemoveClassroomPhoto(idx); }}
+                          title="Remove photo"
+                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600/90 hover:bg-rose-500 text-white text-[10px] font-black flex items-center justify-center opacity-85 group-hover:opacity-100"
+                        >
+                          ×
+                        </button>
+                        <div className="px-1.5 py-0.5 text-[10px] font-mono flex items-center justify-between bg-[#071b34]/95">
+                          <span className={isActive ? 'text-[#00C49F] font-bold' : 'text-slate-300'}>#{idx + 1}</span>
+                          {p.result && (
+                            <span className="text-cyan-300">{pMatched}/{pTotal}</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {classroomPhotos.length < 5 && (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={!isWindowOpen}
+                      className="shrink-0 w-24 h-[84px] rounded-xl border-2 border-dashed border-[#133966] hover:border-[#00C49F] bg-[#040d1a]/60 text-slate-400 hover:text-[#00C49F] flex flex-col items-center justify-center gap-1 text-[10px] font-bold transition-colors"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>Add ({5 - classroomPhotos.length} left)</span>
+                    </button>
+                  )}
+                </div>
                 <div className="relative rounded-2xl overflow-hidden border-2 border-[#133966] bg-[#040d1a] flex items-center justify-center min-h-[300px] max-h-[560px] shadow-2xl">
                   <canvas
                     ref={canvasRef}
@@ -1404,9 +1549,15 @@ export default function TeacherDashboard({ user }) {
                         </div>
                         <div className="h-8 w-px bg-[#133966]" />
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Matched</span>
-                          <span className={`font-mono font-bold text-sm ${detectionResults.matchedCount === 0 ? 'text-rose-400' : 'text-[#00C49F]'}`}>
-                            {detectionResults.matchedCount}
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                            {classroomPhotos.length > 1 ? 'Total Matched (All)' : 'Matched'}
+                          </span>
+                          <span className={`font-mono font-bold text-sm ${
+                            Object.values(studentStatusMap).filter(v => v === 'Present').length === 0 ? 'text-rose-400' : 'text-[#00C49F]'
+                          }`}>
+                            {classroomPhotos.length > 1
+                              ? `${Object.values(studentStatusMap).filter(v => v === 'Present').length} (${detectionResults.matchedCount} here)`
+                              : detectionResults.matchedCount}
                           </span>
                         </div>
                       </>
@@ -1425,8 +1576,8 @@ export default function TeacherDashboard({ user }) {
                 <div className="w-16 h-16 rounded-2xl bg-[#00a896]/15 border border-[#00a896]/30 text-[#00C49F] flex items-center justify-center mx-auto mb-4 group-hover:scale-110 transition-transform">
                   <Camera className="w-8 h-8" />
                 </div>
-                <h3 className="text-base font-bold text-white mb-1">{isWindowOpen ? 'Upload classroom photo or use a sample' : 'Classroom photo upload is locked'}</h3>
-                <p className="text-xs text-slate-300 max-w-md mx-auto">Smart AI Vision automatically scans and recognizes each face against enrolled student profiles in real-time.</p>
+                <h3 className="text-base font-bold text-white mb-1">{isWindowOpen ? 'Upload up to 5 classroom photos or use a sample' : 'Classroom photo upload is locked'}</h3>
+                <p className="text-xs text-slate-300 max-w-md mx-auto">Upload multiple angles/rows (up to 5 photos) — if a student is recognized in any photo, they are automatically marked Present.</p>
               </div>
             )}
           </div>
