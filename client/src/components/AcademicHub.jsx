@@ -113,6 +113,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [announcementFilter, setAnnouncementFilter] = useState('all');
   const [quizAnswers, setQuizAnswers] = useState({});
   const [activeQuizPostId, setActiveQuizPostId] = useState(null);
+  const [startedQuizzes, setStartedQuizzes] = useState({});
   const [quizRemainingSeconds, setQuizRemainingSeconds] = useState(null);
   const quizEndTimesRef = useRef({});
   const [submittingQuiz, setSubmittingQuiz] = useState({});
@@ -537,7 +538,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       return;
     }
     const post = posts.find(p => p._id === activeQuizPostId);
-    if (!post || post.type !== 'quiz' || post.mySubmission) {
+    if (!post || post.type !== 'quiz' || post.mySubmission || !startedQuizzes[post._id]) {
       setQuizRemainingSeconds(null);
       return;
     }
@@ -555,7 +556,15 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     tick();
     const timerId = setInterval(tick, 1000);
     return () => clearInterval(timerId);
-  }, [activeQuizPostId, posts, user?.role]);
+  }, [activeQuizPostId, posts, user?.role, startedQuizzes]);
+
+  const handleStartQuiz = (post) => {
+    const durationMins = Math.max(1, Number(post?.durationMinutes) || 10);
+    if (!quizEndTimesRef.current[post._id]) {
+      quizEndTimesRef.current[post._id] = Date.now() + durationMins * 60 * 1000;
+    }
+    setStartedQuizzes(prev => ({ ...prev, [post._id]: true }));
+  };
 
   const toggleQuizResults = async (postId) => {
     if (viewingResults[postId]) {
@@ -1259,6 +1268,18 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                       })}
                     </div>
                   </div>
+                ) : !startedQuizzes[activeQuizPost._id] ? (
+                  <div className="rounded-2xl border border-[#133966] bg-[#040d1a] p-5 text-center space-y-3">
+                    <div className="mx-auto w-12 h-12 rounded-2xl bg-[#00a896]/15 border border-[#00a896]/40 flex items-center justify-center text-[#00C49F]">
+                      <Clock className="h-6 w-6" />
+                    </div>
+                    <h4 className="text-sm sm:text-base font-black text-white">
+                      Time Limit: {activeQuizPost.durationMinutes || 10} Minute{(activeQuizPost.durationMinutes || 10) === 1 ? '' : 's'}
+                    </h4>
+                    <p className="text-xs text-slate-300 leading-relaxed max-w-sm mx-auto">
+                      This quiz has <strong>{activeQuizPost.questions?.length || 0}</strong> question{(activeQuizPost.questions?.length || 0) === 1 ? '' : 's'} and a time limit of <strong>{activeQuizPost.durationMinutes || 10} minute{(activeQuizPost.durationMinutes || 10) === 1 ? '' : 's'}</strong>. The timer starts as soon as you click <strong>Start Quiz</strong> and will auto-submit when time expires.
+                    </p>
+                  </div>
                 ) : (
                   activeQuizPost.questions?.map((question, qIdx) => (
                     <div key={`${activeQuizPost._id}-modal-q-${qIdx}`} className="rounded-xl border border-[#133966] bg-[#040d1a] p-3">
@@ -1300,9 +1321,18 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                   onClick={() => setActiveQuizPostId(null)}
                   className="px-4 py-2 rounded-xl border border-[#133966] bg-[#040d1a] text-xs font-bold text-slate-300 hover:text-white"
                 >
-                  Close
+                  {activeQuizPost.mySubmission || startedQuizzes[activeQuizPost._id] ? 'Close' : 'Cancel'}
                 </button>
-                {!activeQuizPost.mySubmission && (
+                {!activeQuizPost.mySubmission && !startedQuizzes[activeQuizPost._id] && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartQuiz(activeQuizPost)}
+                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-xs font-black text-[#040d1a] hover:opacity-90"
+                  >
+                    Start Quiz
+                  </button>
+                )}
+                {!activeQuizPost.mySubmission && startedQuizzes[activeQuizPost._id] && (
                   <button
                     type="button"
                     onClick={() => handleQuizSubmit(activeQuizPost._id, activeQuizPost.questions)}

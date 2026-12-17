@@ -973,14 +973,12 @@ export async function detectClassroomFaces(
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 16) continue;
 
-    // Balanced pose-aware thresholds for dlib ResNet-34 128D embeddings (EER ~0.58):
-    // - Small/distant faces (< 45px): 0.51
-    // - Clear frontal faces (>= 45px): 0.55
-    // - Clear side-angle faces: up to 0.59
-    const baseThreshold = fSize < 45 ? 0.51 : 0.55;
-    const isClearFace = (det.detection.score || 0) >= 0.35 && fSize >= 35;
+    // Precision-first thresholds: never force wrong-person matches on steep side profiles;
+    // uncertain faces stay "? Unrecognized Face" so teacher can click-to-tag & learn them once.
+    const baseThreshold = fSize < 45 ? 0.47 : 0.51;
+    const isClearFace = (det.detection.score || 0) >= 0.45 && fSize >= 40;
     const threshold = det.isSideAngle && isClearFace
-      ? Math.min(0.59, baseThreshold + 0.04)
+      ? Math.min(0.53, baseThreshold + 0.02)
       : baseThreshold;
     const logCands  = [];
 
@@ -1047,16 +1045,16 @@ export async function detectClassroomFaces(
     const runnerUp  = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
     const fBox      = detections[p.faceIndex]?.detection?.box;
     const fMinDim   = fBox ? Math.min(fBox.width, fBox.height) : 60;
-    const margin    = fMinDim < 45 ? 0.045 : (p.dist <= 0.48 ? 0.025 : 0.035);
+    const margin    = fMinDim < 45 ? 0.06 : (p.dist <= 0.43 ? 0.035 : 0.05);
     if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
 
     assignMatch(p);
   }
 
   // Pass 2: Re-evaluate remaining unmatched faces against ONLY remaining unmatched students
-  // only for confident matches (dist <= 0.52) so borderline guesses are not forced.
+  // only for very confident matches (dist <= 0.46) so borderline guesses are not forced.
   for (const p of allPairs) {
-    if ((p.rawDist ?? p.dist) > 0.52) continue;
+    if ((p.rawDist ?? p.dist) > 0.46) continue;
     const sid = p.student._id?.toString() || p.student.usn;
     if (assignedFaces.has(p.faceIndex) || matchedIds.has(sid)) continue;
 

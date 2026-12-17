@@ -110,7 +110,7 @@ def represent_endpoint():
                     img_path=temp_path,
                     model_name=model_name,
                     detector_backend=backend,
-                    enforce_detection=False
+                    enforce_detection=True
                 )
                 if representations:
                     break
@@ -120,11 +120,11 @@ def represent_endpoint():
         for rep in representations:
             area = rep.get("facial_area", {})
             conf = rep.get("face_confidence", 0.0)
-            if conf is None or conf < 0.50:
+            if conf is None or conf < 0.65:
                 continue
             w = area.get("w", 0) or 0
             h = area.get("h", 0) or 0
-            if w < 18 or h < 18:
+            if w < 20 or h < 20:
                 continue
             results.append({
                 "embedding": rep.get("embedding", []),
