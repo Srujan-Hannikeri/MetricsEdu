@@ -750,17 +750,18 @@ export async function detectClassroomFaces(
 
   // ── 4. Fast Multi-pass Detection (SSD + TinyFace + Flipped + Optional Halves) ──
   const maxAllowedFaceDim = Math.round(Math.min(cW, cH) * 0.42);
-  const minAllowedFaceDim = Math.max(24, Math.round(Math.min(cW, cH) * 0.022));
+  const minAllowedFaceDim = Math.max(16, Math.round(Math.min(cW, cH) * 0.013));
 
   const collectCandidatesFrom = async (
-    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.35, minTiny = 0.42, useSsd = true, useTiny = true
+    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.32, minTiny = 0.38, useSsd = true, useTiny = true
   ) => {
     const out = [];
+    const minScore = Math.min(minSsd, minTiny);
     const pushDet = (det) => {
       const b = getDetectorBox(det);
       if (!b) return;
       const score = getDetectorScore(det);
-      if (score < 0.36) return;
+      if (score < minScore) return;
       const r = b.width / Math.max(1, b.height);
       if (
         b.width < minAllowedFaceDim ||
@@ -838,9 +839,9 @@ export async function detectClassroomFaces(
     await yieldToUI();
   }
 
-  // Left/Right overlapping halves (SSD only) for wide group photos to boost small/side-angle recall quickly
-  if (cW >= 1000) {
-    const overlapX = Math.round(cW * 0.12);
+  // Left/Right overlapping halves for group photos to boost small/back-row & side-angle recall
+  if (cW >= 720) {
+    const overlapX = Math.round(cW * 0.14);
     const halfW = Math.round(cW / 2);
     const halves = [
       { x: 0, y: 0, w: halfW + overlapX, h: cH },
@@ -850,7 +851,7 @@ export async function detectClassroomFaces(
       const tc = document.createElement('canvas');
       tc.width = t.w; tc.height = t.h;
       tc.getContext('2d', { willReadFrequently: true }).drawImage(canvas, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
-      const tileCands = await collectCandidatesFrom(tc, t.x, t.y, 0, 0.28, 0.30, true, false);
+      const tileCands = await collectCandidatesFrom(tc, t.x, t.y, 0, 0.25, 0.34, true, true);
       candidates.push(...tileCands);
       await yieldToUI();
     }
@@ -967,11 +968,11 @@ export async function detectClassroomFaces(
 
   for (let i = 0; i < detections.length; i++) {
     const det    = detections[i];
-    if ((det.detection.score || 0) < 0.36) continue;
+    if ((det.detection.score || 0) < 0.25) continue;
     const probes = [det.descriptor, ...probeVariantsList[i]];
     const box    = det.detection.box;
     const fSize  = Math.min(box.width, box.height);
-    if (fSize < 22) continue;
+    if (fSize < 16) continue;
 
     // Strict thresholds to prevent wrong-person matches in large (40+ student) rosters:
     // - Small/distant faces (< 45px): 0.46

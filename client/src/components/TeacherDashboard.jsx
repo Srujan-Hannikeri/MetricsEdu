@@ -367,6 +367,8 @@ export default function TeacherDashboard({ user }) {
   const analyzeInFlightRef = useRef(false);
   const classroomPreviewUrlRef = useRef('');
   const loadedRosterKeyRef = useRef('');
+  const studentsRequestId = useRef(0);
+  const hasUserSelectedPhotoRef = useRef(false);
 
   useEffect(() => {
     saveActiveTab(user?.role, activeTab);
@@ -565,25 +567,37 @@ export default function TeacherDashboard({ user }) {
     loadStudents(selectedCourseId, selectedDivision);
   }, [selectedCourseId, selectedSlot]);
 
-  const loadStudents = async (cId, division) => {
+  const loadStudents = async (cId, division, clearPhoto = false) => {
+    const requestId = ++studentsRequestId.current;
     setLoadingStudents(true);
+    if (clearPhoto) {
+      hasUserSelectedPhotoRef.current = false;
+      setDetectionResults(null);
+      setImagePreview(null);
+      setImageFile(null);
+      setIsSamplePhoto(false);
+    }
     try {
       const data = await api.getCourseStudents(cId, division);
+      if (requestId !== studentsRequestId.current) return;
       setStudents(data.students || []);
       const map = {};
       (data.students || []).forEach(s => { map[s._id] = 'Absent'; });
       setStudentStatusMap(map);
       setOverriddenMap({});
-      setDetectionResults(null);
-      setImagePreview(null);
-      setImageFile(null);
-      setIsSamplePhoto(false);
     } catch (e) { console.error(e); }
-    finally { setLoadingStudents(false); }
+    finally {
+      if (requestId === studentsRequestId.current) setLoadingStudents(false);
+    }
   };
 
   // When a slot is picked from "My Classes" panel
   const handleSelectSlot = (slot) => {
+    hasUserSelectedPhotoRef.current = false;
+    setDetectionResults(null);
+    setImagePreview(null);
+    setImageFile(null);
+    setIsSamplePhoto(false);
     setSelectedSlot(slot);
     setSelectedCourseId(slot.course?._id || '');
     setTimeSlot(slot.timeSlot || TIME_SLOTS[0]);
@@ -594,11 +608,12 @@ export default function TeacherDashboard({ user }) {
   // Photo handlers
   const handlePhotoUpload = async (e) => {
     if (!isWindowOpen) return;
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setSuccessBanner('');
     setDetectionResults(null);
+    hasUserSelectedPhotoRef.current = true;
     try {
       const optimizedFile = await compressClassroomPhoto(file);
       if (classroomPreviewUrlRef.current) {
@@ -615,6 +630,7 @@ export default function TeacherDashboard({ user }) {
 
   const handleUseSampleClassroom = (path = '/classroom_60_divA.jpg') => {
     if (!isWindowOpen) return;
+    hasUserSelectedPhotoRef.current = true;
     if (classroomPreviewUrlRef.current) {
       URL.revokeObjectURL(classroomPreviewUrlRef.current);
       classroomPreviewUrlRef.current = '';
@@ -1189,7 +1205,14 @@ export default function TeacherDashboard({ user }) {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div className="md:col-span-2">
                 <label className="text-xs font-semibold text-slate-300 mb-1.5 block">Subject / Course</label>
-                <select value={selectedCourseId} onChange={e => setSelectedCourseId(e.target.value)}
+                <select value={selectedCourseId} onChange={e => {
+                  hasUserSelectedPhotoRef.current = false;
+                  setDetectionResults(null);
+                  setImagePreview(null);
+                  setImageFile(null);
+                  setIsSamplePhoto(false);
+                  setSelectedCourseId(e.target.value);
+                }}
                   className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#00a896]">
                   {courses.map(c => (
                     <option key={c._id} value={c._id}>{c.code} — {c.title} (Sem {c.semester})</option>
@@ -1311,15 +1334,15 @@ export default function TeacherDashboard({ user }) {
                 <h2 className="text-sm font-bold uppercase tracking-wider text-cyan-200">3. Classroom Photo (Face Recognition)</h2>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button onClick={() => handleUseSampleClassroom('/classroom_60_divA.jpg')} disabled={!isWindowOpen}
+                <button type="button" onClick={() => handleUseSampleClassroom('/classroom_60_divA.jpg')} disabled={!isWindowOpen}
                   className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#00C49F] text-xs font-bold border border-[#00a896]/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Sparkles className="w-3.5 h-3.5" /> Sample (Div A)
                 </button>
-                <button onClick={() => handleUseSampleClassroom('/classroom_60_divB.jpg')} disabled={!isWindowOpen}
+                <button type="button" onClick={() => handleUseSampleClassroom('/classroom_60_divB.jpg')} disabled={!isWindowOpen}
                   className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#38bdf8] text-xs font-bold border border-cyan-500/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Sparkles className="w-3.5 h-3.5" /> Sample (Div B)
                 </button>
-                <button onClick={() => fileInputRef.current?.click()} disabled={!isWindowOpen}
+                <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!isWindowOpen}
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-extrabold shadow-md flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Upload className="w-3.5 h-3.5" /> Upload Photo
                 </button>
@@ -1389,7 +1412,7 @@ export default function TeacherDashboard({ user }) {
                       </>
                     )}
                   </div>
-                  <button onClick={handleAnalyzePhoto} disabled={isAnalyzing || !isWindowOpen}
+                  <button type="button" onClick={handleAnalyzePhoto} disabled={isAnalyzing || !isWindowOpen}
                     className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black uppercase shadow-lg flex items-center gap-2 disabled:opacity-50">
                     <Sparkles className="w-4 h-4" />
                     {detectionResults ? 'Re-Analyze' : 'Scan & Recognize'}
