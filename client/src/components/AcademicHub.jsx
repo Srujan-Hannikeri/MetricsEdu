@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, Megaphone, BookOpen, FileText, Trash2, Upload, Plus, RefreshCw, Download, Check, Award, CheckCircle2, XCircle, Users } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { CalendarDays, ChevronLeft, ChevronRight, Megaphone, BookOpen, FileText, Trash2, Upload, Plus, RefreshCw, Download, Check, Award, CheckCircle2, XCircle, Users, X, Clock } from 'lucide-react';
 import { api } from '../services/api';
 
 const dateValue = (date) => {
@@ -105,12 +106,15 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [selectedSubjectId, setSelectedSubjectId] = useState('all');
   const [postForm, setPostForm] = useState({
     type: 'announcement', title: '', body: '', courseId: '',
+    durationMinutes: 10,
     questions: [createEmptyQuestion()]
   });
   const [attachment, setAttachment] = useState(null);
   const [announcementFilter, setAnnouncementFilter] = useState('all');
   const [quizAnswers, setQuizAnswers] = useState({});
-  const [openQuizzes, setOpenQuizzes] = useState({});
+  const [activeQuizPostId, setActiveQuizPostId] = useState(null);
+  const [quizRemainingSeconds, setQuizRemainingSeconds] = useState(null);
+  const quizEndTimesRef = useRef({});
   const [submittingQuiz, setSubmittingQuiz] = useState({});
   const [viewingResults, setViewingResults] = useState({});
   const [quizResultsData, setQuizResultsData] = useState({});
@@ -442,6 +446,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             throw new Error('Complete every question and option before publishing the quiz.');
           }
           formData.append('questions', JSON.stringify(questions));
+          formData.append('durationMinutes', String(Math.max(1, Math.min(300, Number(postForm.durationMinutes) || 10))));
         }
       }
       if (attachment) {
@@ -454,6 +459,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         ...previous,
         title: '',
         body: '',
+        durationMinutes: 10,
         questions: [createEmptyQuestion()]
       }));
       setAttachment(null);
@@ -492,14 +498,14 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     }));
   };
 
-  const handleQuizSubmit = async (postId, questions) => {
+  const handleQuizSubmit = async (postId, questions, allowPartial = false) => {
     const postAnswers = quizAnswers[postId] || {};
     const formatted = questions.map((_, idx) => ({
       questionIndex: idx,
       selectedOption: postAnswers[idx] || ''
     }));
 
-    if (formatted.some(a => !a.selectedOption)) {
+    if (!allowPartial && formatted.some(a => !a.selectedOption)) {
       alert('Please select an answer for all questions before submitting.');
       return;
     }
@@ -507,6 +513,8 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     setSubmittingQuiz(prev => ({ ...prev, [postId]: true }));
     try {
       const res = await api.submitQuiz(postId, formatted);
+      delete quizEndTimesRef.current[postId];
+      setQuizRemainingSeconds(null);
       setPosts(prev => prev.map(p => {
         if (p._id === postId) {
           return {
@@ -517,11 +525,37 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         return p;
       }));
     } catch (err) {
-      alert(err.message || 'Failed to submit quiz.');
+      if (!allowPartial) alert(err.message || 'Failed to submit quiz.');
     } finally {
       setSubmittingQuiz(prev => ({ ...prev, [postId]: false }));
     }
   };
+
+  useEffect(() => {
+    if (!activeQuizPostId || user?.role !== 'student') {
+      setQuizRemainingSeconds(null);
+      return;
+    }
+    const post = posts.find(p => p._id === activeQuizPostId);
+    if (!post || post.type !== 'quiz' || post.mySubmission) {
+      setQuizRemainingSeconds(null);
+      return;
+    }
+    const durationMins = Math.max(1, Number(post.durationMinutes) || 10);
+    if (!quizEndTimesRef.current[post._id]) {
+      quizEndTimesRef.current[post._id] = Date.now() + durationMins * 60 * 1000;
+    }
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((quizEndTimesRef.current[post._id] - Date.now()) / 1000));
+      setQuizRemainingSeconds(remaining);
+      if (remaining === 0 && !submittingQuiz[post._id]) {
+        handleQuizSubmit(post._id, post.questions || [], true);
+      }
+    };
+    tick();
+    const timerId = setInterval(tick, 1000);
+    return () => clearInterval(timerId);
+  }, [activeQuizPostId, posts, user?.role]);
 
   const toggleQuizResults = async (postId) => {
     if (viewingResults[postId]) {
@@ -816,6 +850,24 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             <textarea value={postForm.body} onChange={e => setPostForm({ ...postForm, body: e.target.value })} rows={3} placeholder="Announcement or material details" className="w-full min-w-0 max-w-full md:col-span-2 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
             {isTeacher && isMaterialsPage && postForm.type === 'quiz' && (
               <div className="md:col-span-2 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#133966] bg-[#071b34] px-4 py-3">
+                  <div className="flex items-center gap-2 text-xs font-bold text-cyan-200">
+                    <Clock className="h-4 w-4 text-[#00C49F]" />
+                    <span>Quiz Time Limit (Minutes)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      required
+                      value={postForm.durationMinutes}
+                      onChange={e => setPostForm({ ...postForm, durationMinutes: e.target.value })}
+                      className="w-24 rounded-lg border border-[#133966] bg-[#040d1a] px-3 py-1.5 text-xs font-mono font-bold text-white text-center"
+                    />
+                    <span className="text-[11px] text-slate-400">min</span>
+                  </div>
+                </div>
                 {postForm.questions.map((question, questionIndex) => (
                   <fieldset key={questionIndex} className="rounded-2xl border border-[#133966] bg-[#071b34] p-4">
                     <div className="flex items-center justify-between mb-3">
@@ -1014,11 +1066,11 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 )}
                 {post.type === 'quiz' && (
                   <div className="mt-3 space-y-4">
-                    {user?.role === 'student' && !openQuizzes[post._id] ? (
+                    {user?.role === 'student' ? (
                       <div className="flex items-center justify-between gap-3 rounded-xl border border-[#133966] bg-[#071b34]/60 p-3">
                         <div className="text-xs">
                           <span className="font-bold text-white block">
-                            {post.questions?.length || 0} Question{(post.questions?.length || 0) === 1 ? '' : 's'}
+                            {post.questions?.length || 0} Question{(post.questions?.length || 0) === 1 ? '' : 's'} · {post.durationMinutes || 10} min
                           </span>
                           {post.mySubmission ? (
                             <span className="text-[11px] font-bold text-emerald-400">
@@ -1032,108 +1084,10 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                         </div>
                         <button
                           type="button"
-                          onClick={() => setOpenQuizzes(prev => ({ ...prev, [post._id]: true }))}
+                          onClick={() => setActiveQuizPostId(post._id)}
                           className="shrink-0 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] px-4 py-2 text-xs font-black text-[#040d1a] hover:opacity-90 active:scale-95 transition-all cursor-pointer touch-manipulation"
                         >
                           {post.mySubmission ? 'Open Result' : 'Open Quiz'}
-                        </button>
-                      </div>
-                    ) : user?.role === 'student' && post.mySubmission ? (
-                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <Award className="h-5 w-5 text-emerald-400" />
-                            <div>
-                              <p className="text-xs font-black text-emerald-300">Quiz Completed</p>
-                              <p className="text-[10px] text-emerald-400/80">Submitted on {new Date(post.mySubmission.submittedAt).toLocaleDateString()}</p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <div className="text-right">
-                              <span className="text-base font-black text-white">{post.mySubmission.score} / {post.mySubmission.totalQuestions}</span>
-                              <span className="ml-1.5 text-xs font-bold text-emerald-400">({post.mySubmission.percentage}%)</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setOpenQuizzes(prev => ({ ...prev, [post._id]: false }))}
-                              className="rounded-lg border border-[#133966] bg-[#040d1a] px-2.5 py-1 text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
-                            >
-                              Close
-                            </button>
-                          </div>
-                        </div>
-                        <div className="mt-3 divide-y divide-emerald-500/10 space-y-2 text-xs text-slate-300">
-                          {post.questions?.map((question, index) => {
-                            const studentAns = post.mySubmission.answers?.find(a => a.questionIndex === index);
-                            const isCorrect = studentAns?.isCorrect;
-                            return (
-                              <div key={`${post._id}-rev-${index}`} className="pt-2">
-                                <div className="flex items-start gap-2">
-                                  {isCorrect ? <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" /> : <XCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />}
-                                  <div>
-                                    <p className="font-semibold text-white">{index + 1}. {question.prompt}</p>
-                                    <p className="mt-0.5 text-[11px]">
-                                      Your answer: <span className={isCorrect ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>{studentAns?.selectedOption || 'None'}</span>
-                                    </p>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : user?.role === 'student' ? (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-bold text-cyan-300">
-                            Answer all {post.questions?.length || 0} questions below
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setOpenQuizzes(prev => ({ ...prev, [post._id]: false }))}
-                            className="rounded-lg border border-[#133966] bg-[#071b34] px-2.5 py-1 text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
-                          >
-                            Close
-                          </button>
-                        </div>
-                        {post.questions?.map((question, qIdx) => (
-                          <div key={`${post._id}-q-${qIdx}`} className="rounded-xl border border-[#133966]/60 bg-[#071b34]/40 p-3">
-                            <p className="text-xs font-bold text-white mb-2">{qIdx + 1}. {question.prompt}</p>
-                            <div className="space-y-1.5 pl-1">
-                              {question.options?.map((option, optIdx) => {
-                                const isSelected = quizAnswers[post._id]?.[qIdx] === option;
-                                return (
-                                  <label
-                                    key={`${post._id}-q-${qIdx}-opt-${optIdx}`}
-                                    className={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
-                                      isSelected
-                                        ? 'bg-[#00a896]/20 border border-[#00a896]/60 text-white font-medium'
-                                        : 'hover:bg-white/5 text-slate-300 border border-transparent'
-                                    }`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name={`quiz-${post._id}-q-${qIdx}`}
-                                      value={option}
-                                      checked={Boolean(isSelected)}
-                                      onChange={() => handleSelectQuizOption(post._id, qIdx, option)}
-                                      className="accent-[#00a896] h-4 w-4 cursor-pointer shrink-0"
-                                    />
-                                    <span className="font-bold text-[#00C49F] shrink-0">{String.fromCharCode(65 + optIdx)}.</span>
-                                    <span className="flex-1">{option}</span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() => handleQuizSubmit(post._id, post.questions)}
-                          disabled={submittingQuiz[post._id]}
-                          className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] py-2 text-xs font-black text-[#040d1a] hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
-                        >
-                          {submittingQuiz[post._id] ? 'Submitting...' : 'Submit Quiz Answers'}
                         </button>
                       </div>
                     ) : (
@@ -1208,6 +1162,162 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
           </div>
         ) : <p className="py-6 text-center text-xs text-slate-500">{isAnnouncementPage ? 'No announcements yet.' : 'No study materials or quizzes yet.'}</p>}
       </section>}
+
+      {/* ── QUIZ POPUP WINDOW (MODAL) ───────────────────────────────────────── */}
+      {(() => {
+        const activeQuizPost = activeQuizPostId ? posts.find(p => p._id === activeQuizPostId) : null;
+        if (!activeQuizPost || typeof document === 'undefined') return null;
+        return createPortal(
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) setActiveQuizPostId(null); }}
+            className="fixed inset-0 z-[10000] flex items-center justify-center bg-[#040d1a]/85 p-4 backdrop-blur-md"
+          >
+            <div className="w-full max-w-lg rounded-2xl border border-[#133966] bg-[#071b34] p-4 sm:p-5 text-white shadow-2xl flex flex-col max-h-[88vh]">
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#133966]">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 text-[#00C49F] shrink-0" />
+                    <h3 className="text-sm sm:text-base font-black text-white truncate">{activeQuizPost.title}</h3>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {activeQuizPost.author?.name || 'MetricsEdu'}
+                    {activeQuizPost.course ? ` · ${activeQuizPost.course.code}` : ''}
+                    {` · ${activeQuizPost.questions?.length || 0} Question${(activeQuizPost.questions?.length || 0) === 1 ? '' : 's'}`}
+                    {` · ${activeQuizPost.durationMinutes || 10} min`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!activeQuizPost.mySubmission && quizRemainingSeconds !== null && (
+                    <div className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-mono text-xs font-black ${
+                      quizRemainingSeconds <= 30
+                        ? 'border-rose-500/60 bg-rose-500/15 text-rose-300 animate-pulse'
+                        : quizRemainingSeconds <= 120
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                          : 'border-[#00a896]/50 bg-[#00a896]/15 text-[#00C49F]'
+                    }`}>
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>
+                        {String(Math.floor(quizRemainingSeconds / 60)).padStart(2, '0')}:
+                        {String(quizRemainingSeconds % 60).padStart(2, '0')}
+                      </span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveQuizPostId(null)}
+                    className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-[#0b2444] transition-colors shrink-0"
+                    aria-label="Close quiz window"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto py-4 space-y-3 pr-1">
+                {activeQuizPost.mySubmission ? (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-emerald-500/20">
+                      <div className="flex items-center gap-2">
+                        <Award className="h-5 w-5 text-emerald-400" />
+                        <div>
+                          <p className="text-xs font-black text-emerald-300">Quiz Completed</p>
+                          <p className="text-[10px] text-emerald-400/80">
+                            Submitted on {new Date(activeQuizPost.mySubmission.submittedAt).toLocaleDateString()}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-base font-black text-white">
+                          {activeQuizPost.mySubmission.score} / {activeQuizPost.mySubmission.totalQuestions}
+                        </span>
+                        <span className="ml-1.5 text-xs font-bold text-emerald-400">
+                          ({activeQuizPost.mySubmission.percentage}%)
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-3 divide-y divide-emerald-500/10 space-y-2.5 text-xs text-slate-300">
+                      {activeQuizPost.questions?.map((question, index) => {
+                        const studentAns = activeQuizPost.mySubmission.answers?.find(a => a.questionIndex === index);
+                        const isCorrect = studentAns?.isCorrect;
+                        return (
+                          <div key={`${activeQuizPost._id}-modal-rev-${index}`} className="pt-2.5">
+                            <div className="flex items-start gap-2">
+                              {isCorrect
+                                ? <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                                : <XCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />}
+                              <div>
+                                <p className="font-semibold text-white">{index + 1}. {question.prompt}</p>
+                                <p className="mt-0.5 text-[11px]">
+                                  Your answer: <span className={isCorrect ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
+                                    {studentAns?.selectedOption || 'None'}
+                                  </span>
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  activeQuizPost.questions?.map((question, qIdx) => (
+                    <div key={`${activeQuizPost._id}-modal-q-${qIdx}`} className="rounded-xl border border-[#133966] bg-[#040d1a] p-3">
+                      <p className="text-xs font-bold text-white mb-2">{qIdx + 1}. {question.prompt}</p>
+                      <div className="space-y-1.5 pl-1">
+                        {question.options?.map((option, optIdx) => {
+                          const isSelected = quizAnswers[activeQuizPost._id]?.[qIdx] === option;
+                          return (
+                            <label
+                              key={`${activeQuizPost._id}-modal-q-${qIdx}-opt-${optIdx}`}
+                              className={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-[#00a896]/20 border border-[#00a896]/60 text-white font-medium'
+                                  : 'hover:bg-white/5 text-slate-300 border border-transparent'
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name={`modal-quiz-${activeQuizPost._id}-q-${qIdx}`}
+                                value={option}
+                                checked={Boolean(isSelected)}
+                                onChange={() => handleSelectQuizOption(activeQuizPost._id, qIdx, option)}
+                                className="accent-[#00a896] h-4 w-4 cursor-pointer shrink-0"
+                              />
+                              <span className="font-bold text-[#00C49F] shrink-0">{String.fromCharCode(65 + optIdx)}.</span>
+                              <span className="flex-1">{option}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-[#133966] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveQuizPostId(null)}
+                  className="px-4 py-2 rounded-xl border border-[#133966] bg-[#040d1a] text-xs font-bold text-slate-300 hover:text-white"
+                >
+                  Close
+                </button>
+                {!activeQuizPost.mySubmission && (
+                  <button
+                    type="button"
+                    onClick={() => handleQuizSubmit(activeQuizPost._id, activeQuizPost.questions)}
+                    disabled={submittingQuiz[activeQuizPost._id]}
+                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-xs font-black text-[#040d1a] hover:opacity-90 disabled:opacity-50"
+                  >
+                    {submittingQuiz[activeQuizPost._id] ? 'Submitting...' : 'Submit Quiz Answers'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        );
+      })()}
     </div>
   );
 }

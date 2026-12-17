@@ -10,6 +10,7 @@ const learningPostSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true, maxlength: 160 },
   body: { type: String, trim: true, maxlength: 10000, default: '' },
   attachmentUrl: { type: String, trim: true, default: '' },
+  durationMinutes: { type: Number, min: 1, max: 300, default: 10 },
   questions: [{
     prompt: { type: String, required: true, trim: true, maxlength: 1000 },
     options: [{ type: String, trim: true, maxlength: 500 }],

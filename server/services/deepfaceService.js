@@ -195,15 +195,14 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
     };
   }
 
-  // Tighten Facenet512 threshold to 0.26 cosine distance to prevent wrong-person matches in large rosters.
-  const threshold = options.threshold || 0.26;
+  // Facenet512 threshold (0.28 cosine distance) supports side-angle & distant faces while keeping precision high.
+  const threshold = options.threshold || 0.28;
   const expectedDim = detectedFaces.find(f => Array.isArray(f.embedding) && f.embedding.length > 0)?.embedding?.length || 512;
 
-  // Preload all student 5-angle embeddings once in parallel batches (concurrency 8),
-  // with a 8s budget so the first scan never stalls the UI.
+  // Preload all student 5-angle embeddings once in parallel batches (concurrency 10)
   const studentEmbeddingsMap = new Map();
-  const CONCURRENCY = 8;
-  const preloadDeadline = Date.now() + 8000;
+  const CONCURRENCY = 10;
+  const preloadDeadline = Date.now() + 35000;
   for (let start = 0; start < enrolledStudents.length; start += CONCURRENCY) {
     if (Date.now() > preloadDeadline) break;
     const batch = enrolledStudents.slice(start, start + CONCURRENCY);
@@ -278,14 +277,14 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
 
     const facePairs = pairsByFace.get(pair.faceIndex) || [];
     const secondBest = facePairs.find(p => p.student._id.toString() !== sid);
-    if (secondBest && pair.dist + 0.06 >= secondBest.dist) continue;
+    if (secondBest && pair.dist + 0.045 >= secondBest.dist) continue;
 
     assignPair(pair);
   }
 
   // Pass 2: Re-evaluate remaining unmatched faces against remaining unmatched students (only confident matches)
   for (const pair of allPairs) {
-    if (pair.dist > 0.23) continue;
+    if (pair.dist > 0.25) continue;
     const sid = pair.student._id.toString();
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
 

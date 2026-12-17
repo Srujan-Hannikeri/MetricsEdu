@@ -246,7 +246,12 @@ exports.createPost = async (req, res) => {
     }
 
     let questions = [];
+    let durationMinutes = 10;
     if (type === 'quiz') {
+      const parsedDuration = Number(req.body.durationMinutes);
+      if (Number.isFinite(parsedDuration) && parsedDuration >= 1) {
+        durationMinutes = Math.min(300, Math.round(parsedDuration));
+      }
       try {
         questions = JSON.parse(req.body.questions || '[]');
       } catch {
@@ -269,6 +274,7 @@ exports.createPost = async (req, res) => {
       title: title.trim(),
       body: body || '',
       attachmentUrl,
+      durationMinutes,
       questions
     });
     return res.status(201).json({ success: true, post });

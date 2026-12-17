@@ -713,7 +713,7 @@ export async function detectClassroomFaces(
         form.append('samplePhotoUrl', photoParam);
       }
       const ctrl = new AbortController();
-      const tid  = setTimeout(() => ctrl.abort(), 12000);
+      const tid  = setTimeout(() => ctrl.abort(), 45000);
       try {
         const r = await api.analyzeClassroomDeepFace(form, ctrl.signal);
         if (!r?.unavailable && Array.isArray(r.detections) && r.detections.length > 0 && (r.matchedCount || 0) > 0)
@@ -753,15 +753,14 @@ export async function detectClassroomFaces(
   const minAllowedFaceDim = Math.max(16, Math.round(Math.min(cW, cH) * 0.013));
 
   const collectCandidatesFrom = async (
-    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.32, minTiny = 0.38, useSsd = true, useTiny = true
+    srcCanvas, offsetX = 0, offsetY = 0, mirrorW = 0, minSsd = 0.28, minTiny = 0.48, useSsd = true, useTiny = true
   ) => {
     const out = [];
-    const minScore = Math.min(minSsd, minTiny);
-    const pushDet = (det) => {
+    const pushDet = (det, sourceMinScore) => {
       const b = getDetectorBox(det);
       if (!b) return;
       const score = getDetectorScore(det);
-      if (score < minScore) return;
+      if (score < sourceMinScore) return;
       const r = b.width / Math.max(1, b.height);
       if (
         b.width < minAllowedFaceDim ||
@@ -795,7 +794,7 @@ export async function detectClassroomFaces(
           .detectAllFaces(srcCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: minSsd, maxResults: 60 }))
           .withFaceLandmarks()
           .withFaceDescriptors();
-        ssd.forEach(pushDet);
+        ssd.forEach(d => pushDet(d, minSsd));
       } catch {}
     }
 
@@ -805,25 +804,25 @@ export async function detectClassroomFaces(
           .detectAllFaces(srcCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: minTiny }))
           .withFaceLandmarks()
           .withFaceDescriptors();
-        tiny.forEach(pushDet);
+        tiny.forEach(d => pushDet(d, minTiny));
       } catch {}
     }
 
     return out;
   };
 
-  let candidates = await collectCandidatesFrom(canvas);
+  let candidates = await collectCandidatesFrom(canvas, 0, 0, 0, 0.28, 0.48, true, true);
   console.info(`[AI Vision] Full-frame pass: ${candidates.length} candidate(s)`);
   await yieldToUI();
 
-  // Horizontally flipped TinyFace pass: fast way to catch opposite-direction side profiles
+  // Horizontally flipped SSD pass: catches opposite-direction side profiles without TinyFace desk false-positives
   try {
     const flipFull = document.createElement('canvas');
     flipFull.width = cW; flipFull.height = cH;
     const fctx = flipFull.getContext('2d', { willReadFrequently: true });
     fctx.translate(cW, 0); fctx.scale(-1, 1);
     fctx.drawImage(canvas, 0, 0, cW, cH);
-    const flipCands = await collectCandidatesFrom(flipFull, 0, 0, cW, 0.35, 0.42, false, true);
+    const flipCands = await collectCandidatesFrom(flipFull, 0, 0, cW, 0.30, 0.50, true, false);
     candidates.push(...flipCands);
     console.info(`[AI Vision] Flipped pass: +${flipCands.length} candidate(s)`);
   } catch {}
@@ -833,13 +832,13 @@ export async function detectClassroomFaces(
   const fullAvgLum = getAverageLuminance(canvas);
   if (fullAvgLum < 105 || candidates.length === 0) {
     const gammaFull = createGammaEnhancedCanvas(canvas, 0.55);
-    const lowLightCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.30, 0.36);
+    const lowLightCands = await collectCandidatesFrom(gammaFull, 0, 0, 0, 0.28, 0.46, true, true);
     candidates.push(...lowLightCands);
     console.info(`[AI Vision] Low-light enhanced pass (lum=${Math.round(fullAvgLum)}): +${lowLightCands.length} candidate(s)`);
     await yieldToUI();
   }
 
-  // Left/Right overlapping halves for group photos to boost small/back-row & side-angle recall
+  // Left/Right overlapping halves (SSD) for group photos to boost small/back-row & side-angle recall
   if (cW >= 720) {
     const overlapX = Math.round(cW * 0.14);
     const halfW = Math.round(cW / 2);
@@ -851,7 +850,7 @@ export async function detectClassroomFaces(
       const tc = document.createElement('canvas');
       tc.width = t.w; tc.height = t.h;
       tc.getContext('2d', { willReadFrequently: true }).drawImage(canvas, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
-      const tileCands = await collectCandidatesFrom(tc, t.x, t.y, 0, 0.25, 0.34, true, true);
+      const tileCands = await collectCandidatesFrom(tc, t.x, t.y, 0, 0.25, 0.48, true, false);
       candidates.push(...tileCands);
       await yieldToUI();
     }
@@ -974,14 +973,14 @@ export async function detectClassroomFaces(
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 16) continue;
 
-    // Strict thresholds to prevent wrong-person matches in large (40+ student) rosters:
-    // - Small/distant faces (< 45px): 0.46
-    // - Clear frontal faces (>= 45px): 0.49
-    // - Clear side-angle faces: up to 0.54
-    const baseThreshold = fSize < 45 ? 0.46 : 0.49;
-    const isClearFace = (det.detection.score || 0) >= 0.45 && fSize >= 40;
+    // Balanced pose-aware thresholds for dlib ResNet-34 128D embeddings (EER ~0.58):
+    // - Small/distant faces (< 45px): 0.51
+    // - Clear frontal faces (>= 45px): 0.55
+    // - Clear side-angle faces: up to 0.59
+    const baseThreshold = fSize < 45 ? 0.51 : 0.55;
+    const isClearFace = (det.detection.score || 0) >= 0.35 && fSize >= 35;
     const threshold = det.isSideAngle && isClearFace
-      ? Math.min(0.54, baseThreshold + 0.05)
+      ? Math.min(0.59, baseThreshold + 0.04)
       : baseThreshold;
     const logCands  = [];
 
@@ -1048,16 +1047,16 @@ export async function detectClassroomFaces(
     const runnerUp  = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
     const fBox      = detections[p.faceIndex]?.detection?.box;
     const fMinDim   = fBox ? Math.min(fBox.width, fBox.height) : 60;
-    const margin    = fMinDim < 45 ? 0.065 : (p.dist <= 0.42 ? 0.03 : 0.05);
+    const margin    = fMinDim < 45 ? 0.045 : (p.dist <= 0.48 ? 0.025 : 0.035);
     if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
 
     assignMatch(p);
   }
 
   // Pass 2: Re-evaluate remaining unmatched faces against ONLY remaining unmatched students
-  // only for confident matches (dist <= 0.47) so borderline guesses are not forced.
+  // only for confident matches (dist <= 0.52) so borderline guesses are not forced.
   for (const p of allPairs) {
-    if ((p.rawDist ?? p.dist) > 0.47) continue;
+    if ((p.rawDist ?? p.dist) > 0.52) continue;
     const sid = p.student._id?.toString() || p.student.usn;
     if (assignedFaces.has(p.faceIndex) || matchedIds.has(sid)) continue;
 
