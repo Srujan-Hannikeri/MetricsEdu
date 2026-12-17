@@ -424,7 +424,7 @@ async function getStudentDescriptors(student) {
     student.profileAngles?.bottom
   ].filter(u => u && !u.includes('logo.jpg'))));
 
-  if (imageUrls.length > 0 && descs.length < imageUrls.length) {
+  if (imageUrls.length > 0 && descs.length < imageUrls.length * 2) {
     try {
       await loadFaceModels();
       await Promise.all(imageUrls.map(async (imgUrl) => {
@@ -674,26 +674,39 @@ async function extractProbeVariants(canvas, box, scale, isSideAngle, fSize) {
       return uc;
     };
 
-    // Always extract horizontally flipped padded crop (covers mirrored side-angle pose)
+    // Always extract horizontally flipped padded 224x224 crop (covers mirrored side-angle pose)
     const flipped = await extractFromCrop(makePaddedCanvas(true));
     if (flipped) variants.push(flipped);
 
-    // For side-angle, small/low-quality, or dark faces, extract upscaled & gamma-lifted crops
-    if (isSideAngle || fSize < 90 || !flipped) {
-      const forwardCanvas = makePaddedCanvas(false);
-      const forwardUp = await extractFromCrop(forwardCanvas);
-      if (forwardUp) variants.push(forwardUp);
+    // Always extract standardized 224x224 forward crop (improves accuracy for both front-row and distant faces)
+    const forwardCanvas = makePaddedCanvas(false);
+    const forwardUp = await extractFromCrop(forwardCanvas);
+    if (forwardUp) variants.push(forwardUp);
 
-      if (isSideAngle || fSize < 65 || !forwardUp) {
-        const gammaCanvas = createGammaEnhancedCanvas(forwardCanvas, 0.55);
-        const gammaUp = await extractFromCrop(gammaCanvas);
-        if (gammaUp) variants.push(gammaUp);
+    // For distant/small faces (< 75px) or when landmark detection struggled, extract sharpened + gamma crops
+    if (fSize < 75 || !forwardUp || !flipped) {
+      const gammaCanvas = createGammaEnhancedCanvas(forwardCanvas, 0.58);
+      const sharpUp = await extractFromCrop(createSharpenedCanvas(gammaCanvas));
+      if (sharpUp) variants.push(sharpUp);
+    }
 
-        if (fSize < 55 && !gammaUp) {
-          const sharpUp = await extractFromCrop(createSharpenedCanvas(gammaCanvas));
-          if (sharpUp) variants.push(sharpUp);
-        }
-      }
+    // Direct computeFaceDescriptor (without landmark warping) for steep side-angle profiles
+    if ((isSideAngle || !forwardUp || !flipped) && typeof faceapi.computeFaceDescriptor === 'function') {
+      try {
+        const c150 = document.createElement('canvas');
+        c150.width = 150; c150.height = 150;
+        c150.getContext('2d', { willReadFrequently: true }).drawImage(forwardCanvas, 22, 18, 180, 188, 0, 0, 150, 150);
+        const rawDesc = await faceapi.computeFaceDescriptor(c150);
+        if (hasValid128D(rawDesc)) variants.push(Array.from(rawDesc));
+
+        const f150 = document.createElement('canvas');
+        f150.width = 150; f150.height = 150;
+        const fctx = f150.getContext('2d', { willReadFrequently: true });
+        fctx.translate(150, 0); fctx.scale(-1, 1);
+        fctx.drawImage(c150, 0, 0);
+        const rawFlipDesc = await faceapi.computeFaceDescriptor(f150);
+        if (hasValid128D(rawFlipDesc)) variants.push(Array.from(rawFlipDesc));
+      } catch {}
     }
   } catch {}
   return variants;
@@ -975,13 +988,14 @@ export async function detectClassroomFaces(
     const fSize  = Math.min(box.width, box.height);
     if (fSize < 18) continue;
 
-    // Balanced pose-aware threshold: keep tiny/low-score boxes strict to prevent
-    // background false positives, while giving clear side-angle faces (with 5-angle refs) headroom.
-    const baseThreshold = fSize < 70 ? 0.55 : fSize < 120 ? 0.54 : 0.52;
-    const isClearFace = (det.detection.score || 0) >= 0.30 && fSize >= 35;
+    // Pose-aware & distance-aware thresholds:
+    // - Tiny distant faces (< 45px): tighter (0.51) to prevent false positives on blurry background faces
+    // - Medium/clear faces (>= 45px): 0.55 for frontal, up to 0.62 for clear side-angle faces
+    const baseThreshold = fSize < 45 ? 0.51 : 0.55;
+    const isClearFace = (det.detection.score || 0) >= 0.28 && fSize >= 35;
     const threshold = det.isSideAngle && isClearFace
-      ? Math.min(0.61, baseThreshold + 0.06)
-      : baseThreshold;
+      ? Math.min(0.62, baseThreshold + 0.07)
+      : (det.isSideAngle ? Math.min(0.56, baseThreshold + 0.04) : baseThreshold);
     const logCands  = [];
 
     for (const e of matchable) {
@@ -1045,7 +1059,9 @@ export async function detectClassroomFaces(
 
     const facePairs = byFace.get(p.faceIndex) || [];
     const runnerUp  = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
-    const margin    = p.dist <= 0.45 ? 0.025 : 0.04;
+    const fBox      = detections[p.faceIndex]?.detection?.box;
+    const fMinDim   = fBox ? Math.min(fBox.width, fBox.height) : 60;
+    const margin    = fMinDim < 45 ? 0.055 : (p.dist <= 0.45 ? 0.025 : 0.04);
     if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
 
     assignMatch(p);
