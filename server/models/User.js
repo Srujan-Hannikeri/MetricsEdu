@@ -198,6 +198,10 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  adminInvitationCodeHash: {
+    type: String,
+    default: ''
+  },
   lastActiveAt: {
     type: Date,
     default: Date.now
@@ -241,6 +245,7 @@ userSchema.methods.toSafeObject = function () {
   delete obj.profilePhotoOtpHash;
   delete obj.profilePhotoOtpExpires;
   delete obj.profilePhotoOtpVerifiedAt;
+  delete obj.adminInvitationCodeHash;
   return obj;
 };
 

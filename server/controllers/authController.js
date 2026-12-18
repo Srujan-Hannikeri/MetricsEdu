@@ -183,27 +183,44 @@ exports.register = async (req, res) => {
 
     let tenantAdminId = null;
     if (role === 'admin') {
-      if (!process.env.ADMIN_REGISTRATION_CODE && !process.env.ADMIN_SECRET_KEY) {
-        return res.status(503).json({
-          success: false,
-          message: 'Admin registration is not configured. Set ADMIN_REGISTRATION_CODE on the server.'
-        });
-      }
-      if (!isValidAdminRegistrationCode(adminRegistrationCode)) {
-        return res.status(403).json({ success: false, message: 'Invalid admin invitation code.' });
-      }
       const ownerAdmins = await User.find({
         role: 'admin',
         institutionType: getInstitutionTypeFilter(instType),
         createdByAdmin: null
-      }).select('_id').limit(2);
-      if (ownerAdmins.length > 1) {
-        return res.status(409).json({
-          success: false,
-          message: 'Admin registration is unavailable because this institution has multiple tenant owners.'
+      }).select('_id adminInvitationCodeHash');
+
+      const ownersWithInviteHash = ownerAdmins.filter(a => Boolean(a.adminInvitationCodeHash));
+      if (ownersWithInviteHash.length > 0) {
+        if (typeof adminRegistrationCode !== 'string' || !adminRegistrationCode.trim()) {
+          return res.status(403).json({ success: false, message: 'Invalid admin invitation code.' });
+        }
+        const providedHash = Buffer.from(hashVerificationToken(adminRegistrationCode.trim()));
+        const matchedOwner = ownersWithInviteHash.find(owner => {
+          const expectedHash = Buffer.from(owner.adminInvitationCodeHash);
+          return providedHash.length === expectedHash.length && crypto.timingSafeEqual(providedHash, expectedHash);
         });
+        if (!matchedOwner) {
+          return res.status(403).json({ success: false, message: 'Invalid admin invitation code.' });
+        }
+        tenantAdminId = matchedOwner._id;
+      } else {
+        if (!process.env.ADMIN_REGISTRATION_CODE && !process.env.ADMIN_SECRET_KEY) {
+          return res.status(503).json({
+            success: false,
+            message: 'Admin registration is not configured. Register an institution with an invitational password in the Developer Portal.'
+          });
+        }
+        if (!isValidAdminRegistrationCode(adminRegistrationCode)) {
+          return res.status(403).json({ success: false, message: 'Invalid admin invitation code.' });
+        }
+        if (ownerAdmins.length > 1) {
+          return res.status(409).json({
+            success: false,
+            message: 'Admin registration is unavailable because this institution has multiple tenant owners.'
+          });
+        }
+        tenantAdminId = ownerAdmins[0]?._id || null;
       }
-      tenantAdminId = ownerAdmins[0]?._id || null;
     } else {
       const institutionAdmins = await User.find({
         role: 'admin',

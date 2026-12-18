@@ -173,6 +173,11 @@ function checkTeacherBreakViolation(newSlotStr, existingSlots, teacherName) {
   const newTimes = parseSlotTimes(newSlotStr);
   if (!newTimes) return null;
 
+  const duration = newTimes.end - newTimes.start;
+  if (duration > 75) {
+    return `Duration Constraint: A teacher cannot have a class longer than 1 hr 15 min (75 mins). Selected slot is ${duration} mins.`;
+  }
+
   for (const s of existingSlots) {
     const sTimes = parseSlotTimes(s.timeSlot);
     if (!sTimes) continue;
@@ -182,11 +187,11 @@ function checkTeacherBreakViolation(newSlotStr, existingSlots, teacherName) {
     }
     const gapAfter = newTimes.start - sTimes.end;
     if (gapAfter >= 0 && gapAfter < 15) {
-      return `Break Constraint: ${teacherName} needs ≥15 min break after class ending at ${sTimes.rawEnd} on ${s.day} (gap: ${gapAfter} min).`;
+      return `Break Constraint: ${teacherName} cannot teach continuously for more than 1 hr 15 min and needs ≥15 min break after class ending at ${sTimes.rawEnd} on ${s.day} (gap: ${gapAfter} min).`;
     }
     const gapBefore = sTimes.start - newTimes.end;
     if (gapBefore >= 0 && gapBefore < 15) {
-      return `Break Constraint: ${teacherName} needs ≥15 min break before class at ${sTimes.rawStart} on ${s.day} (gap: ${gapBefore} min).`;
+      return `Break Constraint: ${teacherName} cannot teach continuously for more than 1 hr 15 min and needs ≥15 min break before class at ${sTimes.rawStart} on ${s.day} (gap: ${gapBefore} min).`;
     }
   }
   return null;
@@ -1252,27 +1257,6 @@ exports.assignTeacherToCourse = async (req, res) => {
     const targetDivision = String(targetCourse.section || sectionedTitle?.[2] || '').toUpperCase();
     const relatedCourseIds = [targetCourse._id];
 
-    // 1-subject-per-teacher-per-semester constraint (scoped to this admin's courses)
-    const conflictCourse = await Course.findOne({
-      teacher: teacherId,
-      semester: targetCourse.semester,
-      branch: targetCourse.branch,
-      standard: targetCourse.standard,
-      pucYear: targetCourse.pucYear,
-      pucDept: targetCourse.pucDept,
-      section: targetDivision,
-      institutionType: targetCourse.institutionType,
-      createdByAdmin: tenantAdminId,
-      _id: { $nin: relatedCourseIds }
-    });
-    if (conflictCourse) {
-      const teacher = await User.findById(teacherId).select('name');
-      return res.status(400).json({
-        success: false,
-        message: `${teacher?.name || 'This teacher'} is already assigned to "${conflictCourse.code} - ${conflictCourse.title}" in Semester ${targetCourse.semester}. One teacher per subject per semester.`
-      });
-    }
-
     // Validate that the assigned teacher does not collide with existing scheduled timetable slots
     const existingCourseSlots = await Timetable.find({
       course: { $in: relatedCourseIds },
@@ -1518,6 +1502,19 @@ exports.getCourses = async (req, res) => {
     const { branch, semester, standard, pucYear, pucDept, section } = req.query;
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
+
+    const { ensureCoursesForSemester } = require('./semesterController');
+    const semFilter = { adminId: tenantAdminId };
+    if (branch) semFilter.branch = branch;
+    if (semester) semFilter.semesterNumber = Number(semester);
+    if (standard) semFilter.standard = standard;
+    if (pucYear) semFilter.pucYear = pucYear;
+    if (pucDept) semFilter.pucDept = pucDept;
+    const matchingSemesters = await Semester.find(semFilter);
+    for (const sem of matchingSemesters) {
+      await ensureCoursesForSemester(sem, tenantAdminId);
+    }
+
     const filter = { createdByAdmin: tenantAdminId };
     if (branch) filter.branch = branch;
     if (semester) filter.semester = Number(semester);

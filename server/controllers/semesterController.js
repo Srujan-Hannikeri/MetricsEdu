@@ -252,17 +252,6 @@ exports.addSubjects = async (req, res) => {
               (teacher.pucDept !== sem.pucDept || (teacher.pucYear && teacher.pucYear !== sem.pucYear)))) {
           return res.status(400).json({ success: false, message: 'Choose a teacher from this department and cohort.' });
         }
-
-        const conflict = sem.subjects.find(s =>
-          s.teacher && s.teacher.toString() === sub.teacherId.toString() &&
-          String(s.division || normalizeSubject(s.code, s.title).division).toUpperCase() === division &&
-          normalizeSubject(s.code, s.title).code !== normalized.code
-        );
-        if (conflict)
-          return res.status(400).json({
-            success: false,
-            message: `Teacher is already assigned to "${conflict.title}" in Division ${division || '—'}. One teacher can handle only one subject per semester in each division.`
-          });
       }
 
       const exists = sem.subjects.find(s =>
@@ -350,12 +339,63 @@ exports.addSubjects = async (req, res) => {
       }
     }
 
+    await ensureCoursesForSemester(sem, adminUserId);
+
     const populated = await Semester.findById(sem._id).populate('subjects.teacher', 'name teacherId email');
     return res.json({ success: true, message: 'Subjects updated.', semester: populated });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
 };
+
+async function ensureCoursesForSemester(sem, adminUserId) {
+  if (!sem || !Array.isArray(sem.subjects) || sem.subjects.length === 0) return;
+  const instType = normalizeInstitutionType(sem.institutionType || 'institute');
+  const instFilter = getInstitutionTypeFilter(instType);
+
+  for (const sub of sem.subjects) {
+    if (!sub?.code || !sub?.title) continue;
+    const identity = normalizeSubject(sub.code, sub.title);
+    const division = String(sub.division || identity.division || 'A').trim().toUpperCase();
+
+    const filter = {
+      createdByAdmin: adminUserId,
+      institutionType: instFilter,
+      code: identity.code,
+      section: division
+    };
+    if (instType === 'school' && sem.standard) {
+      filter.standard = sem.standard;
+    } else if (instType === 'pu_college') {
+      if (sem.pucYear) filter.pucYear = sem.pucYear;
+      if (sem.pucDept) filter.pucDept = sem.pucDept;
+    } else {
+      if (sem.branch) filter.branch = sem.branch;
+      if (sem.semesterNumber) filter.semester = sem.semesterNumber;
+    }
+
+    const exists = await Course.exists(filter);
+    if (!exists) {
+      await Course.create({
+        code: identity.code,
+        title: identity.title,
+        department: sem.branch || sem.pucDept || sem.standard || 'General',
+        branch: sem.branch || '',
+        semester: sem.semesterNumber || 1,
+        semesterHours: sub.semesterHours ?? null,
+        institutionType: instType,
+        standard: sem.standard || '',
+        pucYear: sem.pucYear || '',
+        pucDept: sem.pucDept || '',
+        section: division,
+        semesterRef: sem._id,
+        createdByAdmin: adminUserId,
+        teacher: sub.teacher || null
+      });
+    }
+  }
+}
+exports.ensureCoursesForSemester = ensureCoursesForSemester;
 
 // ─── REMOVE subject ───────────────────────────────────────────────────────────
 exports.removeSubject = async (req, res) => {

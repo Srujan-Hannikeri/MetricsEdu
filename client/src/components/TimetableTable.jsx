@@ -27,9 +27,28 @@ function parseSlotTimes(slotStr) {
   return { start, end, rawStart: parts[0].trim(), rawEnd: parts[1].trim() };
 }
 
+function isExactSameSlot(slotA, slotB) {
+  const a = parseSlotTimes(slotA);
+  const b = parseSlotTimes(slotB);
+  if (a && b) return a.start === b.start && a.end === b.end;
+  return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
+}
+
+function isOverlappingSlot(slotA, slotB) {
+  const a = parseSlotTimes(slotA);
+  const b = parseSlotTimes(slotB);
+  if (a && b) return a.start < b.end && a.end > b.start;
+  return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
+}
+
 function checkTeacherBreakViolationClient(newSlotStr, existingSlots, teacherName) {
   const newTimes = parseSlotTimes(newSlotStr);
   if (!newTimes) return null;
+
+  const duration = newTimes.end - newTimes.start;
+  if (duration > 75) {
+    return `❌ Duration Constraint: A teacher cannot have a class longer than 1 hr 15 min (75 mins). Selected slot is ${duration} mins.`;
+  }
 
   for (const s of existingSlots) {
     const sTimes = parseSlotTimes(s.timeSlot);
@@ -40,16 +59,16 @@ function checkTeacherBreakViolationClient(newSlotStr, existingSlots, teacherName
       return `❌ Schedule Overlap: ${teacherName} is already teaching on ${s.day} during ${s.timeSlot} (Div ${s.division || 'A'}). A teacher cannot teach two classes simultaneously.`;
     }
 
-    // Class starts AFTER existing class: must have >= 15 min break
+    // Class starts AFTER existing class: must have >= 15 min break (prevents > 1hr 15min continuous teaching)
     const gapAfter = newTimes.start - sTimes.end;
     if (gapAfter >= 0 && gapAfter < 15) {
-      return `❌ Teacher Break Constraint: ${teacherName} has a class ending at ${sTimes.rawEnd} on ${s.day}. Faculty must have at least a 15-minute break after every class before being allocated another lecture (Current break: ${gapAfter} mins).`;
+      return `❌ Teacher Break Constraint: ${teacherName} has a class ending at ${sTimes.rawEnd} on ${s.day}. Faculty cannot teach continuously for more than 1 hr 15 min and need at least a 15-minute break (Current gap: ${gapAfter} mins).`;
     }
 
     // Class ends BEFORE existing class: must have >= 15 min break
     const gapBefore = sTimes.start - newTimes.end;
     if (gapBefore >= 0 && gapBefore < 15) {
-      return `❌ Teacher Break Constraint: ${teacherName} has a class starting at ${sTimes.rawStart} on ${s.day}. Faculty must have at least a 15-minute break between consecutive classes (Current break: ${gapBefore} mins).`;
+      return `❌ Teacher Break Constraint: ${teacherName} has a class starting at ${sTimes.rawStart} on ${s.day}. Faculty cannot teach continuously for more than 1 hr 15 min and need at least a 15-minute break (Current gap: ${gapBefore} mins).`;
     }
   }
 
@@ -80,6 +99,7 @@ export default function TimetableTable({
   const [roomInput, setRoomInput] = useState(classroom);
   const [coordInput, setCoordInput] = useState(coordinator);
   const [modalError, setModalError] = useState('');
+  const [dragOverCell, setDragOverCell] = useState(null);
   const [configuredSemester, setConfiguredSemester] = useState(null);
   const [semesterDatesLoading, setSemesterDatesLoading] = useState(false);
   const [semesterDatesError, setSemesterDatesError] = useState('');
@@ -253,10 +273,7 @@ export default function TimetableTable({
     return slots.find(s => {
       if ((s.division || 'A').toUpperCase() !== String(division).toUpperCase()) return false;
       const matchDay = (s.day || '').toLowerCase() === fullDay.toLowerCase();
-      const rawSlot = (s.timeSlot || '').replace(/\s+/g, '').toLowerCase();
-      const targetTime = timeRange.replace(/\s+/g, '').toLowerCase();
-      const matchTime = rawSlot.includes(targetTime.slice(0, 5)) || rawSlot.includes(targetTime.slice(0, 4));
-      return matchDay && matchTime;
+      return matchDay && isExactSameSlot(s.timeSlot, timeRange);
     });
   };
 
@@ -288,7 +305,6 @@ export default function TimetableTable({
   const getCourseConflictReason = (courseId, day, timeSlot, excludeSlotId) => {
     if (!courseId) return null;
 
-    const rawTime = (timeSlot || '').replace(/\s+/g, '').toLowerCase();
     const dayLow  = (day || '').toLowerCase();
 
     for (const s of slots) {
@@ -297,10 +313,9 @@ export default function TimetableTable({
       if (sCourseId !== courseId) continue;
       if ((s.division || '').toUpperCase() !== (division || '').toUpperCase()) continue;
 
-      const rawS    = (s.timeSlot || '').replace(/\s+/g, '').toLowerCase();
       const sDayLow = (s.day || '').toLowerCase();
 
-      const sameRow = rawS.includes(rawTime.slice(0, 5)) || rawTime.includes(rawS.slice(0, 5));
+      const sameRow = isExactSameSlot(s.timeSlot, timeSlot);
       const sameCol = sDayLow === dayLow;
 
       if (sameRow && !sameCol) {
@@ -346,13 +361,103 @@ export default function TimetableTable({
 
     if (existing) {
       setEditingSlot(existing);
-      setModalCourseId(existing.course?._id || courses[0]?._id || '');
+      const existingCourseId = existing.course?._id || existing.course || '';
+      const validCourse = coursesForDivision.find(c => c._id === existingCourseId) || coursesForDivision[0];
+      setModalCourseId(validCourse?._id || '');
       setModalTeacherId(existing.teacher?._id || firstFree?._id || teachers[0]?._id || '');
     } else {
       setEditingSlot({ isNew: true, day: fullDay, timeSlot: timeRange });
-      setModalCourseId(courses[0]?._id || '');
+      const firstAvailableCourse =
+        coursesForDivision.find(c => !getCourseConflictReason(c._id, fullDay, timeRange, null)) ||
+        coursesForDivision[0];
+      setModalCourseId(firstAvailableCourse?._id || '');
       setModalTeacherId(firstFree?._id || teachers[0]?._id || '');
     }
+  };
+
+  const validateSlotAssignment = ({ day, timeSlot, courseId, teacherId, excludeSlotId }) => {
+    const existingConflict = slots.find(s => {
+      if (excludeSlotId && s._id === excludeSlotId) return false;
+      const sameDay = (s.day || '').toLowerCase() === day.toLowerCase();
+      const sameDiv = (s.division || '').toUpperCase() === (division || '').toUpperCase();
+      return sameDay && sameDiv && isOverlappingSlot(s.timeSlot, timeSlot);
+    });
+    if (existingConflict && existingConflict.course && (existingConflict.course._id || existingConflict.course) !== courseId) {
+      const codeOrTitle = existingConflict.course?.code || existingConflict.course?.title || 'Another Subject';
+      return `❌ Schedule Conflict: Division ${division} already has "${codeOrTitle}" scheduled on ${day} at ${timeSlot}. Cannot allocate two different subjects to the same class at the same time.`;
+    }
+
+    const dupReason = getCourseConflictReason(courseId, day, timeSlot, excludeSlotId);
+    if (dupReason) return dupReason;
+
+    const teacherDaySlots = slots.filter(s => {
+      if (excludeSlotId && s._id === excludeSlotId) return false;
+      const sameDay = (s.day || '').toLowerCase() === day.toLowerCase();
+      const tId = s.teacher?._id || s.teacher;
+      return sameDay && tId === teacherId;
+    });
+    const teacherObj = teachers.find(t => t._id === teacherId);
+    const tName = teacherObj?.name || 'Selected Faculty';
+    return checkTeacherBreakViolationClient(timeSlot, teacherDaySlots, tName);
+  };
+
+  const handleDropOnCell = (e, dayAbbr, timeRange) => {
+    if (!isAdmin) return;
+    e.preventDefault();
+    setDragOverCell(null);
+    let payload = null;
+    try {
+      const raw = e.dataTransfer.getData('application/json');
+      if (raw) payload = JSON.parse(raw);
+    } catch {}
+    if (!payload) return;
+
+    const fullDay = dayAbbrMap[dayAbbr];
+    const targetExisting = findSlot(dayAbbr, timeRange);
+    const matchedCourse =
+      (payload.courseId && coursesForDivision.find(c => c._id === payload.courseId)) ||
+      (payload.code && getCourseForCode(payload.code)) ||
+      null;
+    const resolvedCourseId = matchedCourse?._id || '';
+    const freeTeachers = getFreeTeachersForSlot(fullDay, timeRange, targetExisting?._id);
+    const preferredTeacherId = payload.teacherId || matchedCourse?.teacher?._id || matchedCourse?.teacher || '';
+    const preferredIsFree = preferredTeacherId && freeTeachers.some(t => t._id === preferredTeacherId);
+    const resolvedTeacherId = preferredIsFree
+      ? preferredTeacherId
+      : (freeTeachers[0]?._id || '');
+
+    const validationError = resolvedCourseId && resolvedTeacherId
+      ? validateSlotAssignment({
+          day: fullDay,
+          timeSlot: timeRange,
+          courseId: resolvedCourseId,
+          teacherId: resolvedTeacherId,
+          excludeSlotId: targetExisting?._id
+        })
+      : (!resolvedCourseId ? 'Select a valid subject/course for this division.' : 'No free faculty available for this slot.');
+
+    if (!validationError && onUpdateSlot) {
+      onUpdateSlot({
+        slotId: targetExisting?._id,
+        isNew: !targetExisting,
+        day: fullDay,
+        timeSlot: timeRange,
+        courseId: resolvedCourseId,
+        teacherId: resolvedTeacherId,
+        classroom: targetExisting?.classroom || classroom,
+        division,
+        semester
+      });
+      return;
+    }
+
+    setModalDay(fullDay);
+    setModalSlot(timeRange);
+    setModalClassroom(targetExisting?.classroom || classroom);
+    setModalCourseId(resolvedCourseId || coursesForDivision[0]?._id || '');
+    setModalTeacherId(resolvedTeacherId || teachers[0]?._id || '');
+    setModalError(validationError || '');
+    setEditingSlot(targetExisting || { isNew: true, day: fullDay, timeSlot: timeRange });
   };
 
   // Save Modal with strict conflict check & >= 15 min teacher break check
@@ -364,11 +469,8 @@ export default function TimetableTable({
     const existingConflict = slots.find(s => {
       if (editingSlot?._id && s._id === editingSlot._id) return false;
       const sameDay = (s.day || '').toLowerCase() === modalDay.toLowerCase();
-      const rawS = (s.timeSlot || '').replace(/\s+/g, '').toLowerCase();
-      const rawM = (modalSlot || '').replace(/\s+/g, '').toLowerCase();
-      const sameSlot = rawS.includes(rawM.slice(0, 5)) || rawM.includes(rawS.slice(0, 5));
       const sameDiv = (s.division || '').toUpperCase() === (division || '').toUpperCase();
-      return sameDay && sameSlot && sameDiv;
+      return sameDay && sameDiv && isOverlappingSlot(s.timeSlot, modalSlot);
     });
 
     if (existingConflict && existingConflict.course && (existingConflict.course._id || existingConflict.course) !== modalCourseId) {
@@ -649,26 +751,8 @@ export default function TimetableTable({
       return normalizedCode?.toUpperCase() === code?.toUpperCase();
     });
 
-  const getAvailableTeachersForSubject = (subject) => {
-    const subjectCode = String(subject.displayCode || subject.code || '').toUpperCase();
-    const unavailable = new Set();
-    const markBusy = (teacherValue, itemCode, itemTitle, itemDivision) => {
-      const teacherId = String(teacherValue?._id || teacherValue || '');
-      const sectionMatch = String(itemTitle || '').match(/^(.*?)(?:\s*-\s*|\s+)Section\s+([A-F])$/i);
-      const normalizedCode = String(itemCode || '').toUpperCase().replace(
-        sectionMatch ? new RegExp(`[-_ ]?${sectionMatch[2]}$`, 'i') : /$^/,
-        ''
-      );
-      const assignedDivision = String(itemDivision || sectionMatch?.[2] || '').toUpperCase();
-      if (!teacherId || (assignedDivision && assignedDivision !== division.toUpperCase()) ||
-          normalizedCode === subjectCode) return;
-      unavailable.add(teacherId);
-    };
-
-    courses.forEach(course => markBusy(course.teacher, course.code, course.title, course.section));
-    semesterSubjects.forEach(item => markBusy(item.teacher, item.code, item.title, item.division));
-    return teachers.filter(teacher => !unavailable.has(String(teacher._id)));
-  };
+  // Teachers may handle multiple subjects as long as their class times do not overlap
+  const getAvailableTeachersForSubject = () => teachers;
 
   return (
     <div className="w-full space-y-4">
@@ -966,12 +1050,37 @@ export default function TimetableTable({
                       const slotTeacherId = slot?.teacher?._id || slot?.teacher;
                       const isMyAssignment = Boolean(highlightTeacherId && slotTeacherId?.toString() === highlightTeacherId.toString());
 
+                      const cellKey = `${d}_${row.time}`;
+                      const isDragOver = dragOverCell === cellKey;
+
                       return (
                         <td
                           key={d}
                           onClick={() => handleCellClick(d, row.time)}
+                          draggable={isAdmin && Boolean(slot)}
+                          onDragStart={(e) => {
+                            if (!isAdmin || !slot) return;
+                            e.dataTransfer.effectAllowed = 'copyMove';
+                            e.dataTransfer.setData('application/json', JSON.stringify({
+                              type: 'slot',
+                              courseId: slot.course?._id || slot.course || '',
+                              code: slot.course?.code || '',
+                              teacherId: slot.teacher?._id || slot.teacher || ''
+                            }));
+                          }}
+                          onDragOver={(e) => {
+                            if (!isAdmin) return;
+                            e.preventDefault();
+                            if (dragOverCell !== cellKey) setDragOverCell(cellKey);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverCell === cellKey) setDragOverCell(null);
+                          }}
+                          onDrop={(e) => handleDropOnCell(e, d, row.time)}
                           className={`py-2 px-2 h-14 relative align-middle transition-all group ${
                             isAdmin ? 'cursor-pointer hover:bg-amber-100/60' : ''
+                          } ${
+                            isDragOver ? 'ring-2 ring-inset ring-[#00a896] bg-teal-50' : ''
                           } ${
                             isMyAssignment ? 'bg-emerald-100 ring-inset ring-2 ring-emerald-500' :
                               isLab ? 'bg-[#e6f4ea]' : isMiniProject ? 'bg-[#fce8e6]' : ''
@@ -1069,12 +1178,45 @@ export default function TimetableTable({
               );
             };
 
+            const renderDraggableSubject = (subj) => {
+              if (!subj) return <span>—</span>;
+              const course = getCourseForCode(subj.code);
+              const teacherIdFromLegend = legendTeachers[subj.code];
+              const teacherIdFromCourse = course?.teacher?._id || course?.teacher;
+              const defaultTeacherObj = teachers.find(t =>
+                t.name.toLowerCase().includes(subj.defaultTeacher.toLowerCase()) ||
+                subj.defaultTeacher.toLowerCase().includes(t.name.toLowerCase())
+              );
+              const activeTeacherId = teacherIdFromLegend || teacherIdFromCourse || defaultTeacherObj?._id || '';
+
+              return (
+                <div
+                  draggable={isAdmin}
+                  onDragStart={(e) => {
+                    if (!isAdmin) return;
+                    e.dataTransfer.effectAllowed = 'copy';
+                    e.dataTransfer.setData('application/json', JSON.stringify({
+                      type: 'subject',
+                      code: subj.code,
+                      courseId: course?._id || '',
+                      teacherId: activeTeacherId || ''
+                    }));
+                  }}
+                  title={isAdmin ? 'Drag onto any timetable slot above to assign' : undefined}
+                  className={isAdmin ? 'cursor-grab active:cursor-grabbing hover:text-[#007a6e] transition-colors flex items-center gap-1.5' : ''}
+                >
+                  {isAdmin && <span className="text-[10px] text-slate-400 print:hidden">⠿</span>}
+                  <span>{subj.title} [{subj.displayCode || subj.code}] {subj.credits}</span>
+                </div>
+              );
+            };
+
             return (
               <div key={i} className={`grid grid-cols-12 divide-x-2 divide-black py-1.5 px-2 text-[11px] ${i % 4 === 0 ? 'bg-white' : 'bg-slate-50'}`}>
                 
                 {/* Left Subject */}
                 <div className="col-span-4 pl-1 flex items-center">
-                  {left ? <span>{left.title} [{left.displayCode || left.code}] {left.credits}</span> : <span>—</span>}
+                  {renderDraggableSubject(left)}
                 </div>
 
                 {/* Left Faculty (Editable inline by Admin for all courses) */}
@@ -1084,7 +1226,7 @@ export default function TimetableTable({
 
                 {/* Right Subject */}
                 <div className="col-span-4 pl-1 flex items-center">
-                  {right ? <span>{right.title} [{right.displayCode || right.code}] {right.credits}</span> : <span>—</span>}
+                  {renderDraggableSubject(right)}
                 </div>
 
                 {/* Right Faculty (Editable inline by Admin for all courses, including Salesforce) */}
@@ -1218,13 +1360,7 @@ export default function TimetableTable({
                   <span className="text-[10px] text-amber-300 font-mono">only free faculty shown ✓</span>
                 </div>
                 {(() => {
-                  const selectedCourse = coursesForDivision.find(course => course._id === modalCourseId);
-                  const subjectAvailableTeachers = selectedCourse
-                    ? getAvailableTeachersForSubject({ code: selectedCourse.code })
-                    : teachers;
-                  const subjectAvailableIds = new Set(subjectAvailableTeachers.map(teacher => String(teacher._id)));
-                  const freeTeachers = getFreeTeachersForSlot(modalDay, modalSlot, editingSlot?._id)
-                    .filter(teacher => subjectAvailableIds.has(String(teacher._id)));
+                  const freeTeachers = getFreeTeachersForSlot(modalDay, modalSlot, editingSlot?._id);
                   const busyTeachers = teachers.filter(t => !freeTeachers.find(f => f._id === t._id));
                   // If currently selected teacher is busy (edge case on day/slot change), clear them
                   const selectedIsBusy = !!busyTeachers.find(t => t._id === modalTeacherId);

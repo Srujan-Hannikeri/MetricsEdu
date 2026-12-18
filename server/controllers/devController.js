@@ -386,7 +386,8 @@ exports.createInstitution = async (req, res) => {
       adminId,
       adminName,
       adminEmail,
-      adminPassword
+      adminPassword,
+      invitationalPassword
     } = req.body;
 
     if (!institutionName?.trim()) {
@@ -394,6 +395,9 @@ exports.createInstitution = async (req, res) => {
     }
     if (!adminEmail?.trim() || !adminPassword?.trim()) {
       return res.status(400).json({ success: false, message: 'Admin email and password are required.' });
+    }
+    if (!invitationalPassword?.trim()) {
+      return res.status(400).json({ success: false, message: 'Invitational password is required.' });
     }
 
     const cleanEmail = adminEmail.trim().toLowerCase();
@@ -422,6 +426,8 @@ exports.createInstitution = async (req, res) => {
       }
     }
 
+    const invitationCodeHash = crypto.createHash('sha256').update(invitationalPassword.trim()).digest('hex');
+
     const newAdmin = new User({
       name: adminName?.trim() || `${institutionName.trim()} Administration`,
       email: cleanEmail,
@@ -431,6 +437,7 @@ exports.createInstitution = async (req, res) => {
       institutionName: institutionName.trim(),
       institutionType: ['institute', 'school', 'pu_college', 'diploma'].includes(institutionType) ? institutionType : 'institute',
       createdByAdmin: null,
+      adminInvitationCodeHash: invitationCodeHash,
       isActive: true
     });
 

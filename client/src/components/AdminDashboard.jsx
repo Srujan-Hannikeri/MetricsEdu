@@ -473,6 +473,7 @@ export default function AdminDashboard({ user }) {
       setShowSemForm(false);
       setSemConfigForm({ startDate: '', endDate: '', academicYear: '', pucYear: '1st PUC', pucDept: 'Science' });
       loadSemesterConfigs();
+      loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
     finally { setSavingSem(false); }
   };
@@ -489,6 +490,7 @@ export default function AdminDashboard({ user }) {
       const d = await api.lockSemester(id);
       showBanner(d.message);
       loadSemesterConfigs();
+      loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
   };
 
@@ -497,6 +499,7 @@ export default function AdminDashboard({ user }) {
       const d = await api.unlockSemester(id);
       showBanner(d.message);
       loadSemesterConfigs();
+      loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
   };
 
@@ -518,6 +521,7 @@ export default function AdminDashboard({ user }) {
       showBanner(`Subject "${subjectForm.title}" added to Divisions ${selectedDivisions.join(', ')}.`);
       setSubjectForm({ code: '', title: '', semesterHours: 60, teacherId: '' });
       loadSemesterConfigs();
+      loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
     finally { setSavingSubject(false); }
   };
@@ -529,6 +533,7 @@ export default function AdminDashboard({ user }) {
       await api.removeSubjectFromSemester(activeSemConfig._id, code, selectedSubjectDivision);
       showBanner(`Subject ${code} removed.`);
       loadSemesterConfigs();
+      loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
   };
 

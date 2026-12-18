@@ -137,7 +137,8 @@ export default function DeveloperPortal({ onExit }) {
     instituteCode: '',
     adminName: '',
     adminEmail: '',
-    adminPassword: 'Admin@123'
+    adminPassword: 'Admin@123',
+    invitationalPassword: ''
   });
   const [addingInst, setAddingInst] = useState(false);
   const [addInstError, setAddInstError] = useState('');
@@ -166,6 +167,10 @@ export default function DeveloperPortal({ onExit }) {
       setAddInstError('Admin email and password are required.');
       return;
     }
+    if (!instForm.invitationalPassword.trim()) {
+      setAddInstError('Invitational password is required.');
+      return;
+    }
 
     const code = (instForm.instituteCode || handleAutoCode(instForm.institutionName)).toUpperCase().slice(0, 2);
     if (code.length < 2) {
@@ -181,7 +186,8 @@ export default function DeveloperPortal({ onExit }) {
         instituteCode: code,
         adminName: instForm.adminName.trim() || `${instForm.institutionName.trim()} Administration`,
         adminEmail: instForm.adminEmail.trim(),
-        adminPassword: instForm.adminPassword.trim()
+        adminPassword: instForm.adminPassword.trim(),
+        invitationalPassword: instForm.invitationalPassword.trim()
       });
 
       setAddInstSuccess(res.message || 'Institution registered successfully!');
@@ -197,7 +203,8 @@ export default function DeveloperPortal({ onExit }) {
           instituteCode: '',
           adminName: '',
           adminEmail: '',
-          adminPassword: 'Admin@123'
+          adminPassword: 'Admin@123',
+          invitationalPassword: ''
         });
       }, 1500);
     } catch (err) {
@@ -1513,7 +1520,7 @@ export default function DeveloperPortal({ onExit }) {
               </div>
 
               <div className="rounded-xl border border-[#133966]/60 bg-[#071b34]/40 p-2.5 flex items-center justify-between text-xs">
-                <span className="text-slate-400">Formula Admin ID:</span>
+                <span className="text-slate-400">Admin ID:</span>
                 <span className="font-mono font-bold text-[#00C49F]">
                   AD{(instForm.instituteCode || 'XX').toUpperCase()}001
                 </span>
@@ -1546,18 +1553,34 @@ export default function DeveloperPortal({ onExit }) {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  Admin Initial Password <span className="text-rose-400">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={instForm.adminPassword}
-                  onChange={e => setInstForm({ ...instForm, adminPassword: e.target.value })}
-                  placeholder="Admin@123"
-                  className="w-full font-mono rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Admin Initial Password <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={instForm.adminPassword}
+                    onChange={e => setInstForm({ ...instForm, adminPassword: e.target.value })}
+                    placeholder="Admin@123"
+                    className="w-full font-mono rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Invitational Password <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={instForm.invitationalPassword}
+                    onChange={e => setInstForm({ ...instForm, invitationalPassword: e.target.value })}
+                    placeholder="e.g. GI@2026"
+                    className="w-full font-mono rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white focus:border-[#00a896] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#133966]">
