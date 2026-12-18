@@ -55,6 +55,11 @@ const userSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+  instituteCode: {
+    type: String,
+    trim: true,
+    uppercase: true
+  },
   createdByAdmin: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',

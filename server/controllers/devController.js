@@ -6,9 +6,34 @@ const DeveloperKey = require('../models/DeveloperKey');
 const GeneratedId = require('../models/GeneratedId');
 const emailService = require('../services/emailService');
 const DeveloperEmailVerification = require('../models/DeveloperEmailVerification');
+const InstitutionCode = require('../models/InstitutionCode');
 
 const hashDevVerification = value => crypto.createHash('sha256').update(value).digest('hex');
 const normalizeAdminEmail = value => String(value || '').trim().toLowerCase();
+
+const normalizeInstitutionCode = value => String(value || '').trim().toUpperCase();
+const isInstitutionCodeValid = code => /^[A-Z0-9]{2}$/.test(code);
+
+const findInstitutionUsingCode = async code => {
+  const reservation = await InstitutionCode.findById(code).lean();
+  if (reservation) return reservation;
+  // Older institutions stored the code only in the owner admin ID.
+  return User.findOne({
+    role: 'admin', createdByAdmin: null,
+    $or: [{ instituteCode: code }, { adminId: { $regex: `^AD${code}[0-9]+$`, $options: 'i' } }]
+  }).select('institutionName adminId').lean();
+};
+
+exports.checkInstitutionCode = async (req, res) => {
+  try {
+    const code = normalizeInstitutionCode(req.params.code);
+    if (!isInstitutionCodeValid(code)) return res.status(400).json({ success: false, message: 'Enter exactly two letters or digits.' });
+    const existing = await findInstitutionUsingCode(code);
+    return res.json({ success: true, available: !existing, message: existing ? `Code ${code} is already used by another institution.` : `Code ${code} is available.` });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Could not check the institution code.' });
+  }
+};
 
 exports.requestAdminEmailOtp = async (req, res) => {
   try {
@@ -464,23 +489,21 @@ exports.createInstitution = async (req, res) => {
     }
 
     // Resolve 2-character code
-    const code = String(instituteCode || institutionName.replace(/[^a-zA-Z]/g, '').slice(0, 2)).trim().toUpperCase().slice(0, 2);
-    if (code.length < 2) {
-      return res.status(400).json({ success: false, message: 'Institute 2-character code is required.' });
+    const code = normalizeInstitutionCode(instituteCode || institutionName.replace(/[^a-zA-Z]/g, '').slice(0, 2));
+    if (!isInstitutionCodeValid(code)) {
+      return res.status(400).json({ success: false, message: 'Enter exactly two letters or digits for the institution code.' });
+    }
+    if (await findInstitutionUsingCode(code)) {
+      return res.status(409).json({ success: false, message: `Code ${code} is already used by another institution. Choose a different code.` });
     }
 
     // Resolve Admin ID following formula: "AD" + 2 char of institute + "001"
-    let resolvedAdminId = adminId ? adminId.trim().toUpperCase() : `AD${code}001`;
+    const resolvedAdminId = adminId ? adminId.trim().toUpperCase() : `AD${code}001`;
 
     // Ensure Admin ID uniqueness
-    let existingAdmin = await User.findOne({ adminId: resolvedAdminId });
+    const existingAdmin = await User.findOne({ adminId: resolvedAdminId });
     if (existingAdmin) {
-      let counter = 2;
-      while (existingAdmin) {
-        resolvedAdminId = `AD${code}${String(counter).padStart(3, '0')}`;
-        existingAdmin = await User.findOne({ adminId: resolvedAdminId });
-        counter++;
-      }
+      return res.status(409).json({ success: false, message: `Admin ID ${resolvedAdminId} is already in use.` });
     }
 
     const invitationCodeHash = crypto.createHash('sha256').update(invitationalPassword.trim()).digest('hex');
@@ -491,6 +514,7 @@ exports.createInstitution = async (req, res) => {
       password: adminPassword,
       role: 'admin',
       adminId: resolvedAdminId,
+      instituteCode: code,
       institutionName: institutionName.trim(),
       institutionType: ['institute', 'school', 'pu_college', 'diploma'].includes(institutionType) ? institutionType : 'institute',
       createdByAdmin: null,
@@ -498,16 +522,30 @@ exports.createInstitution = async (req, res) => {
       isActive: true
     });
 
-    const verification = await DeveloperEmailVerification.findOneAndDelete({
+    // The code is the reservation document's unique ID, including concurrent registrations.
+    try {
+      await InstitutionCode.create({ _id: code, institutionName: institutionName.trim(), admin: newAdmin._id });
+    } catch (error) {
+      if (error.code === 11000) return res.status(409).json({ success: false, message: `Code ${code} is already used by another institution. Choose a different code.` });
+      throw error;
+    }
+    let verification;
+    try {
+      verification = await DeveloperEmailVerification.findOneAndDelete({
       email: cleanEmail,
       tokenHash: hashDevVerification(String(emailVerificationToken)),
       verifiedAt: { $ne: null },
       expiresAt: { $gt: new Date() }
-    });
-    if (!verification) {
-      return res.status(400).json({ success: false, message: 'Admin email verification expired. Verify the email again.' });
+      });
+      if (!verification) {
+        await InstitutionCode.deleteOne({ _id: code, admin: newAdmin._id });
+        return res.status(400).json({ success: false, message: 'Admin email verification expired. Verify the email again.' });
+      }
+      await newAdmin.save();
+    } catch (error) {
+      await InstitutionCode.deleteOne({ _id: code, admin: newAdmin._id });
+      throw error;
     }
-    await newAdmin.save();
     let welcomeEmailSent = true;
     try {
       const result = await emailService.sendAdminInvitationEmail({

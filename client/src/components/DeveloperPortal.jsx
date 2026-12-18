@@ -148,6 +148,18 @@ export default function DeveloperPortal({ onExit }) {
   const [adminVerificationToken, setAdminVerificationToken] = useState('');
   const [adminOtpLoading, setAdminOtpLoading] = useState(false);
   const [adminOtpNotice, setAdminOtpNotice] = useState('');
+  const [institutionCodeCheck, setInstitutionCodeCheck] = useState(null);
+
+  const handleCheckInstitutionCode = async () => {
+    const code = instForm.instituteCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{2}$/.test(code)) return;
+    try {
+      const result = await api.checkDevInstitutionCode(devToken, code);
+      setInstitutionCodeCheck({ code, available: result.available, message: result.message });
+    } catch (error) {
+      setInstitutionCodeCheck({ code, available: false, message: error.message || 'Could not check the code.' });
+    }
+  };
 
   const resetAdminVerification = () => {
     setAdminOtp('');
@@ -216,9 +228,13 @@ export default function DeveloperPortal({ onExit }) {
       return;
     }
 
-    const code = (instForm.instituteCode || handleAutoCode(instForm.institutionName)).toUpperCase().slice(0, 2);
-    if (code.length < 2) {
-      setAddInstError('Institute 2-character code is required.');
+    const code = (instForm.instituteCode || handleAutoCode(instForm.institutionName)).trim().toUpperCase();
+    if (!/^[A-Z0-9]{2}$/.test(code)) {
+      setAddInstError('Enter exactly two letters or digits for the institution code.');
+      return;
+    }
+    if (institutionCodeCheck?.code === code && !institutionCodeCheck.available) {
+      setAddInstError(institutionCodeCheck.message);
       return;
     }
 
@@ -237,6 +253,7 @@ export default function DeveloperPortal({ onExit }) {
 
       setAddInstSuccess(res.message || 'Institution registered successfully!');
       resetAdminVerification();
+      setInstitutionCodeCheck(null);
       setGenInstCode(code);
       await loadMetrics();
 
@@ -1561,10 +1578,12 @@ export default function DeveloperPortal({ onExit }) {
                     required
                     maxLength={2}
                     value={instForm.instituteCode}
-                    onChange={e => setInstForm({ ...instForm, instituteCode: e.target.value.toUpperCase().slice(0, 2) })}
+                    onChange={e => { setInstForm({ ...instForm, instituteCode: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 2) }); setInstitutionCodeCheck(null); }}
+                    onBlur={handleCheckInstitutionCode}
                     placeholder="e.g. MS"
                     className="w-full font-mono font-bold uppercase rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white text-center focus:border-[#00a896] focus:outline-none"
                   />
+                  {institutionCodeCheck?.code === instForm.instituteCode && <p className={`mt-1 text-[10px] ${institutionCodeCheck.available ? 'text-emerald-300' : 'text-rose-400'}`}>{institutionCodeCheck.message}</p>}
                 </div>
               </div>
 
