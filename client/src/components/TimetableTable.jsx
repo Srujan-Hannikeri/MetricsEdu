@@ -49,13 +49,27 @@ function isOverlappingSlot(slotA, slotB) {
   return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
 }
 
-function checkTeacherBreakViolationClient(newSlotStr, existingSlots, teacherName) {
+function isAdjacentSlot(slotA, slotB) {
+  const a = parseSlotTimes(slotA);
+  const b = parseSlotTimes(slotB);
+  if (!a || !b) return false;
+  return a.end === b.start || b.end === a.start;
+}
+
+function checkTeacherBreakViolationClient(newSlotStr, existingSlots, teacherName, context = {}) {
   const newTimes = parseSlotTimes(newSlotStr);
   if (!newTimes) return null;
 
   const duration = newTimes.end - newTimes.start;
-  if (duration > 75) {
-    return `❌ Duration Constraint: A teacher cannot have a class longer than 1 hr 15 min (75 mins). Selected slot is ${duration} mins.`;
+  if (duration > 120) {
+    return `❌ Duration Constraint: A teacher's class cannot exceed 2 hours. Selected slot is ${duration} mins.`;
+  }
+  const dailyMinutes = existingSlots.reduce((total, slot) => {
+    const times = parseSlotTimes(slot.timeSlot);
+    return total + (times ? times.end - times.start : 0);
+  }, 0);
+  if (dailyMinutes + duration > 120) {
+    return `❌ Daily Load Constraint: A teacher can teach at most 2 hours per day. This assignment would total ${dailyMinutes + duration} minutes.`;
   }
 
   for (const s of existingSlots) {
@@ -67,16 +81,23 @@ function checkTeacherBreakViolationClient(newSlotStr, existingSlots, teacherName
       return `❌ Schedule Overlap: ${teacherName} is already teaching on ${s.day} during ${s.timeSlot} (Div ${s.division || 'A'}). A teacher cannot teach two classes simultaneously.`;
     }
 
-    // Class starts AFTER existing class: must have >= 15 min break (prevents > 1hr 15min continuous teaching)
+    const sCourseId = (s.course?._id || s.course || '').toString();
+    const isSameSubjectContinuation = Boolean(
+      context.courseId &&
+      sCourseId === String(context.courseId) &&
+      (s.division || '').toUpperCase() === String(context.division || '').toUpperCase()
+    );
+
+    // Class starts AFTER existing class: must have >= 15 min break (unless same-subject continuation)
     const gapAfter = newTimes.start - sTimes.end;
-    if (gapAfter >= 0 && gapAfter < 15) {
-      return `❌ Teacher Break Constraint: ${teacherName} has a class ending at ${sTimes.rawEnd} on ${s.day}. Faculty cannot teach continuously for more than 1 hr 15 min and need at least a 15-minute break (Current gap: ${gapAfter} mins).`;
+    if (gapAfter >= 0 && gapAfter < 15 && !(isSameSubjectContinuation && gapAfter === 0)) {
+      return `❌ Teacher Break Constraint: ${teacherName} has a class ending at ${sTimes.rawEnd} on ${s.day}. Separate classes need at least a 15-minute break (Current gap: ${gapAfter} mins).`;
     }
 
-    // Class ends BEFORE existing class: must have >= 15 min break
+    // Class ends BEFORE existing class: must have >= 15 min break (unless same-subject continuation)
     const gapBefore = sTimes.start - newTimes.end;
-    if (gapBefore >= 0 && gapBefore < 15) {
-      return `❌ Teacher Break Constraint: ${teacherName} has a class starting at ${sTimes.rawStart} on ${s.day}. Faculty cannot teach continuously for more than 1 hr 15 min and need at least a 15-minute break (Current gap: ${gapBefore} mins).`;
+    if (gapBefore >= 0 && gapBefore < 15 && !(isSameSubjectContinuation && gapBefore === 0)) {
+      return `❌ Teacher Break Constraint: ${teacherName} has a class starting at ${sTimes.rawStart} on ${s.day}. Separate classes need at least a 15-minute break (Current gap: ${gapBefore} mins).`;
     }
   }
 
@@ -293,6 +314,7 @@ export default function TimetableTable({
     // Check if admin has configured this subject in the semester
     const semSubject = legendSubjects.find(s => s.code === code);
     if (semSubject) {
+      if (semSubject.shortName) return semSubject.shortName;
       // Use short abbreviation: first letters of each meaningful word
       const words = semSubject.title.split(/[\s&]+/).filter(w => w.length > 2);
       if (words.length >= 2) {
@@ -325,9 +347,9 @@ export default function TimetableTable({
       const sameRow = isExactSameSlot(s.timeSlot, timeSlot);
       const sameCol = sDayLow === dayLow;
 
-      if (sameCol && !sameRow) {
+      if (sameCol && !sameRow && !isAdjacentSlot(s.timeSlot, timeSlot)) {
         const courseName = courses.find(c => c._id === courseId)?.code || 'This subject';
-        return `❌ Column Conflict: "${courseName}" is already scheduled on ${day} at ${s.timeSlot}. The same subject cannot appear twice on the same day.`;
+        return `❌ Column Conflict: "${courseName}" is already scheduled on ${day} at ${s.timeSlot}. The same subject cannot appear twice on the same day unless consecutive.`;
       }
     }
     return null;
@@ -337,14 +359,14 @@ export default function TimetableTable({
   // A teacher is FREE when:
   //   • They have NO slot that overlaps the given time range, AND
   //   • Every other slot on that day leaves >= 15 min gap.
-  const getFreeTeachersForSlot = (day, timeSlot, excludeSlotId) => {
+  const getFreeTeachersForSlot = (day, timeSlot, excludeSlotId, courseId = '') => {
     return teachers.filter(t => {
       const occupiedOnDay = slots.filter(s => {
         if (excludeSlotId && s._id === excludeSlotId) return false;
         const tId = s.teacher?._id || s.teacher;
         return (s.day || '').toLowerCase() === (day || '').toLowerCase() && tId === t._id;
       });
-      const violation = checkTeacherBreakViolationClient(timeSlot, occupiedOnDay, t.name);
+      const violation = checkTeacherBreakViolationClient(timeSlot, occupiedOnDay, t.name, { courseId, division });
       return !violation; // null = no violation = teacher is free
     });
   };
@@ -393,6 +415,19 @@ export default function TimetableTable({
     const dupReason = getCourseConflictReason(courseId, day, timeSlot, excludeSlotId);
     if (dupReason) return dupReason;
 
+    const targetTimes = parseSlotTimes(timeSlot);
+    const continuation = targetTimes && slots.find(s => {
+      if (excludeSlotId && s._id === excludeSlotId) return false;
+      const sTimes = parseSlotTimes(s.timeSlot);
+      return (s.day || '').toLowerCase() === day.toLowerCase() &&
+        (s.division || '').toUpperCase() === (division || '').toUpperCase() &&
+        String(s.course?._id || s.course || '') === String(courseId) &&
+        sTimes && (sTimes.end === targetTimes.start || targetTimes.end === sTimes.start);
+    });
+    if (continuation && String(continuation.teacher?._id || continuation.teacher || '') !== String(teacherId)) {
+      return 'A continuation of the same subject must stay assigned to the same teacher.';
+    }
+
     const teacherDaySlots = slots.filter(s => {
       if (excludeSlotId && s._id === excludeSlotId) return false;
       const sameDay = (s.day || '').toLowerCase() === day.toLowerCase();
@@ -401,7 +436,7 @@ export default function TimetableTable({
     });
     const teacherObj = teachers.find(t => t._id === teacherId);
     const tName = teacherObj?.name || 'Selected Faculty';
-    return checkTeacherBreakViolationClient(timeSlot, teacherDaySlots, tName);
+    return checkTeacherBreakViolationClient(timeSlot, teacherDaySlots, tName, { courseId, division });
   };
 
   const handleDropOnCell = (e, dayAbbr, timeRange) => {
@@ -422,12 +457,20 @@ export default function TimetableTable({
       (payload.code && getCourseForCode(payload.code)) ||
       null;
     const resolvedCourseId = matchedCourse?._id || '';
-    const freeTeachers = getFreeTeachersForSlot(fullDay, timeRange, targetExisting?._id);
-    const preferredTeacherId = payload.teacherId || matchedCourse?.teacher?._id || matchedCourse?.teacher || '';
+    const freeTeachers = getFreeTeachersForSlot(fullDay, timeRange, targetExisting?._id, resolvedCourseId);
+    const adjacentSameSubjectSlot = resolvedCourseId && slots.find(s =>
+      (!targetExisting?._id || s._id !== targetExisting._id) &&
+      (s.day || '').toLowerCase() === fullDay.toLowerCase() &&
+      (s.division || '').toUpperCase() === (division || '').toUpperCase() &&
+      String(s.course?._id || s.course || '') === String(resolvedCourseId) &&
+      isAdjacentSlot(s.timeSlot, timeRange)
+    );
+    const continuationTeacherId = adjacentSameSubjectSlot?.teacher?._id || adjacentSameSubjectSlot?.teacher || '';
+    const preferredTeacherId = continuationTeacherId || payload.teacherId || matchedCourse?.teacher?._id || matchedCourse?.teacher || '';
     const preferredIsFree = preferredTeacherId && freeTeachers.some(t => t._id === preferredTeacherId);
-    const resolvedTeacherId = preferredIsFree
-      ? preferredTeacherId
-      : (freeTeachers[0]?._id || '');
+    const resolvedTeacherId = continuationTeacherId
+      ? (preferredIsFree ? preferredTeacherId : '')
+      : (preferredIsFree ? preferredTeacherId : (freeTeachers[0]?._id || ''));
 
     const validationError = resolvedCourseId && resolvedTeacherId
       ? validateSlotAssignment({
@@ -437,7 +480,9 @@ export default function TimetableTable({
           teacherId: resolvedTeacherId,
           excludeSlotId: targetExisting?._id
         })
-      : (!resolvedCourseId ? 'Select a valid subject/course for this division.' : 'No free faculty available for this slot.');
+      : (!resolvedCourseId ? 'Select a valid subject/course for this division.' : continuationTeacherId
+        ? 'A continuation must use the same teacher, but that teacher is unavailable for this slot.'
+        : 'No free faculty available for this slot.');
 
     if (!validationError && onUpdateSlot) {
       onUpdateSlot({
@@ -499,7 +544,20 @@ export default function TimetableTable({
 
     const teacherObj = teachers.find(t => t._id === modalTeacherId);
     const tName = teacherObj?.name || 'Selected Faculty';
-    const breakViolation = checkTeacherBreakViolationClient(modalSlot, teacherDaySlots, tName);
+    const targetTimes = parseSlotTimes(modalSlot);
+    const adjacentContinuation = targetTimes && slots.find(s => {
+      if (editingSlot?._id && s._id === editingSlot._id) return false;
+      const sTimes = parseSlotTimes(s.timeSlot);
+      return (s.day || '').toLowerCase() === modalDay.toLowerCase() &&
+        (s.division || '').toUpperCase() === (division || '').toUpperCase() &&
+        String(s.course?._id || s.course || '') === String(modalCourseId) &&
+        sTimes && (sTimes.end === targetTimes.start || targetTimes.end === sTimes.start);
+    });
+    if (adjacentContinuation && String(adjacentContinuation.teacher?._id || adjacentContinuation.teacher || '') !== String(modalTeacherId)) {
+      setModalError('A continuation of the same subject must stay assigned to the same teacher.');
+      return;
+    }
+    const breakViolation = checkTeacherBreakViolationClient(modalSlot, teacherDaySlots, tName, { courseId: modalCourseId, division });
     if (breakViolation) {
       setModalError(breakViolation);
       return;
@@ -717,6 +775,7 @@ export default function TimetableTable({
           code: subject.code,
           displayCode,
           title: sectionMatch ? sectionMatch[1].trim() : subject.title,
+          shortName: subject.shortName || '',
           credits: subject.semesterHours
             ? `(${subject.semesterHours} hrs/semester)`
             : subject.weeklyHours ? `(${subject.weeklyHours} hrs/wk)` : '',
@@ -1354,7 +1413,7 @@ export default function TimetableTable({
                     <span className={isAdmin ? 'hidden print:inline' : ''}>{batchValue}</span>
                   </div>
                   <div className="col-span-3 pl-2 pr-1 font-semibold">
-                    <span>{lab.title} [{lab.displayCode || lab.code}]</span>
+                    <span>{lab.shortName || lab.title} [{lab.displayCode || lab.code}]</span>
                   </div>
                   <div className="col-span-2 font-mono font-bold text-center px-1">
                     {isAdmin ? (
@@ -1495,7 +1554,7 @@ export default function TimetableTable({
                   <span className="text-[10px] text-amber-300 font-mono">only free faculty shown ✓</span>
                 </div>
                 {(() => {
-                  const freeTeachers = getFreeTeachersForSlot(modalDay, modalSlot, editingSlot?._id);
+                  const freeTeachers = getFreeTeachersForSlot(modalDay, modalSlot, editingSlot?._id, modalCourseId);
                   const busyTeachers = teachers.filter(t => !freeTeachers.find(f => f._id === t._id));
                   // If currently selected teacher is busy (edge case on day/slot change), clear them
                   const selectedIsBusy = !!busyTeachers.find(t => t._id === modalTeacherId);

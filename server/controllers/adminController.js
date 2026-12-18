@@ -169,13 +169,21 @@ function getCurrentISTDayAndMinutes(date = new Date()) {
   };
 }
 
-function checkTeacherBreakViolation(newSlotStr, existingSlots, teacherName) {
+function checkTeacherBreakViolation(newSlotStr, existingSlots, teacherName, context = {}) {
   const newTimes = parseSlotTimes(newSlotStr);
   if (!newTimes) return null;
 
   const duration = newTimes.end - newTimes.start;
-  if (duration > 75) {
-    return `Duration Constraint: A teacher cannot have a class longer than 1 hr 15 min (75 mins). Selected slot is ${duration} mins.`;
+  if (duration > 120) {
+    return `Duration Constraint: A teacher's class cannot exceed 2 hours. Selected slot is ${duration} mins.`;
+  }
+
+  const dailyMinutes = existingSlots.reduce((total, slot) => {
+    const times = getTimetableSlotTimes(slot);
+    return total + (times ? times.end - times.start : 0);
+  }, 0);
+  if (dailyMinutes + duration > 120) {
+    return `Daily Load Constraint: ${teacherName} can teach at most 2 hours per day (including labs). This assignment would total ${dailyMinutes + duration} mins.`;
   }
 
   for (const s of existingSlots) {
@@ -185,16 +193,34 @@ function checkTeacherBreakViolation(newSlotStr, existingSlots, teacherName) {
     if (newTimes.start < sTimes.end && newTimes.end > sTimes.start) {
       return `Overlap: ${teacherName} is already teaching during ${s.timeSlot} on ${s.day} (Div ${s.division}).`;
     }
+    const sCourseId = (s.course?._id || s.course || '').toString();
+    const isSameSubjectContinuation = Boolean(
+      context.courseId &&
+      sCourseId === String(context.courseId) &&
+      (s.division || '').toUpperCase() === String(context.division || '').toUpperCase()
+    );
     const gapAfter = newTimes.start - sTimes.end;
-    if (gapAfter >= 0 && gapAfter < 15) {
-      return `Break Constraint: ${teacherName} cannot teach continuously for more than 1 hr 15 min and needs ≥15 min break after class ending at ${sTimes.rawEnd} on ${s.day} (gap: ${gapAfter} min).`;
+    if (gapAfter >= 0 && gapAfter < 15 && !(isSameSubjectContinuation && gapAfter === 0)) {
+      return `Break Constraint: ${teacherName} needs at least a 15-minute break between separate classes. The previous class ended at ${sTimes.rawEnd} on ${s.day} (gap: ${gapAfter} min).`;
     }
     const gapBefore = sTimes.start - newTimes.end;
-    if (gapBefore >= 0 && gapBefore < 15) {
-      return `Break Constraint: ${teacherName} cannot teach continuously for more than 1 hr 15 min and needs ≥15 min break before class at ${sTimes.rawStart} on ${s.day} (gap: ${gapBefore} min).`;
+    if (gapBefore >= 0 && gapBefore < 15 && !(isSameSubjectContinuation && gapBefore === 0)) {
+      return `Break Constraint: ${teacherName} needs at least a 15-minute break between separate classes. The next class starts at ${sTimes.rawStart} on ${s.day} (gap: ${gapBefore} min).`;
     }
   }
   return null;
+}
+
+function getAdjacentContinuation(slots, courseId, division, timeSlot) {
+  const targetTimes = parseSlotTimes(timeSlot);
+  if (!targetTimes) return null;
+  return slots.find(slot => {
+    const slotCourseId = (slot.course?._id || slot.course || '').toString();
+    const times = getTimetableSlotTimes(slot);
+    return slotCourseId === String(courseId) &&
+      (slot.division || '').toUpperCase() === String(division || '').toUpperCase() &&
+      times && (times.end === targetTimes.start || targetTimes.end === times.start);
+  }) || null;
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -446,6 +472,14 @@ exports.createTimetableEntry = async (req, res) => {
       institutionType: getInstitutionTypeFilter(effectiveInstitutionType)
     }).populate('course', 'code title');
 
+    const adjacentContinuation = getAdjacentContinuation(
+      await Timetable.find({ day, course: courseId, division: targetDiv, institutionType: getInstitutionTypeFilter(effectiveInstitutionType) }).select('course teacher division timeSlot startMinutes endMinutes'),
+      courseId, targetDiv, trimmedSlot
+    );
+    if (adjacentContinuation && String(adjacentContinuation.teacher) !== String(teacherId)) {
+      return res.status(400).json({ success: false, message: 'A continuation of the same subject must stay assigned to the same teacher.' });
+    }
+
     const teacherOverlap = teacherExistingSlots.find(s => {
       if (s.timeSlot === trimmedSlot) return true;
       if (targetSlotTimes) {
@@ -465,7 +499,10 @@ exports.createTimetableEntry = async (req, res) => {
     }
 
     // 3. Teacher break rule
-    const breakError = checkTeacherBreakViolation(trimmedSlot, teacherExistingSlots, teacher.name || 'Teacher');
+    const breakError = checkTeacherBreakViolation(trimmedSlot, teacherExistingSlots, teacher.name || 'Teacher', {
+      courseId,
+      division: targetDiv
+    });
     if (breakError) return res.status(400).json({ success: false, message: breakError });
 
     // 3. Classroom clash
@@ -585,6 +622,14 @@ exports.updateTimetableEntry = async (req, res) => {
         institutionType: institutionFilter
       }).populate('course', 'code title');
 
+      const adjacentContinuation = getAdjacentContinuation(
+        await Timetable.find({ _id: { $ne: id }, day: targetDay, course: targetCourse, division: targetDiv, institutionType: institutionFilter }).select('course teacher division timeSlot startMinutes endMinutes'),
+        targetCourse, targetDiv, targetSlot
+      );
+      if (adjacentContinuation && String(adjacentContinuation.teacher) !== String(targetTeacher)) {
+        return res.status(400).json({ success: false, message: 'A continuation of the same subject must stay assigned to the same teacher.' });
+      }
+
       const teacherOverlap = teacherExistingSlots.find(s => {
         if (s.timeSlot === targetSlot) return true;
         if (targetSlotTimes) {
@@ -603,7 +648,10 @@ exports.updateTimetableEntry = async (req, res) => {
         });
       }
 
-      const breakError = checkTeacherBreakViolation(targetSlot, teacherExistingSlots, teacher.name || 'Teacher');
+      const breakError = checkTeacherBreakViolation(targetSlot, teacherExistingSlots, teacher.name || 'Teacher', {
+        courseId: targetCourse,
+        division: targetDiv
+      });
       if (breakError) return res.status(400).json({ success: false, message: breakError });
     }
 
@@ -946,9 +994,12 @@ exports.autoGenerateTimetable = async (req, res) => {
     };
 
     const isTeacherAvailable = (tid, day, slotStart, slotEnd) => {
-      if (slotEnd - slotStart > 75) return false;
+      const duration = slotEnd - slotStart;
+      if (duration > 120) return false;
       const intervals = teacherDayIntervals.get(`${tid}:${day}`);
       if (!intervals || intervals.length === 0) return true;
+      const dailyMinutes = intervals.reduce((total, interval) => total + interval.end - interval.start, 0);
+      if (dailyMinutes + duration > 120) return false;
       for (const iv of intervals) {
         if (slotStart < iv.end && slotEnd > iv.start) return false;
         const gapAfter = slotStart - iv.end;

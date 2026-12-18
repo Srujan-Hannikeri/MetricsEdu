@@ -3,7 +3,7 @@ import {
   ShieldCheck, Users, School, GraduationCap, BookOpen,
   BarChart3, CheckCircle2, XCircle, Plus, Sparkles, RefreshCw, Eye,
   Calendar, Clock, LayoutGrid, UserPlus, Lock, Unlock, ArrowRight, Trash2, Edit3,
-  FileText, FileSpreadsheet, Download, Camera, UserCheck, ChevronRight,
+  FileText, FileSpreadsheet, Download, Camera, UserCheck, ChevronRight, Save,
   Building2, Layers, Tag, AlertTriangle, Megaphone, Award, ClipboardList
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
@@ -137,11 +137,13 @@ export default function AdminDashboard({ user }) {
   const [savingSem, setSavingSem] = useState(false);
 
   // ── Subject management state ──────────────────────────────────────────────
-  const [subjectForm, setSubjectForm] = useState({ code: '', title: '', semesterHours: 60, teacherId: '' });
+  const [subjectForm, setSubjectForm] = useState({ code: '', title: '', shortName: '', semesterHours: 60, teacherId: '' });
   const [savingSubject, setSavingSubject] = useState(false);
 
   // ── Timetable state ───────────────────────────────────────────────────────
   const [timetables, setTimetables] = useState([]);
+  const [pendingTimetableChanges, setPendingTimetableChanges] = useState([]);
+  const [savingTimetableChanges, setSavingTimetableChanges] = useState(false);
   const [timetableFilterSlots, setTimetableFilterSlots] = useState([]);
   const [cohortHasTimetable, setCohortHasTimetable] = useState(null);
   const [loadingTimetable, setLoadingTimetable] = useState(false);
@@ -514,12 +516,13 @@ export default function AdminDashboard({ user }) {
       await api.addSubjectsToSemester(activeSemConfig._id, selectedDivisions.map(division => ({
         code: subjectForm.code,
         title: subjectForm.title,
+        shortName: subjectForm.shortName,
         semesterHours: Number(subjectForm.semesterHours) || 60,
         division,
         teacherId: division === selectedSubjectDivision ? subjectForm.teacherId || null : null
       })));
       showBanner(`Subject "${subjectForm.title}" added to Divisions ${selectedDivisions.join(', ')}.`);
-      setSubjectForm({ code: '', title: '', semesterHours: 60, teacherId: '' });
+      setSubjectForm({ code: '', title: '', shortName: '', semesterHours: 60, teacherId: '' });
       loadSemesterConfigs();
       loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
@@ -564,10 +567,11 @@ export default function AdminDashboard({ user }) {
 
   // ─── Timetable auto-generate ──────────────────────────────────────────────
   const handleAutoGenerateTimetable = async () => {
+    if (pendingTimetableChanges.length > 0) { showBanner('Save pending timetable changes before generating a new timetable.', 'error'); return; }
     if (selectedDivisions.length === 0) { showBanner('Select at least one division.', 'error'); return; }
     if (!activeSemConfig) { showBanner('Please set up the semester dates and add subjects first.', 'error'); return; }
     const divLabel = selectedDivisions.join(', ');
-    if (!confirm(`Generate timetable for Division(s) ${divLabel}?\n\nThis will replace existing schedules for these divisions.\n\nConstraints enforced:\n• 1 teacher = 1 subject per semester\n• No teacher double-booking\n• ≥15 min teacher break between classes\n• No classroom conflicts`)) return;
+    if (!confirm(`Generate timetable for Division(s) ${divLabel}?\n\nThis will replace existing schedules for these divisions.\n\nConstraints enforced:\n• 1 teacher = 1 subject per semester\n• Maximum 2 teaching hours per teacher per day\n• No teacher double-booking\n• ≥15 min break between separate classes\n• No classroom conflicts`)) return;
     setGeneratingTimetable(true);
     try {
       const payload = {
@@ -615,28 +619,105 @@ export default function AdminDashboard({ user }) {
   };
 
   const handleUpdateOrAddSlot = async (slotData) => {
-    try {
-      const cohortFields = {
+    const matchingPending = pendingTimetableChanges.find(change =>
+      (slotData.slotId && change.key === slotData.slotId) ||
+      (slotData.slotId && change.slotId === slotData.slotId) ||
+      (slotData.isNew && change.isNew && change.day === slotData.day && change.timeSlot === slotData.timeSlot)
+    );
+    const key = matchingPending?.key || (slotData.isNew ? `pending-${Date.now()}-${slotData.day}-${slotData.timeSlot}` : slotData.slotId);
+    const stagedChange = {
+      ...matchingPending,
+      ...slotData,
+      key,
+      slotId: matchingPending?.slotId || slotData.slotId,
+      isNew: matchingPending ? matchingPending.isNew : !!slotData.isNew,
+      cohortFields: matchingPending?.cohortFields || {
         institutionType: institutionMode,
         ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}),
         ...(isSchool ? { standard: selectedStandard } : {}),
         ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {})
-      };
-      if (slotData.isNew) {
-        await api.createTimetableEntry({
-          day: slotData.day, timeSlot: slotData.timeSlot,
-          courseId: slotData.courseId, teacherId: slotData.teacherId,
-          division: slotData.division || selectedTimetableDiv,
-          classroom: slotData.classroom || 'Class Room: AS-11',
-          ...cohortFields
-        });
-        showBanner(`Slot added: ${slotData.day} ${slotData.timeSlot}`);
-      } else {
-        await api.updateTimetableEntry(slotData.slotId, { ...slotData, ...cohortFields });
-        showBanner(`Slot updated: ${slotData.day} ${slotData.timeSlot}`);
       }
-      loadTimetable(selectedTimetableDiv);
-    } catch (e) { showBanner(e.message, 'error'); }
+    };
+    setPendingTimetableChanges(previous => {
+      const index = previous.findIndex(change => change.key === key);
+      if (index < 0) return [...previous, stagedChange];
+      return previous.map((change, i) => i === index ? stagedChange : change);
+    });
+    const course = courses.find(item => item._id === slotData.courseId);
+    const teacher = teachersList.find(item => item._id === slotData.teacherId);
+    setTimetables(previous => {
+      const index = previous.findIndex(slot => slot._id === slotData.slotId);
+      const optimisticSlot = {
+        ...(index >= 0 ? previous[index] : {}),
+        _id: slotData.slotId || key,
+        day: slotData.day,
+        timeSlot: slotData.timeSlot,
+        course: course || (index >= 0 ? previous[index].course : slotData.courseId),
+        teacher: teacher || (index >= 0 ? previous[index].teacher : slotData.teacherId),
+        division: slotData.division || selectedTimetableDiv,
+        classroom: slotData.classroom || 'Class Room: AS-11',
+        _pendingNew: matchingPending?.isNew || slotData.isNew
+      };
+      if (index >= 0) return previous.map((slot, i) => i === index ? optimisticSlot : slot);
+      return [...previous, optimisticSlot];
+    });
+  };
+
+  const handleSaveTimetableChanges = async () => {
+    if (!pendingTimetableChanges.length || savingTimetableChanges) return;
+    setSavingTimetableChanges(true);
+    const pending = [...pendingTimetableChanges];
+    const failed = [];
+    let savedCount = 0;
+    const cohortFields = {
+      institutionType: institutionMode,
+      ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}),
+      ...(isSchool ? { standard: selectedStandard } : {}),
+      ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {})
+    };
+    try {
+      for (const change of pending) {
+        try {
+          if (change.isNew) {
+            await api.createTimetableEntry({
+              day: change.day, timeSlot: change.timeSlot,
+              courseId: change.courseId, teacherId: change.teacherId,
+              division: change.division || selectedTimetableDiv,
+              classroom: change.classroom || 'Class Room: AS-11',
+              ...(change.cohortFields || cohortFields)
+            });
+          } else {
+            await api.updateTimetableEntry(change.slotId, { ...change, ...(change.cohortFields || cohortFields) });
+          }
+          savedCount += 1;
+        } catch (error) {
+          failed.push({ ...change, saveError: error.message });
+        }
+      }
+      setPendingTimetableChanges(failed);
+      const cohortSlots = await loadTimetable(selectedTimetableDiv);
+      const visibleSlots = cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === String(selectedTimetableDiv).toUpperCase());
+      setTimetables(failed.reduce((result, change) => {
+        if (String(change.division || selectedTimetableDiv).toUpperCase() !== String(selectedTimetableDiv).toUpperCase()) return result;
+        const index = result.findIndex(slot => slot._id === change.slotId || slot._id === change.key);
+        const course = courses.find(item => item._id === change.courseId);
+        const teacher = teachersList.find(item => item._id === change.teacherId);
+        const staged = {
+          ...(index >= 0 ? result[index] : {}), _id: change.slotId || change.key,
+          day: change.day, timeSlot: change.timeSlot,
+          course: course || (index >= 0 ? result[index].course : change.courseId),
+          teacher: teacher || (index >= 0 ? result[index].teacher : change.teacherId),
+          division: change.division || selectedTimetableDiv,
+          classroom: change.classroom || 'Class Room: AS-11'
+        };
+        return index >= 0 ? result.map((slot, i) => i === index ? staged : slot) : [...result, staged];
+      }, visibleSlots));
+      showBanner(failed.length
+        ? `${savedCount} change${savedCount === 1 ? '' : 's'} saved; ${failed.length} could not be saved. Review and save again.`
+        : `${savedCount} timetable change${savedCount === 1 ? '' : 's'} saved.` , failed.length ? 'error' : 'success');
+    } finally {
+      setSavingTimetableChanges(false);
+    }
   };
 
   const handleDeleteTimetableSlot = async (id) => {
@@ -647,19 +728,8 @@ export default function AdminDashboard({ user }) {
 
   const handleCreateTimetableSlot = async (e) => {
     e.preventDefault();
-    try {
-      await api.createTimetableEntry({
-        day: ttDay, timeSlot: ttSlot, courseId: ttCourseId, teacherId: ttTeacherId,
-        division: selectedTimetableDiv, classroom: ttClassroom,
-        institutionType: institutionMode,
-        ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}),
-        ...(isSchool ? { standard: selectedStandard } : {}),
-        ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {})
-      });
-      setShowTimetableModal(false);
-      showBanner(`Slot added: ${ttDay} ${ttSlot}`);
-      loadTimetable(selectedTimetableDiv);
-    } catch (e) { showBanner(e.message, 'error'); }
+    handleUpdateOrAddSlot({ isNew: true, day: ttDay, timeSlot: ttSlot, courseId: ttCourseId, teacherId: ttTeacherId, division: selectedTimetableDiv, classroom: ttClassroom });
+    setShowTimetableModal(false);
   };
 
   // ─── Division allocation ──────────────────────────────────────────────────
@@ -1261,6 +1331,12 @@ export default function AdminDashboard({ user }) {
                   className="w-full bg-[#071b34] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]" />
               </div>
               <div>
+                <label className="text-xs font-semibold text-slate-300 mb-1 block">Short Name</label>
+                <input type="text" placeholder="e.g. DS, FLA Lab" value={subjectForm.shortName}
+                  onChange={e => setSubjectForm(p => ({ ...p, shortName: e.target.value }))}
+                  className="w-full bg-[#071b34] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00a896]" />
+              </div>
+              <div>
                 <label className="text-xs font-semibold text-slate-300 mb-1 block">Hours / Semester</label>
                 <input type="number" min="1" max="1000" value={subjectForm.semesterHours}
                   onChange={e => setSubjectForm(p => ({ ...p, semesterHours: e.target.value }))}
@@ -1300,7 +1376,7 @@ export default function AdminDashboard({ user }) {
                     <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                       <span className="px-2 py-0.5 rounded-lg bg-[#00a896]/20 text-[#00C49F] text-[10px] font-mono font-bold border border-[#00a896]/30 shrink-0">{group.code}</span>
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">{group.title}</div>
+                        <div className="text-xs font-bold text-white truncate">{group.title}{sub.shortName ? <span className="ml-2 text-[10px] font-semibold text-[#00C49F]">({sub.shortName})</span> : null}</div>
                         <div className="text-[10px] text-slate-400">
                           {sub.semesterHours ? `${sub.semesterHours} hrs/semester` : `${sub.weeklyHours} hrs/week (legacy)`}
                           {` · Division ${selectedSubjectDivision}`}
@@ -1474,6 +1550,10 @@ export default function AdminDashboard({ user }) {
               <button onClick={() => setEditingTimetableSetup(true)}
                 className="flex-1 sm:flex-none justify-center px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] font-black text-xs flex items-center gap-1.5">
                 <Edit3 className="w-3.5 h-3.5" /> Edit Setup
+              </button>
+              <button onClick={handleSaveTimetableChanges} disabled={!pendingTimetableChanges.length || savingTimetableChanges}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
+                <Save className="w-3.5 h-3.5" /> {savingTimetableChanges ? 'Saving...' : `Save${pendingTimetableChanges.length ? ` (${pendingTimetableChanges.length})` : ''}`}
               </button>
             </div>
           </div>

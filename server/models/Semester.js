@@ -41,6 +41,7 @@ const semesterSchema = new mongoose.Schema({
     {
       code:        { type: String, trim: true },
       title:       { type: String, trim: true },
+      shortName:   { type: String, trim: true, default: '' },
       weeklyHours: { type: Number, default: 4 },
       semesterHours: { type: Number, default: null, min: 0 },
       division: { type: String, trim: true, uppercase: true, default: '' },

@@ -261,6 +261,7 @@ exports.addSubjects = async (req, res) => {
       if (exists) {
         exists.code = normalized.code;
         exists.title = normalized.title;
+        if (sub.shortName !== undefined) exists.shortName = String(sub.shortName || '').trim();
         exists.division = division;
         exists.weeklyHours = sub.weeklyHours || exists.weeklyHours;
         if (Number.isFinite(Number(sub.semesterHours)) && Number(sub.semesterHours) > 0) {
@@ -272,6 +273,7 @@ exports.addSubjects = async (req, res) => {
         sem.subjects.push({
           code: normalized.code,
           title: normalized.title,
+          shortName: String(sub.shortName || '').trim(),
           division,
           weeklyHours: sub.weeklyHours || 4,
           semesterHours: Number.isFinite(Number(sub.semesterHours)) && Number(sub.semesterHours) > 0
