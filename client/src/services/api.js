@@ -369,6 +369,7 @@ export const api = {
   createTimetableEntry: (data) => request('/admin/timetables', { method: 'POST', body: JSON.stringify(data) }),
   updateTimetableEntry: (id, data) => request(`/admin/timetables/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   swapTimetableSlots: (data) => request('/admin/timetables/swap', { method: 'POST', body: JSON.stringify(data) }),
+  saveTimetableChanges: (changes) => request('/admin/timetables/save-batch', { method: 'POST', body: JSON.stringify({ changes }) }),
   deleteTimetableEntry: (id) => request(`/admin/timetables/${id}`, { method: 'DELETE' }),
   autoGenerateTimetable: (data) => request('/admin/timetables/auto-generate', { method: 'POST', body: JSON.stringify(data) }),
 

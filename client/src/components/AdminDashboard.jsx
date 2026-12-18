@@ -306,11 +306,26 @@ export default function AdminDashboard({ user }) {
     window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activePage } }));
   }, [activePage, user?.role]);
 
-  const applyTimetableFilterFromCache = (allSlots, divOverride = selectedTimetableDiv, semOverride = selectedSemester) => {
+  const applyTimetableFilterFromCache = (allSlots, divOverride = selectedTimetableDiv, semOverride = selectedSemester, changes = pendingTimetableChanges) => {
     const targetDiv = String(divOverride || 'A').toUpperCase();
-    const cohortSlots = hasBranchSem
+    const baseSlots = hasBranchSem
       ? allSlots.filter(slot => Number(slot.semester || slot.course?.semester) === Number(semOverride))
       : allSlots;
+    const cohortSlots = [...baseSlots];
+    for (const change of changes) {
+      const fields = change.cohortFields || {};
+      if ((hasBranchSem && (Number(fields.semester || semOverride) !== Number(semOverride) || (fields.branch && fields.branch !== selectedBranch))) ||
+          (isSchool && fields.standard && fields.standard !== selectedStandard) ||
+          (isPUC && ((fields.pucYear && fields.pucYear !== selectedPucYear) || (fields.pucDept && fields.pucDept !== selectedPucDept)))) continue;
+      const index = cohortSlots.findIndex(slot => String(slot._id) === String(change.slotId || change.key));
+      if (change.deleteSlot) { if (index >= 0) cohortSlots.splice(index, 1); continue; }
+      const original = index >= 0 ? cohortSlots[index] : {};
+      const staged = { ...original, _id: change.slotId || change.key, ...fields, day: change.day, timeSlot: change.timeSlot,
+        division: change.division || original.division, classroom: change.classroom || original.classroom,
+        course: courses.find(course => course._id === change.courseId) || original.course || change.courseId,
+        teacher: teachersList.find(teacher => teacher._id === change.teacherId) || original.teacher || change.teacherId };
+      if (index >= 0) cohortSlots[index] = staged; else cohortSlots.push(staged);
+    }
     setTimetables(cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === targetDiv));
     setCohortHasTimetable(cohortSlots.length > 0);
     return cohortSlots;
@@ -328,7 +343,7 @@ export default function AdminDashboard({ user }) {
     if (timetableFilterSlots.length > 0 || cohortHasTimetable !== null) {
       applyTimetableFilterFromCache(timetableFilterSlots, selectedTimetableDiv, selectedSemester);
     }
-  }, [activePage, selectedSemester, selectedTimetableDiv, timetableFilterSlots]);
+  }, [activePage, selectedSemester, selectedTimetableDiv, timetableFilterSlots, pendingTimetableChanges]);
 
   const loadTimetableOptions = async () => {
     const requestId = ++timetableRequestId.current;
@@ -375,7 +390,7 @@ export default function AdminDashboard({ user }) {
     }
   }, [activePage, timetableAvailableSemesters.join(','), timetableAvailableDivisions.join(',')]);
 
-  const loadTimetable = async (div = selectedTimetableDiv) => {
+  const loadTimetable = async (div = selectedTimetableDiv, changes = pendingTimetableChanges) => {
     const requestId = ++timetableRequestId.current;
     setLoadingTimetable(true);
     try {
@@ -390,7 +405,7 @@ export default function AdminDashboard({ user }) {
       if (requestId !== timetableRequestId.current) return [];
       const allSlots = d.slots || [];
       setTimetableFilterSlots(allSlots);
-      return applyTimetableFilterFromCache(allSlots, div, selectedSemester);
+      return applyTimetableFilterFromCache(allSlots, div, selectedSemester, changes);
     } catch (e) {
       if (requestId !== timetableRequestId.current) return [];
       console.error('loadTimetable error:', e);
@@ -645,6 +660,11 @@ export default function AdminDashboard({ user }) {
         ) || selectedDivisions[0];
         timetableRequestId.current += 1;
         setLoadingTimetable(false);
+        setTimetableFilterSlots(previous => [
+          ...previous.filter(slot => !(selectedDivisions.includes(String(slot.division || 'A').toUpperCase()) &&
+            (!hasBranchSem || Number(slot.semester || slot.course?.semester) === Number(selectedSemester)))),
+          ...generatedSlots
+        ]);
         setSelectedTimetableDiv(firstGeneratedDivision);
         setTimetables(generatedSlots.filter(slot =>
           String(slot.division || 'A').toUpperCase() === firstGeneratedDivision
@@ -670,15 +690,12 @@ export default function AdminDashboard({ user }) {
   };
 
   const handleUpdateOrAddSlot = async (slotData) => {
+    if (savingTimetableChanges) return;
     const matchingPending = pendingTimetableChanges.find(change =>
       (slotData.slotId && change.key === slotData.slotId) ||
       (slotData.slotId && change.slotId === slotData.slotId) ||
       (slotData.isNew && change.isNew && change.day === slotData.day && change.timeSlot === slotData.timeSlot)
     );
-    if (matchingPending?.swapGroup || matchingPending?.deleteSlot) {
-      showBanner('Save the pending switch or deletion before editing this slot.', 'error');
-      return;
-    }
     const key = matchingPending?.key || (slotData.isNew ? `pending-${Date.now()}-${slotData.day}-${slotData.timeSlot}` : slotData.slotId);
     const stagedChange = {
       ...matchingPending,
@@ -719,51 +736,28 @@ export default function AdminDashboard({ user }) {
   };
 
   const handleSwapTimetableSlots = (first, second) => {
-    const firstIds = first.map(slot => slot._id);
-    const secondIds = second.map(slot => slot._id);
-    const allIds = [...firstIds, ...secondIds];
-    if (pendingTimetableChanges.some(change => allIds.includes(change.slotId) || allIds.includes(change.key))) {
-      setTimetableNotice({ type: 'error', message: 'Save the pending changes to these slots before switching them.' });
-      showBanner('Save the pending changes to these slots before switching them.', 'error');
-      return;
-    }
-    const swapGroup = [...allIds].sort().join(':');
-    const cohortFields = { institutionType: institutionMode, ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}), ...(isSchool ? { standard: selectedStandard } : {}), ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {}) };
+    if (savingTimetableChanges) return;
     const assignments = [...first.map(target => [target, second[0]]), ...second.map(target => [target, first[0]])];
-    const changes = assignments.map(([target, source]) => ({
-      key: target._id, slotId: target._id, swapGroup, swapIds: { firstIds, secondIds }, cohortFields,
-      day: target.day, timeSlot: target.timeSlot, division: target.division, classroom: target.classroom,
-      courseId: source.course?._id || source.course, teacherId: source.teacher?._id || source.teacher
-    }));
-    setPendingTimetableChanges(previous => [...previous, ...changes]);
-    const replacements = new Map(assignments.map(([target, source]) => [target._id, source]));
-    setTimetables(previous => previous.map(slot => {
-      const source = replacements.get(slot._id);
-      return source ? { ...slot, course: source.course, teacher: source.teacher } : slot;
+    assignments.forEach(([target, source]) => handleUpdateOrAddSlot({
+      slotId: target._id, isNew: false, day: target.day, timeSlot: target.timeSlot,
+      division: target.division, classroom: target.classroom, courseId: source.course?._id || source.course,
+      teacherId: source.teacher?._id || source.teacher
     }));
     showBanner('Subjects switched in the timetable. Press Save to apply.');
     setTimetableNotice({ type: 'success', message: 'Subjects switched in the timetable. Press Save to apply.' });
   };
 
   const handleMoveTimetableSlots = moves => {
-    if (pendingTimetableChanges.some(change => moves.some(move => move.slotId === change.slotId || move.slotId === change.key) && (change.swapGroup || change.deleteSlot))) {
-      setTimetableNotice({ type: 'error', message: 'Save the pending switch or deletion before moving these slots.' });
-      return;
-    }
+    if (savingTimetableChanges) return;
     moves.forEach(move => handleUpdateOrAddSlot(move));
     setTimetableNotice({ type: 'success', message: 'Class moved in the timetable. Press Save to apply.' });
   };
 
   const handleStageDeleteSlot = block => {
+    if (savingTimetableChanges) return;
     const slotsToDelete = Array.isArray(block) ? block : [block];
     const ids = new Set(slotsToDelete.map(slot => slot._id));
     const pending = pendingTimetableChanges.filter(change => ids.has(change.slotId) || ids.has(change.key));
-    if (pending.some(change => change.swapGroup)) {
-      const message = 'Save the pending switch before deleting these slots.';
-      setTimetableNotice({ type: 'error', message });
-      showBanner(message, 'error');
-      return;
-    }
     const deletions = slotsToDelete.filter(slot => !pending.some(change => change.isNew && (change.key === slot._id || change.slotId === slot._id)))
       .map(slot => ({ key: slot._id, slotId: slot._id, deleteSlot: true, day: slot.day, timeSlot: slot.timeSlot, division: slot.division }));
     setPendingTimetableChanges(previous => [...previous.filter(change => !ids.has(change.key) && !ids.has(change.slotId)), ...deletions]);
@@ -777,73 +771,17 @@ export default function AdminDashboard({ user }) {
     if (!pendingTimetableChanges.length || savingTimetableChanges) return;
     setSavingTimetableChanges(true);
     setTimetableNotice(null);
-    const pending = [...pendingTimetableChanges];
-    const failed = [];
-    let savedCount = 0;
-    const handledSwaps = new Set();
-    const cohortFields = {
-      institutionType: institutionMode,
-      ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}),
-      ...(isSchool ? { standard: selectedStandard } : {}),
-      ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {})
-    };
     try {
-      for (const change of pending) {
-        if (change.swapGroup) {
-          if (handledSwaps.has(change.swapGroup)) continue;
-          handledSwaps.add(change.swapGroup);
-          const group = pending.filter(item => item.swapGroup === change.swapGroup);
-          try {
-            await api.swapTimetableSlots(change.swapIds);
-            savedCount += group.length;
-          } catch (error) {
-            failed.push(...group.map(item => ({ ...item, saveError: error.message })));
-          }
-          continue;
-        }
-        try {
-          if (change.deleteSlot) {
-            await api.deleteTimetableEntry(change.slotId);
-          } else if (change.isNew) {
-            await api.createTimetableEntry({
-              day: change.day, timeSlot: change.timeSlot,
-              courseId: change.courseId, teacherId: change.teacherId,
-              division: change.division || selectedTimetableDiv,
-              classroom: change.classroom || 'Class Room: AS-11',
-              ...(change.cohortFields || cohortFields)
-            });
-          } else {
-            await api.updateTimetableEntry(change.slotId, { ...change, ...(change.cohortFields || cohortFields) });
-          }
-          savedCount += 1;
-        } catch (error) {
-          failed.push({ ...change, saveError: error.message });
-        }
-      }
-      setPendingTimetableChanges(failed);
-      const cohortSlots = await loadTimetable(selectedTimetableDiv);
-      const visibleSlots = cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === String(selectedTimetableDiv).toUpperCase());
-      setTimetables(failed.reduce((result, change) => {
-        if (String(change.division || selectedTimetableDiv).toUpperCase() !== String(selectedTimetableDiv).toUpperCase()) return result;
-        if (change.deleteSlot) return result.filter(slot => slot._id !== change.slotId);
-        const index = result.findIndex(slot => slot._id === change.slotId || slot._id === change.key);
-        const course = courses.find(item => item._id === change.courseId);
-        const teacher = teachersList.find(item => item._id === change.teacherId);
-        const staged = {
-          ...(index >= 0 ? result[index] : {}), _id: change.slotId || change.key,
-          day: change.day, timeSlot: change.timeSlot,
-          course: course || (index >= 0 ? result[index].course : change.courseId),
-          teacher: teacher || (index >= 0 ? result[index].teacher : change.teacherId),
-          division: change.division || selectedTimetableDiv,
-          classroom: change.classroom || 'Class Room: AS-11'
-        };
-        return index >= 0 ? result.map((slot, i) => i === index ? staged : slot) : [...result, staged];
-      }, visibleSlots));
-      const message = failed.length
-        ? `${savedCount} changes saved, ${failed.length} could not be saved. ${[...new Set(failed.map(item => item.saveError))].join(' ')}`
-        : `${savedCount} timetable change${savedCount === 1 ? '' : 's'} saved.`;
-      setTimetableNotice({ type: failed.length ? 'error' : 'success', message });
-      showBanner(message, failed.length ? 'error' : 'success');
+      await api.saveTimetableChanges(pendingTimetableChanges);
+      setPendingTimetableChanges([]);
+      await loadTimetable(selectedTimetableDiv, []);
+      const message = 'All timetable changes saved.';
+      setTimetableNotice({ type: 'success', message });
+      showBanner(message);
+    } catch (error) {
+      const message = `${error.message} Your edits are still in the timetable so you can adjust them and save again.`;
+      setTimetableNotice({ type: 'error', message });
+      showBanner(message, 'error');
     } finally {
       setSavingTimetableChanges(false);
     }

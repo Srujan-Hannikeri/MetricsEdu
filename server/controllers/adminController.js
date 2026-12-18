@@ -696,6 +696,117 @@ exports.updateTimetableEntry = async (req, res) => {
   }
 };
 
+exports.saveTimetableChanges = async (req, res) => {
+  const fail = (message, status = 400) => { const error = new Error(message); error.status = status; throw error; };
+  let session;
+  try {
+    const tenantAdminId = getTenantAdminId(req.user);
+    if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
+    const changes = req.body.changes;
+    if (!Array.isArray(changes) || !changes.length) return res.status(400).json({ success: false, message: 'No timetable changes supplied.' });
+    const institutionType = normalizeInstitutionType(req.user.institutionType || 'institute');
+    session = await Timetable.startSession();
+    const applyChanges = async activeSession => {
+      const courses = await Course.find({ createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType) }).session(activeSession).lean();
+      const courseMap = new Map(courses.map(course => [String(course._id), course]));
+      const originalSlots = await Timetable.find({ course: { $in: [...courseMap.keys()] }, institutionType: getInstitutionTypeFilter(institutionType) }).session(activeSession).lean();
+      const originalMap = new Map(originalSlots.map(slot => [String(slot._id), slot]));
+      const finalMap = new Map(originalMap);
+      const operations = [];
+      const seen = new Set();
+      const teacherIds = [...new Set(changes.filter(change => !change.deleteSlot).map(change => String(change.teacherId || '')).filter(Boolean))];
+      if (teacherIds.some(id => !/^[a-f\d]{24}$/i.test(id))) fail('Select a valid teacher for each class.');
+      const teachers = await User.find({ _id: { $in: teacherIds }, role: 'teacher', createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType) }).session(activeSession).lean();
+      const teacherMap = new Map(teachers.map(teacher => [String(teacher._id), teacher]));
+      for (const change of changes) {
+        const id = change.isNew ? String(new Timetable()._id) : String(change.slotId || '');
+        if (!/^[a-f\d]{24}$/i.test(id) || seen.has(id)) fail('A timetable slot is invalid or duplicated.');
+        seen.add(id);
+        const original = originalMap.get(id);
+        if (!change.isNew && !original) fail('A slot no longer exists. Reload the timetable and review your changes.', 409);
+        if (change.deleteSlot) {
+          if (!original) fail('Only saved slots can be deleted.');
+          finalMap.delete(id);
+          operations.push({ original, next: null });
+          continue;
+        }
+        const course = courseMap.get(String(change.courseId || ''));
+        const teacher = teacherMap.get(String(change.teacherId || ''));
+        if (!course || !teacher) fail('Choose a course and teacher from your institution for each class.');
+        if (course.teacher && String(course.teacher) !== String(teacher._id)) fail(`The selected teacher is not assigned to ${course.code}.`);
+        if (((institutionType === 'institute' || institutionType === 'diploma') && (teacher.branch || teacher.department) !== (course.branch || course.department)) ||
+            (institutionType === 'pu_college' && teacher.pucDept !== course.pucDept)) fail(`The teacher for ${course.code} belongs to another department.`);
+        const division = String(change.division || original?.division || 'A').toUpperCase();
+        if (!/^[A-F]$/.test(division) || (course.section && String(course.section).toUpperCase() !== division)) fail(`Course ${course.code} does not belong to Division ${division}.`);
+        const times = parseSlotTimes(change.timeSlot);
+        if (!times || times.start < 0 || times.end > 1440 || times.end - times.start > 120 || !SCHEDULE_DAYS.includes(change.day)) fail('Choose a valid day and class time of at most 2 hours.');
+        const fields = change.cohortFields || {};
+        if ((fields.semester && Number(fields.semester) !== Number(course.semester)) ||
+            (fields.branch && fields.branch !== (course.branch || course.department)) ||
+            (fields.standard && fields.standard !== course.standard) || (fields.pucYear && fields.pucYear !== course.pucYear) ||
+            (fields.pucDept && fields.pucDept !== course.pucDept)) fail(`Course ${course.code} does not match the selected cohort.`);
+        const next = { ...(original || new Timetable({ _id: id }).toObject()), _id: id,
+          day: change.day, timeSlot: change.timeSlot.trim(), startMinutes: times.start, endMinutes: times.end,
+          course: course._id, teacher: teacher._id, division, classroom: String(change.classroom || original?.classroom || 'Class Room: AS-11').trim(),
+          semester: course.semester, branch: course.branch || course.department || '', standard: course.standard || '',
+          pucYear: course.pucYear || '', pucDept: course.pucDept || '', institutionType };
+        finalMap.set(id, next);
+        operations.push({ original: original || null, next });
+      }
+      const finalSlots = [...finalMap.values()];
+      const sameCohort = (a, b) => ['division', 'semester', 'branch', 'standard', 'pucYear', 'pucDept'].every(key => String(a[key] ?? '') === String(b[key] ?? ''));
+      for (const { next } of operations) {
+        if (!next) continue;
+        const others = finalSlots.filter(slot => String(slot._id) !== String(next._id) && slot.day === next.day);
+        const nextTimes = getTimetableSlotTimes(next);
+        const overlap = slot => { const times = getTimetableSlotTimes(slot); return times && nextTimes.start < times.end && nextTimes.end > times.start; };
+        if (others.some(slot => sameCohort(slot, next) && overlap(slot))) fail(`Division ${next.division} has overlapping classes on ${next.day} at ${next.timeSlot}.`);
+        const teacherSlots = others.filter(slot => String(slot.teacher) === String(next.teacher));
+        const violation = checkTeacherBreakViolation(next.timeSlot, teacherSlots, teacherMap.get(String(next.teacher))?.name || 'The assigned teacher', { courseId: next.course, division: next.division });
+        if (violation) fail(violation);
+        const adjacent = getAdjacentContinuation(others, next.course, next.division, next.timeSlot);
+        if (adjacent && String(adjacent.teacher) !== String(next.teacher)) fail('A continuation must keep the same teacher.');
+        if (others.some(slot => slot.classroom === next.classroom && slot.division !== next.division && overlap(slot))) fail(`Classroom ${next.classroom} is already occupied on ${next.day} at ${next.timeSlot}.`);
+      }
+      const completed = [];
+      try {
+        for (const operation of operations) {
+          const { original, next } = operation;
+          const guard = original && { _id: original._id, course: original.course, teacher: original.teacher, day: original.day, timeSlot: original.timeSlot };
+          if (!original) await Timetable.create([next], { session: activeSession });
+          else {
+            const result = next ? await Timetable.replaceOne(guard, next, { session: activeSession }) : await Timetable.deleteOne(guard, { session: activeSession });
+            if ((next ? result.matchedCount : result.deletedCount) !== 1) fail('A slot changed while saving. Review the timetable and try again.', 409);
+          }
+          completed.push(operation);
+        }
+      } catch (error) {
+        if (!activeSession) {
+          try {
+            for (const { original, next } of completed.reverse()) {
+              if (!original) await Timetable.deleteOne({ _id: next._id });
+              else if (!next) await Timetable.create(original);
+              else await Timetable.replaceOne({ _id: next._id, course: next.course, teacher: next.teacher, day: next.day, timeSlot: next.timeSlot }, original);
+            }
+          } catch (rollbackError) { fail('A concurrent edit interrupted saving. Review the timetable before trying again.', 409); }
+        }
+        throw error;
+      }
+    };
+    try {
+      await session.withTransaction(() => applyChanges(session));
+    } catch (error) {
+      if (error.code !== 20 && !/Transaction numbers are only allowed|replica set/i.test(error.message || '')) throw error;
+      await applyChanges(null);
+    }
+    return res.json({ success: true, message: 'All timetable changes saved.' });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Could not save the timetable. Please try again.' });
+  } finally {
+    if (session) await session.endSession();
+  }
+};
+
 exports.swapTimetableSlots = async (req, res) => {
   const session = await Timetable.startSession();
   try {

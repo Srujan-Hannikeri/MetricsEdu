@@ -19,6 +19,7 @@ router.post('/courses', requireAuth, isAdmin, adminController.createCourse);
 router.get('/timetables', requireAuth, adminController.getTimetables);
 router.post('/timetables/auto-generate', requireAuth, isAdmin, adminController.autoGenerateTimetable);
 router.post('/timetables/swap', requireAuth, isAdmin, adminController.swapTimetableSlots);
+router.post('/timetables/save-batch', requireAuth, isAdmin, adminController.saveTimetableChanges);
 router.get('/timetables/teacher/:teacherId/active-slot', requireAuth, isTeacher, adminController.getTeacherActiveSlot);
 router.get('/timetables/teacher/:teacherId', requireAuth, isTeacher, adminController.getTeacherTimetable);
 router.post('/timetables', requireAuth, isAdmin, adminController.createTimetableEntry);
