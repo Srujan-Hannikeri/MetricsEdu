@@ -360,7 +360,7 @@ export default function TeacherDashboard({ user }) {
   const [taggingFace, setTaggingFace] = useState(null); // { faceIndex, box, descriptor, cropUrl }
   const [tagSearch, setTagSearch] = useState('');
   const [taggingSaving, setTaggingSaving] = useState(false);
-  const [hoveringUnrecognized, setHoveringUnrecognized] = useState(false);
+  const [hoveringFace, setHoveringFace] = useState(null);
   const learnedStudentIdsRef = useRef(new Set());
 
   const fileInputRef = useRef(null);
@@ -806,7 +806,7 @@ export default function TeacherDashboard({ user }) {
     setOverriddenMap(p => ({ ...p, [studentId]: true }));
   };
 
-  const findUnrecognizedAtEvent = (e) => {
+  const findFaceAtEvent = (e) => {
     const canvas = canvasRef.current;
     const detections = detectionResults?.detections;
     if (!canvas || !detections?.length) return null;
@@ -816,18 +816,18 @@ export default function TeacherDashboard({ user }) {
     const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
     const labelPad = Math.max(28, Math.round(canvas.width / 40));
     return detections.find(d => {
-      if (d.isMatch || !d.box) return false;
+      if (!d.box) return false;
       const { x, y, width, height } = d.box;
       return cx >= x - 6 && cx <= x + width + 6 && cy >= y - labelPad && cy <= y + height + 6;
     }) || null;
   };
 
   const handleCanvasMouseMove = (e) => {
-    setHoveringUnrecognized(Boolean(findUnrecognizedAtEvent(e)));
+    setHoveringFace(findFaceAtEvent(e));
   };
 
   const handleCanvasClick = async (e) => {
-    const hit = findUnrecognizedAtEvent(e);
+    const hit = findFaceAtEvent(e);
     if (!hit) return;
     let cropUrl = '';
     try {
@@ -854,25 +854,42 @@ export default function TeacherDashboard({ user }) {
     setTaggingFace({ ...hit, cropUrl });
   };
 
-  const handleAssignUnrecognizedFace = async (student) => {
+  const isStudentMatchedInPhotos = (photos, targetSid) =>
+    photos.some(p =>
+      (p.result?.detections || []).some(
+        d => d.isMatch && d.student && (d.student._id || d.student.id || d.student).toString() === targetSid
+      )
+    );
+
+  const handleAssignFace = async (student) => {
     if (!taggingFace || !student) return;
     setTaggingSaving(true);
     try {
       const sid = student._id.toString();
+      const prevStudentId =
+        taggingFace.isMatch && taggingFace.student
+          ? (taggingFace.student._id || taggingFace.student.id || taggingFace.student).toString()
+          : null;
+
       handleToggleStatus(sid, 'Present');
 
-      // Update detection box immediately in the active photo so canvas turns green
+      // Update detection box immediately in the active photo so canvas reflects the assigned student
       const updatedDetections = (detectionResults?.detections || []).map(d =>
         d.faceIndex === taggingFace.faceIndex
           ? { ...d, isMatch: true, student, confidence: 100 }
           : d
       );
       const matchedCount = updatedDetections.filter(d => d.isMatch).length;
-      setClassroomPhotos(prev => prev.map((p, idx) =>
+      const updatedPhotos = classroomPhotos.map((p, idx) =>
         idx === activePhotoIdx && p.result
           ? { ...p, result: { ...p.result, detections: updatedDetections, matchedCount } }
           : p
-      ));
+      );
+      setClassroomPhotos(updatedPhotos);
+
+      if (prevStudentId && prevStudentId !== sid && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
+        handleToggleStatus(prevStudentId, 'Absent');
+      }
 
       if (canvasRef.current && imagePreview) {
         const { drawClassroomCanvas } = await import('../utils/faceUtils');
@@ -929,6 +946,42 @@ export default function TeacherDashboard({ user }) {
     } finally {
       setTaggingSaving(false);
     }
+  };
+
+  const handleClearMatchedFace = async () => {
+    if (!taggingFace) return;
+    const prevStudentId =
+      taggingFace.isMatch && taggingFace.student
+        ? (taggingFace.student._id || taggingFace.student.id || taggingFace.student).toString()
+        : null;
+
+    const updatedDetections = (detectionResults?.detections || []).map(d =>
+      d.faceIndex === taggingFace.faceIndex
+        ? { ...d, isMatch: false, student: null, confidence: 0 }
+        : d
+    );
+    const matchedCount = updatedDetections.filter(d => d.isMatch).length;
+    const updatedPhotos = classroomPhotos.map((p, idx) =>
+      idx === activePhotoIdx && p.result
+        ? { ...p, result: { ...p.result, detections: updatedDetections, matchedCount } }
+        : p
+    );
+    setClassroomPhotos(updatedPhotos);
+
+    if (prevStudentId && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
+      handleToggleStatus(prevStudentId, 'Absent');
+    }
+
+    if (canvasRef.current && imagePreview) {
+      const { drawClassroomCanvas } = await import('../utils/faceUtils');
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = imagePreview;
+      img.onload = () => {
+        if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, updatedDetections);
+      };
+    }
+    setTaggingFace(null);
   };
 
   const handleSaveAttendance = async () => {
@@ -1502,9 +1555,15 @@ export default function TeacherDashboard({ user }) {
                     ref={canvasRef}
                     onClick={handleCanvasClick}
                     onMouseMove={handleCanvasMouseMove}
-                    onMouseLeave={() => setHoveringUnrecognized(false)}
-                    title={hoveringUnrecognized ? 'Click to tag this unrecognized face & teach AI' : undefined}
-                    className={`max-w-full max-h-[560px] object-contain ${detectionResults ? 'block' : 'hidden'} ${hoveringUnrecognized ? 'cursor-pointer' : ''}`}
+                    onMouseLeave={() => setHoveringFace(null)}
+                    title={
+                      hoveringFace
+                        ? (hoveringFace.isMatch && hoveringFace.student
+                            ? `Click to correct ${hoveringFace.student.name} & teach AI`
+                            : 'Click to tag this unrecognized face & teach AI')
+                        : undefined
+                    }
+                    className={`max-w-full max-h-[560px] object-contain ${detectionResults ? 'block' : 'hidden'} ${hoveringFace ? 'cursor-pointer' : ''}`}
                   />
                   {!detectionResults && (
                     <img ref={imgRef} src={imagePreview} alt="Classroom" className="max-w-full max-h-[560px] object-contain" />
@@ -1527,11 +1586,11 @@ export default function TeacherDashboard({ user }) {
                     </div>
                   )}
                 </div>
-                {detectionResults && detectionResults.totalFaces > (detectionResults.matchedCount || 0) && (
+                {detectionResults && detectionResults.totalFaces > 0 && (
                   <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
                     <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span>
-                      Tip: Click any yellow <strong>? Unrecognized Face</strong> box in the photo to manually mark that student Present — the system will remember their face for future scans.
+                      Tip: Click any face box (yellow <strong>? Unrecognized Face</strong> or blue matched face) in the photo to assign or correct that student — the system will mark them Present and remember their face for future scans.
                     </span>
                   </div>
                 )}
@@ -1951,14 +2010,20 @@ export default function TeacherDashboard({ user }) {
                 {taggingFace.cropUrl && (
                   <img
                     src={taggingFace.cropUrl}
-                    alt="Unrecognized face"
-                    className="w-12 h-12 rounded-xl object-cover border-2 border-amber-400 shrink-0"
+                    alt={taggingFace.isMatch ? 'Detected face' : 'Unrecognized face'}
+                    className={`w-12 h-12 rounded-xl object-cover border-2 shrink-0 ${
+                      taggingFace.isMatch ? 'border-[#00C49F]' : 'border-amber-400'
+                    }`}
                   />
                 )}
                 <div>
-                  <h4 className="text-sm font-black text-white">Identify &amp; Mark Present</h4>
+                  <h4 className="text-sm font-black text-white">
+                    {taggingFace.isMatch && taggingFace.student ? 'Correct & Mark Present' : 'Identify & Mark Present'}
+                  </h4>
                   <p className="text-[11px] text-slate-300">
-                    Select the student for this face — AI will remember it for next time.
+                    {taggingFace.isMatch && taggingFace.student
+                      ? `Currently matched to ${taggingFace.student.name}${taggingFace.student.usn ? ` (${taggingFace.student.usn})` : ''} — select the right student to fix & teach AI.`
+                      : 'Select the student for this face — AI will remember it for next time.'}
                   </p>
                 </div>
               </div>
@@ -2000,7 +2065,7 @@ export default function TeacherDashboard({ user }) {
                       key={s._id}
                       type="button"
                       disabled={taggingSaving}
-                      onClick={() => handleAssignUnrecognizedFace(s)}
+                      onClick={() => handleAssignFace(s)}
                       className="w-full flex items-center justify-between p-2.5 rounded-xl bg-[#040d1a] hover:bg-[#0b2444] border border-[#133966] hover:border-[#00C49F] transition-colors text-left disabled:opacity-50"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -2026,6 +2091,18 @@ export default function TeacherDashboard({ user }) {
                   );
                 })}
             </div>
+            {taggingFace.isMatch && (
+              <div className="pt-1 border-t border-[#133966] flex justify-end">
+                <button
+                  type="button"
+                  disabled={taggingSaving}
+                  onClick={handleClearMatchedFace}
+                  className="text-[11px] font-bold text-amber-300 hover:text-amber-200 hover:underline disabled:opacity-50"
+                >
+                  Clear wrong match (mark unrecognized)
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
