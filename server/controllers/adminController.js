@@ -421,7 +421,10 @@ exports.createTimetableEntry = async (req, res) => {
     if (!course || !teacher || !isSameInstitution(course, req.user) || !isSameInstitution(teacher, req.user)) {
       return res.status(400).json({ success: false, message: 'Choose a course and teacher from your institution.' });
     }
-    if (course.teacher && course.teacher.toString() !== teacher._id.toString()) {
+    if (!course.teacher) {
+      return res.status(400).json({ success: false, message: 'Assign a teacher in subject setup before scheduling this subject.' });
+    }
+    if (course.teacher.toString() !== teacher._id.toString()) {
       return res.status(400).json({ success: false, message: 'The selected teacher is not assigned to this course.' });
     }
     if ((effectiveInstitutionType === 'institute' || effectiveInstitutionType === 'diploma') &&
@@ -572,7 +575,10 @@ exports.updateTimetableEntry = async (req, res) => {
     if (!course || !teacher || !isSameInstitution(course, req.user) || !isSameInstitution(teacher, req.user)) {
       return res.status(400).json({ success: false, message: 'Choose a course and teacher from your institution.' });
     }
-    if (course.teacher && course.teacher.toString() !== teacher._id.toString()) {
+    if (!course.teacher) {
+      return res.status(400).json({ success: false, message: 'Assign a teacher in subject setup before scheduling this subject.' });
+    }
+    if (course.teacher.toString() !== teacher._id.toString()) {
       return res.status(400).json({ success: false, message: 'The selected teacher is not assigned to this course.' });
     }
     if ((actorType === 'institute' || actorType === 'diploma') &&
@@ -733,7 +739,8 @@ exports.saveTimetableChanges = async (req, res) => {
         const course = courseMap.get(String(change.courseId || ''));
         const teacher = teacherMap.get(String(change.teacherId || ''));
         if (!course || !teacher) fail('Choose a course and teacher from your institution for each class.');
-        if (course.teacher && String(course.teacher) !== String(teacher._id)) fail(`The selected teacher is not assigned to ${course.code}.`);
+        if (!course.teacher) fail(`Assign a teacher to ${course.code} in subject setup first.`);
+        if (String(course.teacher) !== String(teacher._id)) fail(`The selected teacher is not assigned to ${course.code}.`);
         if (((institutionType === 'institute' || institutionType === 'diploma') && (teacher.branch || teacher.department) !== (course.branch || course.department)) ||
             (institutionType === 'pu_college' && teacher.pucDept !== course.pucDept)) fail(`The teacher for ${course.code} belongs to another department.`);
         const division = String(change.division || original?.division || 'A').toUpperCase();

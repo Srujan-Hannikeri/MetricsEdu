@@ -231,47 +231,20 @@ export default function TimetableTable({
       return next;
     });
   };
-  // 3. EDITABLE LEGEND TEACHERS STATE (Persisted in localStorage)
-  const [legendTeachers, setLegendTeachers] = useState(() => {
-    try {
-      const saved = localStorage.getItem(`metricsedu_legend_teachers_${semester}_${division}`);
-      if (saved) return JSON.parse(saved);
-    } catch (e) {}
-    return {};
-  });
-
-  const handleLegendTeacherChange = (subj, teacherId) => {
-    const teacherObj = teachers.find(t => t._id === teacherId);
-    const teacherName = teacherObj ? teacherObj.name : '';
-
-    // 1. Update optimistic legend state
-    const updatedLegend = { ...legendTeachers, [subj.code]: teacherId };
-    setLegendTeachers(updatedLegend);
-    try {
-      localStorage.setItem(`metricsedu_legend_teachers_${semester}_${division}`, JSON.stringify(updatedLegend));
-    } catch (e) {}
-
-    // 2. Also synchronize the corresponding lab subtable below if matching
-    const matchingLab = labSubjects.find(l => l.code === subj.code);
-    if (matchingLab) {
-      const prevTeachers = labAssignments[matchingLab.code]?.teachers || ['', '', ''];
-      updateLabAssignment(matchingLab.code, {
-        teachers: [teacherId || '', prevTeachers[1] || '', prevTeachers[2] || '']
-      });
-    }
-
-    // 3. Trigger backend assignment if course exists
-    const course = getCourseForCode(subj.code);
-    if (course && onAssignCourseTeacher) {
-      onAssignCourseTeacher(course._id, teacherId);
-    }
-  };
-
   // Form state for slot modal
   const [modalDay, setModalDay] = useState('Monday');
   const [modalSlot, setModalSlot] = useState('08:30-09:25');
   const [modalCourseId, setModalCourseId] = useState('');
-  const [modalTeacherId, setModalTeacherId] = useState('');
+  const getAssignedTeacherId = (courseId) => {
+    const teacher = courses.find(c => String(c._id) === String(courseId))?.teacher;
+    return String(teacher?._id || teacher || '');
+  };
+  const getAssignedTeacherName = (courseId) => {
+    const course = courses.find(c => String(c._id) === String(courseId));
+    const id = getAssignedTeacherId(courseId);
+    return teachers.find(t => String(t._id) === id)?.name || course?.teacher?.name || 'Not assigned';
+  };
+  const modalTeacherId = getAssignedTeacherId(modalCourseId);
   const [modalClassroom, setModalClassroom] = useState(classroom);
 
   const days = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
@@ -448,19 +421,6 @@ export default function TimetableTable({
   // A teacher is FREE when:
   //   • They have NO slot that overlaps the given time range, AND
   //   • Every other slot on that day leaves >= 15 min gap.
-  const getFreeTeachersForSlot = (day, timeSlot, excludeSlotId, courseId = '') => {
-    return teachers.filter(t => {
-      const occupiedOnDay = slots.filter(s => {
-        if (excludeSlotId && s._id === excludeSlotId) return false;
-        const tId = s.teacher?._id || s.teacher;
-        return (s.day || '').toLowerCase() === (day || '').toLowerCase() && tId === t._id;
-      });
-      const violation = checkTeacherBreakViolationClient(timeSlot, occupiedOnDay, t.name, { courseId, division });
-      return !violation; // null = no violation = teacher is free
-    });
-  };
-
-  // Open Edit Modal for a cell — defaults teacher to first FREE teacher for that slot
   const handleCellClick = (dayAbbr, timeRange) => {
     if (!isAdmin) return;
     setModalError('');
@@ -470,22 +430,17 @@ export default function TimetableTable({
     setModalSlot(existing?.timeSlot || timeRange);
     setModalClassroom(existing?.classroom || classroom);
 
-    // Pick a sane default teacher: existing assigned > first free > first overall
-    const firstFree = getFreeTeachersForSlot(fullDay, timeRange, existing?._id)?.[0];
-
     if (existing) {
       setEditingSlot(existing);
       const existingCourseId = existing.course?._id || existing.course || '';
       const validCourse = coursesForDivision.find(c => c._id === existingCourseId) || coursesForDivision[0];
       setModalCourseId(validCourse?._id || '');
-      setModalTeacherId(existing.teacher?._id || firstFree?._id || teachers[0]?._id || '');
     } else {
       setEditingSlot({ isNew: true, day: fullDay, timeSlot: timeRange });
       const firstAvailableCourse =
         coursesForDivision.find(c => !getCourseConflictReason(c._id, fullDay, timeRange, null)) ||
         coursesForDivision[0];
       setModalCourseId(firstAvailableCourse?._id || '');
-      setModalTeacherId(firstFree?._id || teachers[0]?._id || '');
     }
   };
 
@@ -590,20 +545,7 @@ export default function TimetableTable({
       setSlotDialog({ type: 'replace', target: targetExisting, course: matchedCourse, payload, day: fullDay, timeRange });
       return;
     }
-    const freeTeachers = getFreeTeachersForSlot(fullDay, timeRange, targetExisting?._id, resolvedCourseId);
-    const adjacentSameSubjectSlot = resolvedCourseId && slots.find(s =>
-      (!targetExisting?._id || s._id !== targetExisting._id) &&
-      (s.day || '').toLowerCase() === fullDay.toLowerCase() &&
-      (s.division || '').toUpperCase() === (division || '').toUpperCase() &&
-      String(s.course?._id || s.course || '') === String(resolvedCourseId) &&
-      isAdjacentSlot(s.timeSlot, timeRange)
-    );
-    const continuationTeacherId = adjacentSameSubjectSlot?.teacher?._id || adjacentSameSubjectSlot?.teacher || '';
-    const preferredTeacherId = continuationTeacherId || payload.teacherId || matchedCourse?.teacher?._id || matchedCourse?.teacher || '';
-    const preferredIsFree = preferredTeacherId && freeTeachers.some(t => t._id === preferredTeacherId);
-    const resolvedTeacherId = continuationTeacherId
-      ? (preferredIsFree ? preferredTeacherId : '')
-      : (preferredIsFree ? preferredTeacherId : (freeTeachers[0]?._id || ''));
+    const resolvedTeacherId = getAssignedTeacherId(resolvedCourseId);
 
     const validationError = resolvedCourseId && resolvedTeacherId
       ? validateSlotAssignment({
@@ -613,9 +555,8 @@ export default function TimetableTable({
           teacherId: resolvedTeacherId,
           excludeSlotId: targetExisting?._id
         })
-      : (!resolvedCourseId ? 'Select a valid subject/course for this division.' : continuationTeacherId
-        ? 'A continuation must use the same teacher, but that teacher is unavailable for this slot.'
-        : 'No free faculty available for this slot.');
+      : (!resolvedCourseId ? 'Select a valid subject/course for this division.'
+        : 'Assign a teacher in subject setup before scheduling this subject.');
 
     if (!validationError && onUpdateSlot) {
       onUpdateSlot({
@@ -636,7 +577,6 @@ export default function TimetableTable({
     setModalSlot(timeRange);
     setModalClassroom(payload.classroom || targetExisting?.classroom || classroom);
     setModalCourseId(resolvedCourseId || coursesForDivision[0]?._id || '');
-    setModalTeacherId(resolvedTeacherId || teachers[0]?._id || '');
     setModalError(validationError || '');
     setEditingSlot(targetExisting || { isNew: true, day: fullDay, timeSlot: timeRange });
   };
@@ -645,6 +585,10 @@ export default function TimetableTable({
   const handleSaveModal = (e) => {
     e.preventDefault();
     setModalError('');
+    if (!modalTeacherId) {
+      setModalError('Assign a teacher in subject setup before scheduling this subject.');
+      return;
+    }
 
     // 1. Conflict Check: Different subjects at the same time in same class/division
     const existingConflict = slots.find(s => {
@@ -1400,44 +1344,10 @@ export default function TimetableTable({
             const renderFacultyCell = (subj) => {
               if (!subj) return <span>—</span>;
               const course = getCourseForCode(subj.code);
-              const teacherIdFromLegend = legendTeachers[subj.code];
-              const teacherIdFromCourse = course?.teacher?._id || course?.teacher;
-              const defaultTeacherObj = teachers.find(t => t.name.toLowerCase().includes(subj.defaultTeacher.toLowerCase()) || subj.defaultTeacher.toLowerCase().includes(t.name.toLowerCase()));
-              const activeTeacherId = teacherIdFromLegend || teacherIdFromCourse || defaultTeacherObj?._id || '';
-              const activeTeacherObj = teachers.find(t => t._id === activeTeacherId);
-              const displayName = activeTeacherObj?.name || subj.defaultTeacher;
-
-              if (isAdmin) {
-                const labSubjects = legendSubjects.filter(subj =>
-    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
-  );
-
-  return (
-                  <div className="w-full flex items-center">
-                    <select
-                      value={activeTeacherId}
-                      onChange={(e) => handleLegendTeacherChange(subj, e.target.value)}
-                      className="w-full bg-amber-50 border border-slate-400 rounded px-1 py-0.5 text-[10px] font-bold text-slate-900 focus:outline-none print:hidden"
-                    >
-                      <option value="">Select Faculty...</option>
-                      {getAvailableTeachersForSubject(subj).map(t => (
-                        <option key={t._id} value={t._id}>{t.name}</option>
-                      ))}
-                    </select>
-                    <span className="hidden print:inline text-[10px] font-bold uppercase text-black">
-                      {displayName}
-                    </span>
-                  </div>
-                );
-              }
-
-              const labSubjects = legendSubjects.filter(subj =>
-    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
-  );
-
-  return (
-                <span className="text-[10px] font-bold uppercase">
-                  {displayName}
+              return (
+                <span className="flex items-center gap-1 text-[10px] font-bold uppercase">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  {getAssignedTeacherName(course?._id)}
                 </span>
               );
             };
@@ -1445,13 +1355,7 @@ export default function TimetableTable({
             const renderDraggableSubject = (subj) => {
               if (!subj) return <span>—</span>;
               const course = getCourseForCode(subj.code);
-              const teacherIdFromLegend = legendTeachers[subj.code];
-              const teacherIdFromCourse = course?.teacher?._id || course?.teacher;
-              const defaultTeacherObj = teachers.find(t =>
-                t.name.toLowerCase().includes(subj.defaultTeacher.toLowerCase()) ||
-                subj.defaultTeacher.toLowerCase().includes(t.name.toLowerCase())
-              );
-              const activeTeacherId = teacherIdFromLegend || teacherIdFromCourse || defaultTeacherObj?._id || '';
+              const activeTeacherId = getAssignedTeacherId(course?._id);
 
               const labSubjects = legendSubjects.filter(subj =>
     /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
@@ -1514,29 +1418,20 @@ export default function TimetableTable({
             <div className="col-span-2">Division/Batch</div>
             <div className="col-span-3">Lab Name</div>
             <div className="col-span-2">Lab Number</div>
-            <div className="col-span-5">Faculty In-Charge (Assign 3 Teachers)</div>
+            <div className="col-span-5">Assigned Faculty</div>
           </div>
 
           {labSubjects.length === 0 ? (
             <div className="py-3 px-3 text-center text-[11px] text-slate-500 bg-white">
-              No lab subjects configured for Division {division} yet. Add a subject with &ldquo;Lab&rdquo; in its name to assign 3 lab teachers here.
+              No lab subjects configured for Division {division} yet. Add a subject with &ldquo;Lab&rdquo; in its name to display it here.
             </div>
           ) : (
             labSubjects.map((lab, idx) => {
               const saved = labAssignments[lab.code] || {};
               const course = getCourseForCode(lab.code);
-              const defaultTeacherId = legendTeachers[lab.code] || course?.teacher?._id || course?.teacher || '';
-              const teacherSlots = [
-                saved.teachers?.[0] ?? defaultTeacherId ?? '',
-                saved.teachers?.[1] ?? '',
-                saved.teachers?.[2] ?? ''
-              ];
               const batchValue = saved.batch ?? `${division}1 / ${division}2 / ${division}3`;
               const labNumberValue = saved.labNumber ?? `Lab-${idx + 1}`;
-              const teacherNamesDisplay = teacherSlots
-                .map(id => teachers.find(t => t._id === id)?.name)
-                .filter(Boolean)
-                .join(', ') || 'Not assigned';
+              const teacherNamesDisplay = getAssignedTeacherName(course?._id);
 
               return (
                 <div
@@ -1571,29 +1466,8 @@ export default function TimetableTable({
                     <span className={isAdmin ? 'hidden print:inline' : ''}>{labNumberValue}</span>
                   </div>
                   <div className="col-span-5 font-bold pl-2">
-                    {isAdmin ? (
-                      <div className="grid grid-cols-3 gap-1 print:hidden">
-                        {[0, 1, 2].map(slotIdx => (
-                          <select
-                            key={slotIdx}
-                            value={teacherSlots[slotIdx]}
-                            onChange={(e) => {
-                              const next = [...teacherSlots];
-                              next[slotIdx] = e.target.value;
-                              updateLabAssignment(lab.code, { teachers: next });
-                            }}
-                            className="w-full bg-amber-50 border border-slate-400 rounded px-1 py-0.5 text-[10px] font-bold text-slate-900 focus:outline-none"
-                          >
-                            <option value="">Teacher {slotIdx + 1}...</option>
-                            {teachers.map(t => (
-                              <option key={t._id} value={t._id}>{t.name}</option>
-                            ))}
-                          </select>
-                        ))}
-                      </div>
-                    ) : null}
-                    <span className={isAdmin ? 'hidden print:inline text-[10px] uppercase' : 'text-[10px] uppercase'}>
-                      {teacherNamesDisplay}
+                    <span className="flex items-center gap-1 text-[10px] uppercase">
+                      <Lock className="w-3 h-3" /> {teacherNamesDisplay}
                     </span>
                   </div>
                 </div>
@@ -1659,7 +1533,6 @@ export default function TimetableTable({
                   setModalSlot(target.timeSlot);
                   setModalClassroom(target.classroom || classroom);
                   setModalCourseId(course._id);
-                  setModalTeacherId(payload.teacherId || course.teacher?._id || course.teacher || '');
                   setModalError('');
                 }
                 setSlotDialog(null);
@@ -1767,59 +1640,15 @@ export default function TimetableTable({
                 })()}
               </div>
 
-              {/* Assigned Teacher — only shows FREE teachers (no overlap, >= 15 min gap) */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs text-slate-300 font-bold">Assigned Teacher</label>
-                  <span className="text-[10px] text-amber-300 font-mono">only free faculty shown ✓</span>
+                  <span className="text-[10px] text-amber-300 flex items-center gap-1"><Lock className="w-3 h-3" /> Locked</span>
                 </div>
-                {(() => {
-                  const freeTeachers = getFreeTeachersForSlot(modalDay, modalSlot, editingSlot?._id, modalCourseId);
-                  const busyTeachers = teachers.filter(t => !freeTeachers.find(f => f._id === t._id));
-                  // If currently selected teacher is busy (edge case on day/slot change), clear them
-                  const selectedIsBusy = !!busyTeachers.find(t => t._id === modalTeacherId);
-                  const labSubjects = legendSubjects.filter(subj =>
-    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
-  );
-
-  return (
-                    <>
-                      <select
-                        value={selectedIsBusy ? '' : modalTeacherId}
-                        onChange={(e) => { setModalTeacherId(e.target.value); setModalError(''); }}
-                        className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none font-medium"
-                      >
-                        <option value="">— Select Faculty —</option>
-                        {/* Free teachers */}
-                        {freeTeachers.length > 0 && (
-                          <optgroup label="✅ Available Faculty">
-                            {freeTeachers.map(t => (
-                              <option key={t._id} value={t._id}>
-                                {t.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {/* Busy teachers (disabled) */}
-                        {busyTeachers.length > 0 && (
-                          <optgroup label="🔴 Busy / Insufficient Break">
-                            {busyTeachers.map(t => (
-                              <option key={t._id} value={t._id} disabled style={{ color: '#f87171' }}>
-                                🚫 {t.name} — not available
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
-                      {freeTeachers.length === 0 && (
-                        <p className="mt-1 text-[10px] text-rose-400 flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3" />
-                          No faculty available for this slot — all have overlapping classes or insufficient break.
-                        </p>
-                      )}
-                    </>
-                  );
-                })()}
+                <div className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white font-medium">
+                  {getAssignedTeacherName(modalCourseId)}
+                </div>
+                <p className="mt-1 text-[10px] text-slate-400">Change the teacher in subject setup.</p>
               </div>
 
               {/* Classroom Allocation */}

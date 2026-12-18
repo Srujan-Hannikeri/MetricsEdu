@@ -155,7 +155,6 @@ export default function AdminDashboard({ user }) {
   const [ttDay, setTtDay] = useState('Monday');
   const [ttSlot, setTtSlot] = useState(TIME_SLOTS[0]);
   const [ttCourseId, setTtCourseId] = useState('');
-  const [ttTeacherId, setTtTeacherId] = useState('');
   const [ttClassroom, setTtClassroom] = useState('Class Room: AS-11');
 
   // ── Division allocator state ──────────────────────────────────────────────
@@ -226,7 +225,6 @@ export default function AdminDashboard({ user }) {
       setCourses(cData.courses || []);
       setTeachersList(uData.users || []);
       if (cData.courses?.length > 0) setTtCourseId(cData.courses[0]._id);
-      if (uData.users?.length > 0) setTtTeacherId(uData.users[0]._id);
     } catch (e) { console.error(e); }
   };
 
@@ -795,7 +793,11 @@ export default function AdminDashboard({ user }) {
 
   const handleCreateTimetableSlot = async (e) => {
     e.preventDefault();
-    handleUpdateOrAddSlot({ isNew: true, day: ttDay, timeSlot: ttSlot, courseId: ttCourseId, teacherId: ttTeacherId, division: selectedTimetableDiv, classroom: ttClassroom });
+    if (!courses.find(c => c._id === ttCourseId)?.teacher) {
+      showBanner('Assign a teacher in subject setup before scheduling this subject.', 'error');
+      return;
+    }
+    handleUpdateOrAddSlot({ isNew: true, day: ttDay, timeSlot: ttSlot, courseId: ttCourseId, teacherId: (() => { const teacher = courses.find(c => c._id === ttCourseId)?.teacher; return teacher?._id || teacher || ''; })(), division: selectedTimetableDiv, classroom: ttClassroom });
     setShowTimetableModal(false);
   };
 
@@ -1058,7 +1060,7 @@ export default function AdminDashboard({ user }) {
 
             {/* Institute or Diploma — branch + semester */}
             {hasBranchSem && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 xl:grid-cols-[minmax(180px,1fr)_auto] gap-4 items-start">
                 <div>
                   <label className="text-xs font-semibold text-slate-300 mb-1.5 block">Branch / Programme</label>
                   <select value={selectedBranch} onChange={e => setSelectedBranch(e.target.value)}
@@ -1068,13 +1070,13 @@ export default function AdminDashboard({ user }) {
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-slate-300 mb-1.5 block">Semester ({isDiploma ? '1–6' : '1–8'})</label>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap xl:flex-nowrap gap-1.5">
                     {ACTIVE_SEMESTERS.map(s => {
                       const scheduled = isSemScheduled(s);
                       const isSelected = selectedSemester === s;
                       return (
                         <button key={s} onClick={() => setSelectedSemester(s)}
-                          className={`relative px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
+                          className={`relative px-2.5 py-1.5 whitespace-nowrap rounded-lg text-xs font-bold border transition-all ${
                             isSelected
                               ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]'
                               : scheduled
@@ -1729,15 +1731,7 @@ export default function AdminDashboard({ user }) {
               onUpdateSlot={handleUpdateOrAddSlot}
               onSwapSlots={handleSwapTimetableSlots}
               onMoveSlots={handleMoveTimetableSlots}
-              onDeleteSlot={handleStageDeleteSlot}
-              onAssignCourseTeacher={async (courseId, teacherId) => {
-                try {
-                  const res = await api.assignTeacherToCourse(courseId, teacherId);
-                  showBanner(res.message);
-                  await loadCoursesAndTeachers();
-                  await loadTimetable(selectedTimetableDiv);
-                } catch (e) { showBanner(e.message, 'error'); }
-              }}
+                      onDeleteSlot={handleStageDeleteSlot}
             />
           )}
 
@@ -1771,12 +1765,14 @@ export default function AdminDashboard({ user }) {
                     </select>
                   </div>
                   <div>
-                    <label className="text-xs font-semibold text-slate-300 mb-1 block">Teacher</label>
-                    <select value={ttTeacherId} onChange={e => setTtTeacherId(e.target.value)}
-                      className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white focus:outline-none">
-                      {getAvailableTeachers(selectedTimetableDiv, courses.find(course => course._id === ttCourseId)?.code).map(t => <option key={t._id} value={t._id}>{t.name}</option>)}
-                      {getAvailableTeachers(selectedTimetableDiv, courses.find(course => course._id === ttCourseId)?.code).length === 0 && <option disabled>No available teachers</option>}
-                    </select>
+                    <label className="text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1"><Lock className="w-3 h-3" /> Assigned Teacher</label>
+                    <div className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2 text-xs text-white">
+                      {(() => {
+                        const teacher = courses.find(c => c._id === ttCourseId)?.teacher;
+                        return teacher?.name || teachersList.find(t => t._id === (teacher?._id || teacher))?.name || 'Not assigned';
+                      })()}
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-400">Change the teacher in subject setup.</p>
                   </div>
                   <div>
                     <label className="text-xs font-semibold text-slate-300 mb-1 block">Classroom</label>
