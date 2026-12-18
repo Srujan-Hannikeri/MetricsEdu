@@ -47,116 +47,6 @@ const INSTITUTION_TYPES = [
   }
 ];
 
-// Public demo accounts are shared and must only be used with synthetic data.
-const DEMO_ACCOUNTS = {
-  institute: [
-    {
-      role: 'admin',
-      id: 'ADM-DEMO-001',
-      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
-      label: 'Demo Engineering College Admin',
-      desc: 'Explore the synthetic demo college data'
-    },
-    {
-      role: 'teacher',
-      id: 'TCH-101',
-      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
-      label: 'Demo Engineering College Teacher',
-      desc: 'Explore the synthetic engineering classes'
-    },
-    {
-      role: 'student',
-      id: '1MS22CS001',
-      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Rohit Sharma (1MS22CS001)',
-      desc: 'Men\'s Cricket Team · Register face & view attendance'
-    },
-    {
-      role: 'student',
-      id: '1MS22CS002',
-      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Virat Kohli (1MS22CS002)',
-      desc: 'Men\'s Cricket Team · Register face & view attendance'
-    },
-    {
-      role: 'student',
-      id: '1MS22CS017',
-      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Smriti Mandhana (1MS22CS017)',
-      desc: 'Women\'s Cricket Team · Register face & view attendance'
-    }
-  ],
-  diploma: [
-    {
-      role: 'admin',
-      id: 'ADM-DIP-001',
-      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
-      label: 'Demo Polytechnic Admin',
-      desc: 'Explore the synthetic diploma institution data'
-    },
-    {
-      role: 'teacher',
-      id: 'TCH-DIP-DCS-01',
-      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
-      label: 'Demo Polytechnic Teacher',
-      desc: 'Explore the synthetic diploma classes'
-    },
-    {
-      role: 'student',
-      id: 'DIP-DCS-001',
-      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Demo Polytechnic Student',
-      desc: 'Explore the synthetic diploma student account'
-    }
-  ],
-  pu_college: [
-    {
-      role: 'admin',
-      id: 'ADM-PUC-001',
-      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
-      label: 'Demo PU College Admin',
-      desc: 'Explore the synthetic PU College data'
-    },
-    {
-      role: 'teacher',
-      id: 'TCH-PUC-SCI-01',
-      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
-      label: 'Demo PU College Teacher',
-      desc: 'Explore the synthetic PU classes'
-    },
-    {
-      role: 'student',
-      id: 'PUC-1PUC-S-001',
-      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Demo PU College Student',
-      desc: 'Explore the synthetic PU student account'
-    }
-  ],
-  school: [
-    {
-      role: 'admin',
-      id: 'ADM-SCH-001',
-      pw: 'f16a0ebd7af064ecc61bd25291c7976617d14f4748482039',
-      label: 'Demo School Admin',
-      desc: 'Explore the synthetic school data'
-    },
-    {
-      role: 'teacher',
-      id: 'TCH-SCH-01',
-      pw: 'fa1e764f9ddba8d514dc81548ffd491a0082b0be714a78c0',
-      label: 'Demo School Teacher',
-      desc: 'Explore the synthetic school classes'
-    },
-    {
-      role: 'student',
-      id: 'SCH-10-001',
-      pw: '3a759955767ccec4e5693e5cacae4d45775479232c5529c6',
-      label: 'Demo School Student',
-      desc: 'Explore the synthetic school student account'
-    }
-  ]
-};
-
 const SCHOOL_STANDARDS = ['1st Std','2nd Std','3rd Std','4th Std','5th Std',
                           '6th Std','7th Std','8th Std','9th Std','10th Std'];
 const PUC_YEARS = ['1st PUC', '2nd PUC'];
@@ -273,14 +163,6 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
     } finally {
       setRegistrationOtpLoading(false);
     }
-  };
-
-  const handleQuickDemo = (acc) => {
-    setSelectedRole(acc.role);
-    setMode('login');
-    setError('');
-    setIdentifier(acc.id);
-    setPassword(acc.pw);
   };
 
   const handleSubmit = async (e) => {
@@ -404,14 +286,11 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
     finally { setForgotLoading(false); }
   };
 
-  const demoAccounts = DEMO_ACCOUNTS[institutionType] || [];
-  const roleIcons = { admin: ShieldCheck, teacher: SchoolIcon, student: GraduationCap };
-
   return (
     <div className="min-h-[calc(100vh-5rem)] flex items-center justify-center p-3 sm:p-6 lg:p-8">
       <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-0 bg-[#071b34]/95 border border-[#133966] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden">
 
-        {/* ── LEFT: demo accounts ───────────────────────────────────────────── */}
+        {/* ── LEFT: platform overview ───────────────────────────────────────── */}
         <div className="lg:col-span-5 bg-gradient-to-br from-[#040d1a] to-[#071b34] p-4 sm:p-8 flex flex-col gap-4 sm:gap-5 border-t lg:border-t-0 lg:border-r border-[#133966] order-2 lg:order-1">
 
           {/* Logo */}
@@ -425,44 +304,31 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
             </div>
           </div>
 
-          {/* Demo accounts for selected institution */}
-          <div className="bg-[#040d1a]/85 rounded-2xl p-3.5 sm:p-4 border border-[#133966] flex-1">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[11px] uppercase tracking-wider font-bold text-slate-300">⚡ Demo Accounts</span>
-              <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${instCfg?.color || ''}`}>{instCfg?.shortLabel}</span>
+          {/* Platform highlights */}
+          <div className="bg-[#040d1a]/85 rounded-2xl p-3.5 sm:p-4 border border-[#133966] flex-1 flex flex-col justify-between gap-4">
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-[11px] uppercase tracking-wider font-bold text-slate-300">Platform Highlights</span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${instCfg?.color || ''}`}>{instCfg?.shortLabel}</span>
+              </div>
+              <div className="space-y-2.5 text-xs text-slate-300">
+                <div className="p-2.5 rounded-xl bg-[#071b34] border border-[#133966]">
+                  <div className="font-bold text-white">AI Face Recognition Attendance</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Multi-angle enrollment, classroom group scan &amp; self-learning manual corrections.</div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#071b34] border border-[#133966]">
+                  <div className="font-bold text-white">Timetable, Marks &amp; Analytics</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Automated attendance registers, internal marks tracking, and PDF/CSV/Excel exports.</div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#071b34] border border-[#133966]">
+                  <div className="font-bold text-white">Role-Based Portals</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Dedicated Admin, Teacher, and Student workspaces across institutions.</div>
+                </div>
+              </div>
             </div>
-            <div className="space-y-2">
-              {demoAccounts.length === 0 && (
-                <p className="text-xs text-slate-400 py-3">No demo accounts are seeded for this institution type.</p>
-              )}
-              {demoAccounts.map((acc, i) => {
-                const Icon = roleIcons[acc.role];
-                const colors = { admin: 'text-rose-400 bg-rose-500/15 border-rose-500/30 hover:border-rose-500/60',
-                  teacher: 'text-[#00C49F] bg-[#00a896]/15 border-[#00a896]/30 hover:border-[#00a896]',
-                  student: 'text-[#38bdf8] bg-cyan-500/10 border-cyan-500/30 hover:border-cyan-500/60' };
-                return (
-                  <button key={i} onClick={() => handleQuickDemo(acc)}
-                    className={`w-full text-left p-2 sm:p-2.5 rounded-xl border transition-all flex items-center justify-between group bg-[#071b34] ${colors[acc.role]}`}>
-                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-                      <div className={`p-1.5 rounded-lg border ${colors[acc.role]} shrink-0`}>
-                        <Icon className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-100 truncate">{acc.label}</div>
-                        <div className="text-[10px] text-slate-400 font-mono truncate">{acc.id}</div>
-                        <div className="text-[9px] text-slate-500 mt-0.5 truncate">{acc.desc}</div>
-                      </div>
-                    </div>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:translate-x-1 transition-transform shrink-0 ml-1" />
-                  </button>
-                );
-              })}
-            </div>
-            {demoAccounts.length > 0 && (
-              <p className="text-[10px] text-amber-300/80 mt-3">
-                Public demo accounts are shared. Use only for synthetic demo data.
-              </p>
-            )}
+            <p className="text-[11px] text-slate-400">
+              Sign in with your registered credentials or create a new institution account to get started.
+            </p>
           </div>
 
           <div className="text-[11px] text-slate-500 border-t border-[#133966] pt-3 flex items-center justify-between">
