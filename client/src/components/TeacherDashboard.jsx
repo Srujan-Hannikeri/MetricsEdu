@@ -826,6 +826,24 @@ export default function TeacherDashboard({ user }) {
     setHoveringFace(findFaceAtEvent(e));
   };
 
+  const createFaceCropUrl = (img, box) => {
+    try {
+      if (!img || !box) return '';
+      const pad = 0.25;
+      const sx = Math.max(0, Math.floor(box.x - box.width * pad));
+      const sy = Math.max(0, Math.floor(box.y - box.height * pad));
+      const sw = Math.min(img.naturalWidth - sx, Math.ceil(box.width * (1 + 2 * pad)));
+      const sh = Math.min(img.naturalHeight - sy, Math.ceil(box.height * (1 + 2 * pad)));
+      if (sw <= 0 || sh <= 0) return '';
+      const c = document.createElement('canvas');
+      c.width = 160; c.height = 160;
+      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, 160, 160);
+      return c.toDataURL('image/jpeg', 0.9);
+    } catch {
+      return '';
+    }
+  };
+
   const handleCanvasClick = async (e) => {
     const hit = findFaceAtEvent(e);
     if (!hit) return;
@@ -839,15 +857,7 @@ export default function TeacherDashboard({ user }) {
           img.onload = res;
           img.onerror = rej;
         });
-        const pad = 0.25;
-        const sx = Math.max(0, Math.floor(hit.box.x - hit.box.width * pad));
-        const sy = Math.max(0, Math.floor(hit.box.y - hit.box.height * pad));
-        const sw = Math.min(img.naturalWidth - sx, Math.ceil(hit.box.width * (1 + 2 * pad)));
-        const sh = Math.min(img.naturalHeight - sy, Math.ceil(hit.box.height * (1 + 2 * pad)));
-        const c = document.createElement('canvas');
-        c.width = 160; c.height = 160;
-        c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, 160, 160);
-        cropUrl = c.toDataURL('image/jpeg', 0.9);
+        cropUrl = createFaceCropUrl(img, hit.box);
       }
     } catch {}
     setTagSearch('');
@@ -1044,81 +1054,96 @@ export default function TeacherDashboard({ user }) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
       // ── Background face learning ──────────────────────────────────────────
-      // Trains the system automatically from teacher corrections:
-      // 1. Student manually set to Present (was unrecognized) → learn their face
-      // 2. AI matched wrong person (teacher swaps A→Absent, B→Present) → learn B's face
-      // Runs entirely in the background, never blocks save.
+      // Trains the system automatically from teacher corrections across all uploaded photos
+      // and persists 128D + 512D embeddings to MongoDB so any device recognizes the face.
       try {
         const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
-        const detections = detectionResults?.detections || [];
         let learnedCount = 0;
 
-        // Build a map of which students the AI originally matched to which face box
-        const aiMatchedBoxBySid = new Map();
-        for (const d of detections) {
-          if (d.isMatch && d.student) {
-            const sid = (d.student._id || d.student.id || d.student).toString();
-            aiMatchedBoxBySid.set(sid, d.box);
+        // Collect detections paired with their source photo across all analyzed photos
+        const aiMatchedBySid = new Map();
+        const unmatchedItems = [];
+        for (const photo of classroomPhotos) {
+          if (!photo?.preview || !photo?.result?.detections?.length) continue;
+          for (const d of photo.result.detections) {
+            if (!d.box) continue;
+            if (d.isMatch && d.student) {
+              const matchedSid = (d.student._id || d.student.id || d.student).toString();
+              if (!aiMatchedBySid.has(matchedSid)) {
+                aiMatchedBySid.set(matchedSid, { preview: photo.preview, detection: d });
+              }
+            } else if (!d.isMatch) {
+              unmatchedItems.push({ preview: photo.preview, detection: d });
+            }
           }
         }
-        const unmatchedBoxes = detections.filter(d => !d.isMatch).map(d => d.box);
 
-        // Load the classroom image once
-        let classroomImg = null;
-        if (imagePreview) {
+        const loadedImgCache = new Map();
+        const getLoadedPhotoImg = async (previewUrl) => {
+          if (!previewUrl) return null;
+          if (loadedImgCache.has(previewUrl)) return loadedImgCache.get(previewUrl);
           try {
-            classroomImg = new Image();
-            classroomImg.crossOrigin = 'anonymous';
-            classroomImg.src = imagePreview;
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.src = previewUrl;
             await new Promise((res, rej) => {
               const t = setTimeout(() => rej(new Error('timeout')), 10000);
-              classroomImg.onload = () => { clearTimeout(t); res(); };
-              classroomImg.onerror = () => { clearTimeout(t); rej(new Error('load failed')); };
+              img.onload = () => { clearTimeout(t); res(); };
+              img.onerror = () => { clearTimeout(t); rej(new Error('load failed')); };
             });
-          } catch { classroomImg = null; }
-        }
+            loadedImgCache.set(previewUrl, img);
+            return img;
+          } catch {
+            loadedImgCache.set(previewUrl, null);
+            return null;
+          }
+        };
 
-        if (classroomImg) {
-          for (const [sid, finalStatus] of Object.entries(studentStatusMap)) {
-            const wasOverridden = overriddenMap[sid];
-            if (!wasOverridden || learnedStudentIdsRef.current.has(sid)) continue;
+        for (const [sid, finalStatus] of Object.entries(studentStatusMap)) {
+          const wasOverridden = overriddenMap[sid];
+          if (!wasOverridden || learnedStudentIdsRef.current.has(sid)) continue;
 
-            if (finalStatus === 'Present') {
-              // Case 1: student set Present by teacher (was unrecognized or wrongly absent)
-              // Best box: their AI-matched box, or the single unmatched face, or the unmatched face closest to them
-              const box = aiMatchedBoxBySid.get(sid)
-                || (unmatchedBoxes.length === 1 ? unmatchedBoxes[0] : null)
-                || (unmatchedBoxes.length > 1 ? unmatchedBoxes[0] : null); // best effort
+          if (finalStatus === 'Present') {
+            // Only learn automatically from an unambiguous box: their matched box, or a single unmatched face
+            const candidate = aiMatchedBySid.get(sid) || (unmatchedItems.length === 1 ? unmatchedItems[0] : null);
+            if (!candidate) continue;
 
-              if (!box) continue;
+            const photoImg = await getLoadedPhotoImg(candidate.preview);
+            if (!photoImg) continue;
 
-              const descriptors = await extractDescriptorFromRegion(classroomImg, box);
-              if (!descriptors || descriptors.length === 0) continue;
+            const descriptorsToLearn = [];
+            if (Array.isArray(candidate.detection.descriptor) && candidate.detection.descriptor.length === 128) {
+              descriptorsToLearn.push(candidate.detection.descriptor);
+            }
+            const regionDescs = await extractDescriptorFromRegion(photoImg, candidate.detection.box);
+            if (Array.isArray(regionDescs)) descriptorsToLearn.push(...regionDescs);
+            const cropUrl = createFaceCropUrl(photoImg, candidate.detection.box);
+            if (descriptorsToLearn.length === 0 && !cropUrl) continue;
 
-              try {
-                const result = await api.learnDescriptor(sid, descriptors);
-                if (result.learned) {
-                  invalidateStudentCache(sid);
-                  learnedCount++;
-                  console.info(`[Face Learning] ✓ Learned ${descriptors.length} variant(s) for student ${sid} (total stored: ${result.variantCount})`);
-                }
-              } catch (e) {
-                console.warn('[Face Learning] Save failed:', e.message);
+            try {
+              const result = await api.learnDescriptor(sid, descriptorsToLearn, cropUrl || null);
+              invalidateStudentCache(sid);
+              learnedStudentIdsRef.current.add(sid);
+              if (Array.isArray(result?.faceDescriptorVariants)) {
+                setStudents(prev => prev.map(s =>
+                  s._id?.toString() === sid
+                    ? { ...s, faceRegistered: true, faceDescriptorVariants: result.faceDescriptorVariants }
+                    : s
+                ));
               }
-            } else if (finalStatus === 'Absent') {
-              // Case 2: teacher set this student Absent (AI had matched them, but it was wrong)
-              // Don't learn from their box — but check if this was a swap:
-              // find another student who was set Present and was unrecognized → that's the real person
-              // (handled above in the Present loop, using the same unmatched box)
-              // Nothing to do here explicitly — the Present case handles the other side of the swap.
+              if (result?.learned) {
+                learnedCount++;
+                console.info(`[Face Learning] ✓ Learned ${descriptorsToLearn.length} variant(s) for student ${sid} (total stored: ${result.variantCount})`);
+              }
+            } catch (e) {
+              console.warn('[Face Learning] Save failed:', e.message);
             }
           }
         }
 
         if (learnedCount > 0) {
-          // Show a brief non-blocking notice — append to the success banner
           setSuccessBanner(prev =>
-            prev + ` 🧠 AI self-trained on ${learnedCount} student${learnedCount > 1 ? 's' : ''} — will recognize them next time.`
+            prev + ` 🧠 AI self-trained on ${learnedCount} student${learnedCount > 1 ? 's' : ''} — will recognize them across all devices.`
           );
         }
       } catch (learningErr) {
