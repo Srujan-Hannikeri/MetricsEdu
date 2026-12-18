@@ -1009,15 +1009,27 @@ export default function DeveloperPortal({ onExit }) {
                   <span className="text-xs font-semibold">Primary System Key</span>
                   <Shield className="h-4 w-4 text-[#00C49F]" />
                 </div>
-                <div className="mt-2 flex items-center justify-between">
-                  <p className="font-mono text-xs font-bold text-white truncate max-w-[170px]">{masterSysKey}</p>
-                  <button
-                    onClick={() => copyKeyText('master', masterSysKey)}
-                    className="p-1 rounded text-teal-400 hover:text-white"
-                    title="Copy Master Key"
-                  >
-                    {copiedKeyId === 'master' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                  </button>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="font-mono text-xs font-bold text-white truncate max-w-[150px]">
+                    {visibleKeyMap['master'] ? masterSysKey : '************'}
+                  </p>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleKeyMap(prev => ({ ...prev, master: !prev.master }))}
+                      className="p-1 rounded text-teal-400 hover:text-white"
+                      title={visibleKeyMap['master'] ? 'Hide Master Key' : 'Show Master Key'}
+                    >
+                      {visibleKeyMap['master'] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      onClick={() => copyKeyText('master', masterSysKey)}
+                      className="p-1 rounded text-teal-400 hover:text-white"
+                      title="Copy Master Key"
+                    >
+                      {copiedKeyId === 'master' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
                 </div>
                 <p className="mt-1 text-[10px] text-teal-400/70">Master environment override key</p>
               </div>
