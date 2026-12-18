@@ -816,10 +816,10 @@ export default function AdminDashboard({ user }) {
         <div className="space-y-6 sm:space-y-8">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
             {[
-              { label: 'Total Students', value: stats?.totalStudents ?? 60, sub: `${stats?.faceRegistrationRate ?? 100}% Biometrics`, icon: GraduationCap, color: 'text-[#38bdf8]', page: 'users' },
-              { label: 'Faculty', value: stats?.totalTeachers ?? 8, sub: 'Assigned to Subjects', icon: School, color: 'text-[#00C49F]', page: 'teachers' },
-              { label: 'Timetable Slots', value: stats?.totalTimetableSlots ?? 0, sub: 'All Divisions', icon: Calendar, color: 'text-amber-400', page: 'timetable' },
-              { label: 'Avg Attendance', value: `${stats?.avgAttendance ?? 0}%`, sub: 'Institutional Average', icon: BarChart3, color: 'text-[#00C49F]', page: 'attendance' }
+              { label: 'Total Students', value: loadingStats && !stats ? '—' : (stats?.totalStudents ?? 0), sub: loadingStats && !stats ? 'Loading…' : `${stats?.faceRegistrationRate ?? 0}% Biometrics`, icon: GraduationCap, color: 'text-[#38bdf8]', page: 'users' },
+              { label: 'Faculty', value: loadingStats && !stats ? '—' : (stats?.totalTeachers ?? 0), sub: 'Assigned to Subjects', icon: School, color: 'text-[#00C49F]', page: 'teachers' },
+              { label: 'Timetable Slots', value: loadingStats && !stats ? '—' : (stats?.totalTimetableSlots ?? 0), sub: 'All Divisions', icon: Calendar, color: 'text-amber-400', page: 'timetable' },
+              { label: 'Avg Attendance', value: loadingStats && !stats ? '—' : `${stats?.avgAttendance ?? 0}%`, sub: 'Institutional Average', icon: BarChart3, color: 'text-[#00C49F]', page: 'attendance' }
             ].map(card => {
               const Icon = card.icon;
               return (
