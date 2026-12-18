@@ -6,7 +6,7 @@ const DeveloperKey = require('../models/DeveloperKey');
 const GeneratedId = require('../models/GeneratedId');
 const emailService = require('../services/emailService');
 
-const DEV_KEY = process.env.DEV_ACCESS_KEY || 'metrics-dev-2026';
+const DEV_KEY = process.env.DEV_ACCESS_KEY || 'srujan@0513';
 const JWT_SECRET = process.env.JWT_SECRET || 'metricsedu_secret_key_2026';
 
 // ── Developer Authentication ────────────────────────────────────────────────
@@ -21,7 +21,7 @@ exports.authenticateDev = async (req, res) => {
     let memberLabel = 'Core Team Lead';
 
     if (keyStr === DEV_KEY) {
-      memberLabel = 'Master Lead Developer';
+      memberLabel = 'Srujan Hannikeri';
     } else {
       const dbKey = await DeveloperKey.findOne({ key: keyStr, isActive: true });
       if (!dbKey) {

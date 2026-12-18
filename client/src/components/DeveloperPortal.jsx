@@ -52,7 +52,7 @@ export default function DeveloperPortal({ onExit }) {
   // Team Master Keys state
   const [keysList, setKeysList] = useState([]);
   const [keysLoading, setKeysLoading] = useState(false);
-  const [masterSysKey, setMasterSysKey] = useState('metrics-dev-2026');
+  const [masterSysKey, setMasterSysKey] = useState('');
   const [showCreateKeyModal, setShowCreateKeyModal] = useState(false);
   const [keyForm, setKeyForm] = useState({ label: '', role: 'developer', customKey: '' });
   const [creatingKey, setCreatingKey] = useState(false);
@@ -436,7 +436,6 @@ export default function DeveloperPortal({ onExit }) {
                   {showAccessKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
-              <p className="mt-1.5 text-[10px] text-slate-500">Default key: <span className="font-mono text-slate-400">metrics-dev-2026</span></p>
             </div>
 
             <button

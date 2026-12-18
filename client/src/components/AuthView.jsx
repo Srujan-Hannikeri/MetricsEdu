@@ -290,56 +290,10 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
 
   return (
     <div className="min-h-[calc(100vh-5rem)] flex items-center justify-center p-3 sm:p-6 lg:p-8">
-      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-0 bg-[#071b34]/95 border border-[#133966] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl bg-[#071b34]/95 border border-[#133966] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden">
 
-        {/* ── LEFT: platform overview ───────────────────────────────────────── */}
-        <div className="lg:col-span-5 bg-gradient-to-br from-[#040d1a] to-[#071b34] p-4 sm:p-8 flex flex-col gap-4 sm:gap-5 border-t lg:border-t-0 lg:border-r border-[#133966] order-2 lg:order-1">
-
-          {/* Logo */}
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#00a896]/20 border border-[#00a896]/40 p-1 flex items-center justify-center shrink-0">
-              <img src="/logo.jpg" alt="Logo" className="w-full h-full object-cover rounded-lg" />
-            </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-black text-white">MetricsEdu</h1>
-              <p className="text-[9px] sm:text-[10px] text-[#00C49F] font-bold tracking-wider">SMART CLASSROOM</p>
-            </div>
-          </div>
-
-          {/* Platform highlights */}
-          <div className="bg-[#040d1a]/85 rounded-2xl p-3.5 sm:p-4 border border-[#133966] flex-1 flex flex-col justify-between gap-4">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-[11px] uppercase tracking-wider font-bold text-slate-300">Platform Highlights</span>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${instCfg?.color || ''}`}>{instCfg?.shortLabel}</span>
-              </div>
-              <div className="space-y-2.5 text-xs text-slate-300">
-                <div className="p-2.5 rounded-xl bg-[#071b34] border border-[#133966]">
-                  <div className="font-bold text-white">AI Face Recognition Attendance</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Multi-angle enrollment, classroom group scan &amp; self-learning manual corrections.</div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-[#071b34] border border-[#133966]">
-                  <div className="font-bold text-white">Timetable, Marks &amp; Analytics</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Automated attendance registers, internal marks tracking, and PDF/CSV/Excel exports.</div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-[#071b34] border border-[#133966]">
-                  <div className="font-bold text-white">Role-Based Portals</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Dedicated Admin, Teacher, and Student workspaces across institutions.</div>
-                </div>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-400">
-              Sign in with your registered credentials or create a new institution account to get started.
-            </p>
-          </div>
-
-          <div className="text-[11px] text-slate-500 border-t border-[#133966] pt-3 flex items-center justify-between">
-            <span className="text-[#00C49F] flex items-center gap-1 font-mono"><span className="w-1.5 h-1.5 rounded-full bg-[#00C49F] animate-pulse" /> 100% JS Vision</span>
-          </div>
-        </div>
-
-        {/* ── RIGHT: Auth form ─────────────────────────────────────────────────── */}
-        <div className="lg:col-span-7 p-4 sm:p-8 flex flex-col justify-center gap-4 sm:gap-5 order-1 lg:order-2">
+        {/* ── Auth form ────────────────────────────────────────────────────────── */}
+        <div className="p-5 sm:p-8 flex flex-col justify-center gap-4 sm:gap-5">
 
           {/* Institution type selector */}
           <div>
