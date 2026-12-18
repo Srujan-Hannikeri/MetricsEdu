@@ -144,6 +144,7 @@ export default function AdminDashboard({ user }) {
   // ── Timetable state ───────────────────────────────────────────────────────
   const [timetables, setTimetables] = useState([]);
   const [pendingTimetableChanges, setPendingTimetableChanges] = useState([]);
+  const [timetableNotice, setTimetableNotice] = useState(null);
   const [savingTimetableChanges, setSavingTimetableChanges] = useState(false);
   const [timetableFilterSlots, setTimetableFilterSlots] = useState([]);
   const [cohortHasTimetable, setCohortHasTimetable] = useState(null);
@@ -718,20 +719,30 @@ export default function AdminDashboard({ user }) {
   };
 
   const handleSwapTimetableSlots = (first, second) => {
-    if (pendingTimetableChanges.some(change => [first._id, second._id].includes(change.slotId) || [first._id, second._id].includes(change.key))) {
+    const firstIds = first.map(slot => slot._id);
+    const secondIds = second.map(slot => slot._id);
+    const allIds = [...firstIds, ...secondIds];
+    if (pendingTimetableChanges.some(change => allIds.includes(change.slotId) || allIds.includes(change.key))) {
+      setTimetableNotice({ type: 'error', message: 'Save the pending changes to these slots before switching them.' });
       showBanner('Save the pending changes to these slots before switching them.', 'error');
       return;
     }
-    const swapGroup = [first._id, second._id].sort().join(':');
+    const swapGroup = [...allIds].sort().join(':');
     const cohortFields = { institutionType: institutionMode, ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}), ...(isSchool ? { standard: selectedStandard } : {}), ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {}) };
-    const changes = [[first, second], [second, first]].map(([target, source]) => ({
-      key: target._id, slotId: target._id, swapGroup, swapIds: [first._id, second._id], cohortFields,
+    const assignments = [...first.map(target => [target, second[0]]), ...second.map(target => [target, first[0]])];
+    const changes = assignments.map(([target, source]) => ({
+      key: target._id, slotId: target._id, swapGroup, swapIds: { firstIds, secondIds }, cohortFields,
       day: target.day, timeSlot: target.timeSlot, division: target.division, classroom: target.classroom,
       courseId: source.course?._id || source.course, teacherId: source.teacher?._id || source.teacher
     }));
     setPendingTimetableChanges(previous => [...previous, ...changes]);
-    setTimetables(previous => previous.map(slot => slot._id === first._id ? { ...slot, course: second.course, teacher: second.teacher } : slot._id === second._id ? { ...slot, course: first.course, teacher: first.teacher } : slot));
+    const replacements = new Map(assignments.map(([target, source]) => [target._id, source]));
+    setTimetables(previous => previous.map(slot => {
+      const source = replacements.get(slot._id);
+      return source ? { ...slot, course: source.course, teacher: source.teacher } : slot;
+    }));
     showBanner('Subjects switched in the timetable. Press Save to apply.');
+    setTimetableNotice({ type: 'success', message: 'Subjects switched in the timetable. Press Save to apply.' });
   };
 
   const handleStageDeleteSlot = slot => {
@@ -753,6 +764,7 @@ export default function AdminDashboard({ user }) {
   const handleSaveTimetableChanges = async () => {
     if (!pendingTimetableChanges.length || savingTimetableChanges) return;
     setSavingTimetableChanges(true);
+    setTimetableNotice(null);
     const pending = [...pendingTimetableChanges];
     const failed = [];
     let savedCount = 0;
@@ -770,7 +782,7 @@ export default function AdminDashboard({ user }) {
           handledSwaps.add(change.swapGroup);
           const group = pending.filter(item => item.swapGroup === change.swapGroup);
           try {
-            await api.swapTimetableSlots(...change.swapIds);
+            await api.swapTimetableSlots(change.swapIds);
             savedCount += group.length;
           } catch (error) {
             failed.push(...group.map(item => ({ ...item, saveError: error.message })));
@@ -815,9 +827,11 @@ export default function AdminDashboard({ user }) {
         };
         return index >= 0 ? result.map((slot, i) => i === index ? staged : slot) : [...result, staged];
       }, visibleSlots));
-      showBanner(failed.length
-        ? `${savedCount} change${savedCount === 1 ? '' : 's'} saved; ${failed.length} could not be saved. Review and save again.`
-        : `${savedCount} timetable change${savedCount === 1 ? '' : 's'} saved.` , failed.length ? 'error' : 'success');
+      const message = failed.length
+        ? `${savedCount} changes saved, ${failed.length} could not be saved. ${[...new Set(failed.map(item => item.saveError))].join(' ')}`
+        : `${savedCount} timetable change${savedCount === 1 ? '' : 's'} saved.`;
+      setTimetableNotice({ type: failed.length ? 'error' : 'success', message });
+      showBanner(message, failed.length ? 'error' : 'success');
     } finally {
       setSavingTimetableChanges(false);
     }
@@ -1712,6 +1726,11 @@ export default function AdminDashboard({ user }) {
             </div>
           </div>
 
+          {timetableNotice && (
+            <div role="status" className={`mb-3 rounded-xl border p-3 text-xs font-semibold ${timetableNotice.type === 'error' ? 'border-red-500/40 bg-red-500/10 text-red-300' : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'}`}>
+              {timetableNotice.message}
+            </div>
+          )}
           {/* Timetable table */}
           {loadingTimetable ? (
             <div className="py-12 text-center text-xs text-slate-400">

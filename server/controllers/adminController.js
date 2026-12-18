@@ -699,43 +699,92 @@ exports.updateTimetableEntry = async (req, res) => {
 exports.swapTimetableSlots = async (req, res) => {
   const session = await Timetable.startSession();
   try {
-    const { firstId, secondId } = req.body;
+    const { firstIds, secondIds } = req.body;
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
-    if (!firstId || !secondId || firstId === secondId || !/^[a-f\d]{24}$/i.test(firstId) || !/^[a-f\d]{24}$/i.test(secondId)) {
-      return res.status(400).json({ success: false, message: 'Select two different saved slots.' });
+    const ids = [...(Array.isArray(firstIds) ? firstIds : []), ...(Array.isArray(secondIds) ? secondIds : [])];
+    if (!Array.isArray(firstIds) || !firstIds.length || !Array.isArray(secondIds) || !secondIds.length ||
+        ids.length > 12 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id))) {
+      return res.status(400).json({ success: false, message: 'Select two different saved class blocks.' });
     }
-    await session.withTransaction(async () => {
-      const courseIds = await Course.find({ createdByAdmin: tenantAdminId }).distinct('_id').session(session);
+    const performSwitch = async activeSession => {
+      const courseIds = await Course.find({ createdByAdmin: tenantAdminId }).distinct('_id').session(activeSession);
       const filter = { course: { $in: courseIds }, institutionType: getInstitutionTypeFilter(normalizeInstitutionType(req.user.institutionType || 'institute')) };
-      const pair = await Timetable.find({ ...filter, _id: { $in: [firstId, secondId] } }).session(session).lean();
-      const first = pair.find(slot => String(slot._id) === firstId);
-      const second = pair.find(slot => String(slot._id) === secondId);
+      const pair = await Timetable.find({ ...filter, _id: { $in: ids } }).session(activeSession).lean();
+      const byId = new Map(pair.map(slot => [String(slot._id), slot]));
+      const first = firstIds.map(id => byId.get(id));
+      const second = secondIds.map(id => byId.get(id));
       const fail = message => { const error = new Error(message); error.status = 400; throw error; };
-      if (!first || !second) fail('One of the slots no longer exists. Reload the timetable.');
-      if (['division', 'semester', 'branch', 'standard', 'pucYear', 'pucDept'].some(field => String(first[field] ?? '') !== String(second[field] ?? ''))) {
+      if ([...first, ...second].some(slot => !slot)) fail('One of the slots no longer exists. Reload the timetable.');
+      const reference = first[0];
+      if ([...first, ...second].some(slot => ['division', 'semester', 'branch', 'standard', 'pucYear', 'pucDept'].some(field => String(slot[field] ?? '') !== String(reference[field] ?? '')))) {
         fail('Switch slots within the same division and cohort.');
       }
+      const validateBlock = block => {
+        const sorted = [...block].sort((a, b) => (getTimetableSlotTimes(a)?.start || 0) - (getTimetableSlotTimes(b)?.start || 0));
+        if (sorted.some((slot, index) => slot.day !== sorted[0].day || String(slot.course) !== String(sorted[0].course) ||
+          String(slot.teacher) !== String(sorted[0].teacher) || (index > 0 && getTimetableSlotTimes(sorted[index - 1])?.end !== getTimetableSlotTimes(slot)?.start))) {
+          fail('Each class block must be a consecutive continuation with the same teacher.');
+        }
+        return sorted.reduce((total, slot) => { const times = getTimetableSlotTimes(slot); return total + (times ? times.end - times.start : 0); }, 0);
+      };
+      validateBlock(first);
+      validateBlock(second);
       const proposed = [
-        { ...first, course: second.course, teacher: second.teacher },
-        { ...second, course: first.course, teacher: first.teacher }
+        ...first.map(slot => ({ ...slot, course: second[0].course, teacher: second[0].teacher })),
+        ...second.map(slot => ({ ...slot, course: first[0].course, teacher: first[0].teacher }))
       ];
-      const otherSlots = await Timetable.find({ ...filter, day: { $in: [first.day, second.day] }, _id: { $nin: [firstId, secondId] } })
-        .populate('course', '_id').session(session).lean();
+      const otherSlots = await Timetable.find({ ...filter, day: { $in: [first[0].day, second[0].day] }, _id: { $nin: ids } })
+        .populate('course', '_id').session(activeSession).lean();
       for (let index = 0; index < proposed.length; index++) {
         const slot = proposed[index];
-        const remaining = [...otherSlots, proposed[1 - index]];
+        const remaining = [...otherSlots, ...proposed.filter((_, otherIndex) => otherIndex !== index)];
         const teacherSlots = remaining.filter(item => item.day === slot.day && String(item.teacher) === String(slot.teacher));
         const violation = checkTeacherBreakViolation(slot.timeSlot, teacherSlots, 'The assigned teacher', { courseId: slot.course, division: slot.division });
         if (violation) fail(violation);
         const adjacent = getAdjacentContinuation(remaining.filter(item => item.day === slot.day), slot.course, slot.division, slot.timeSlot);
         if (adjacent && String(adjacent.teacher) !== String(slot.teacher)) fail('A continuation must keep the same teacher.');
       }
-      await Timetable.bulkWrite(proposed.map(slot => ({ updateOne: { filter: { _id: slot._id }, update: { $set: { course: slot.course, teacher: slot.teacher } } } })), { session });
-    });
+      if (activeSession) {
+        await Timetable.bulkWrite(proposed.map(slot => ({ updateOne: { filter: { _id: slot._id }, update: { $set: { course: slot.course, teacher: slot.teacher } } } })), { session: activeSession });
+      } else {
+        // Standalone MongoDB does not support transactions. Guard each write against
+        // concurrent edits and restore completed writes if a later write fails.
+        const completed = [];
+        try {
+          for (const slot of proposed) {
+            const original = byId.get(String(slot._id));
+            const result = await Timetable.updateOne({ _id: slot._id, course: original.course, teacher: original.teacher, day: original.day, timeSlot: original.timeSlot },
+              { $set: { course: slot.course, teacher: slot.teacher } });
+            if (result.matchedCount !== 1) fail('A slot changed while switching. Reload the timetable and try again.');
+            completed.push({ slot, original });
+          }
+        } catch (error) {
+          for (const { slot, original } of completed.reverse()) {
+            const restored = await Timetable.updateOne({ _id: slot._id, course: slot.course, teacher: slot.teacher },
+              { $set: { course: original.course, teacher: original.teacher } });
+            if (restored.matchedCount !== 1) {
+              const conflict = new Error('A concurrent edit prevented restoring a slot. Review the timetable before saving.');
+              conflict.status = 409;
+              throw conflict;
+            }
+          }
+          throw error;
+        }
+      }
+    };
+    try {
+      await session.withTransaction(() => performSwitch(session));
+    } catch (error) {
+      if (error.code !== 20 && !/Transaction numbers are only allowed|replica set/i.test(error.message || '')) throw error;
+      await performSwitch(null);
+    }
     return res.json({ success: true, message: 'Timetable subjects switched.' });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Could not switch slots. Please try again.' });
+    const transactionUnavailable = error.code === 20 || /Transaction numbers are only allowed|replica set/i.test(error.message || '');
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : transactionUnavailable
+      ? 'Switching requires MongoDB transaction support. Configure a replica set or use MongoDB Atlas.'
+      : 'Could not switch slots. Please try again.' });
   } finally {
     await session.endSession();
   }

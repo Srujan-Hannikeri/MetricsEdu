@@ -31,10 +31,6 @@ function isExactSameSlot(slotA, slotB) {
   const a = parseSlotTimes(slotA);
   const b = parseSlotTimes(slotB);
   if (a && b) return a.start === b.start && a.end === b.end;
-  const labSubjects = legendSubjects.filter(subj =>
-    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
-  );
-
   return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
 }
 
@@ -42,10 +38,6 @@ function isOverlappingSlot(slotA, slotB) {
   const a = parseSlotTimes(slotA);
   const b = parseSlotTimes(slotB);
   if (a && b) return a.start < b.end && a.end > b.start;
-  const labSubjects = legendSubjects.filter(subj =>
-    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
-  );
-
   return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
 }
 
@@ -131,6 +123,7 @@ export default function TimetableTable({
   const [coordInput, setCoordInput] = useState(coordinator);
   const [modalError, setModalError] = useState('');
   const [dragOverCell, setDragOverCell] = useState(null);
+  const [switchCandidates, setSwitchCandidates] = useState(null);
   const [configuredSemester, setConfiguredSemester] = useState(null);
   const [semesterDatesLoading, setSemesterDatesLoading] = useState(false);
   const [semesterDatesError, setSemesterDatesError] = useState('');
@@ -300,11 +293,62 @@ export default function TimetableTable({
   // Helper to find slot in array matching Day and Time
   const findSlot = (dayAbbr, timeRange) => {
     const fullDay = dayAbbrMap[dayAbbr];
-    return slots.find(s => {
+    const daySlots = slots.filter(s => {
       if ((s.division || 'A').toUpperCase() !== String(division).toUpperCase()) return false;
-      const matchDay = (s.day || '').toLowerCase() === fullDay.toLowerCase();
-      return matchDay && isExactSameSlot(s.timeSlot, timeRange);
+      return (s.day || '').toLowerCase() === fullDay.toLowerCase();
     });
+    const exact = daySlots.find(s => isExactSameSlot(s.timeSlot, timeRange));
+    if (exact) return exact;
+    const rowTimes = parseSlotTimes(timeRange);
+    return rowTimes && daySlots.find(s => {
+      const times = parseSlotTimes(s.timeSlot);
+      return times && times.start <= rowTimes.start && times.end > rowTimes.start;
+    });
+  };
+
+  const getContinuationBlock = slot => {
+    if (!slot) return [];
+    const courseId = String(slot.course?._id || slot.course || '');
+    const candidates = slots.filter(item => item.day === slot.day &&
+      String(item.division || '').toUpperCase() === String(slot.division || '').toUpperCase() &&
+      String(item.course?._id || item.course || '') === courseId);
+    const block = [slot];
+    const ids = new Set([slot._id]);
+    for (let index = 0; index < block.length; index++) {
+      for (const candidate of candidates) {
+        if (!ids.has(candidate._id) && isAdjacentSlot(block[index].timeSlot, candidate.timeSlot)) {
+          ids.add(candidate._id);
+          block.push(candidate);
+        }
+      }
+    }
+    return block.sort((a, b) => (parseSlotTimes(a.timeSlot)?.start || 0) - (parseSlotTimes(b.timeSlot)?.start || 0));
+  };
+
+  const confirmSlotSwitch = (source, target) => {
+    if (String(source.course?._id || source.course || '') === String(target.course?._id || target.course || '') &&
+        String(source.teacher?._id || source.teacher || '') === String(target.teacher?._id || target.teacher || '')) {
+      window.alert('Both classes already have the same subject and teacher.');
+      return;
+    }
+    const first = getContinuationBlock(source);
+    const second = getContinuationBlock(target);
+    if (first.some(slot => second.some(other => other._id === slot._id))) {
+      window.alert('These slots are part of the same subject continuation.');
+      return;
+    }
+    const minutes = block => block.reduce((total, slot) => {
+      const times = parseSlotTimes(slot.timeSlot);
+      return total + (times ? times.end - times.start : 0);
+    }, 0);
+    const durationWarning = minutes(first) !== minutes(second)
+      ? `\n\nThese blocks are ${minutes(first)} and ${minutes(second)} minutes long. Switching changes the time allocated to each subject.`
+      : '';
+    const sourceName = source.course?.title || source.course?.code || 'the dragged subject';
+    const targetName = target.course?.title || target.course?.code || 'the existing subject';
+    if (window.confirm(`Switch ${sourceName} (${source.day}, ${source.timeSlot}) with ${targetName} (${target.day}, ${target.timeSlot})?${durationWarning}`)) {
+      onSwapSlots?.(first, second);
+    }
   };
 
   // Helper to get course display name — uses admin-added subject title if available, else course code
@@ -380,7 +424,7 @@ export default function TimetableTable({
     const existing = findSlot(dayAbbr, timeRange);
     const fullDay = dayAbbrMap[dayAbbr];
     setModalDay(fullDay);
-    setModalSlot(timeRange);
+    setModalSlot(existing?.timeSlot || timeRange);
     setModalClassroom(existing?.classroom || classroom);
 
     // Pick a sane default teacher: existing assigned > first free > first overall
@@ -458,11 +502,7 @@ export default function TimetableTable({
       if (payload.slotId === targetExisting._id) return;
       const source = slots.find(slot => slot._id === payload.slotId);
       if (!source) return;
-      const sourceName = source.course?.title || source.course?.code || 'the dragged subject';
-      const targetName = targetExisting.course?.title || targetExisting.course?.code || 'the existing subject';
-      if (window.confirm(`Switch ${sourceName} (${source.day}, ${source.timeSlot}) with ${targetName} (${targetExisting.day}, ${targetExisting.timeSlot})?`)) {
-        onSwapSlots?.(source, targetExisting);
-      }
+      confirmSlotSwitch(source, targetExisting);
       return;
     }
     const matchedCourse =
@@ -474,15 +514,16 @@ export default function TimetableTable({
       const otherOccurrences = slots.filter(slot => slot._id !== targetExisting._id &&
         String(slot.course?._id || slot.course || '') === String(resolvedCourseId) &&
         String(slot.division || '').toUpperCase() === String(division || '').toUpperCase());
-      if (otherOccurrences.length === 1) {
-        const source = otherOccurrences[0];
-        if (window.confirm(`This subject is already scheduled on ${source.day} at ${source.timeSlot}. Switch it with ${targetExisting.course?.title || 'the existing subject'}?`)) {
-          onSwapSlots?.(source, targetExisting);
-        }
+      const blocks = [];
+      for (const slot of otherOccurrences) {
+        if (!blocks.some(block => block.some(item => item._id === slot._id))) blocks.push(getContinuationBlock(slot));
+      }
+      if (blocks.length === 1) {
+        confirmSlotSwitch(blocks[0][0], targetExisting);
         return;
       }
-      if (otherOccurrences.length > 1) {
-        window.alert('This subject appears in multiple slots. Drag the specific timetable slot to switch it.');
+      if (blocks.length > 1) {
+        setSwitchCandidates({ blocks: blocks.filter(block => !block.some(slot => slot._id === targetExisting._id)), target: targetExisting });
         return;
       }
       if (String(targetExisting.course?._id || targetExisting.course || '') === String(resolvedCourseId)) {
@@ -1508,6 +1549,24 @@ export default function TimetableTable({
       </div>
 
       {/* Admin Slot Edit Modal with Proper Conflict & 15-min Break Validation */}
+      {switchCandidates && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 print:hidden" role="dialog" aria-modal="true" aria-label="Choose a class to switch">
+          <div className="w-full max-w-md rounded-2xl border border-[#133966] bg-[#071b34] p-5 shadow-xl">
+            <h3 className="text-base font-bold text-white">Choose a class to switch</h3>
+            <p className="mt-1 text-xs text-slate-300">This subject has several scheduled classes. Select the one to switch with {switchCandidates.target.course?.title || 'the selected slot'}.</p>
+            <div className="mt-4 space-y-2 max-h-64 overflow-y-auto">
+              {switchCandidates.blocks.map(block => (
+                <button key={block[0]._id} type="button" onClick={() => { const target = switchCandidates.target; setSwitchCandidates(null); confirmSlotSwitch(block[0], target); }}
+                  className="block w-full rounded-lg border border-[#133966] px-3 py-2 text-left text-xs text-white hover:border-[#00a896]">
+                  {block[0].day} · {block[0].timeSlot}{block.length > 1 ? ` · ${block.length} periods` : ''}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setSwitchCandidates(null)} className="mt-4 text-xs font-bold text-slate-300">Cancel</button>
+          </div>
+        </div>
+      )}
+
       {editingSlot && (
         <div className="fixed inset-0 z-50 bg-[#040d1a]/85 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#071b34] border border-[#133966] rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xl text-white max-h-[90vh] overflow-y-auto">
