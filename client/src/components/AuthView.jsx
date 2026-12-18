@@ -286,6 +286,8 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
     finally { setForgotLoading(false); }
   };
 
+  const roleIcons = { admin: ShieldCheck, teacher: SchoolIcon, student: GraduationCap };
+
   return (
     <div className="min-h-[calc(100vh-5rem)] flex items-center justify-center p-3 sm:p-6 lg:p-8">
       <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-0 bg-[#071b34]/95 border border-[#133966] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden">
