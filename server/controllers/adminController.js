@@ -892,20 +892,6 @@ exports.autoGenerateTimetable = async (req, res) => {
       }
     }
 
-    // ── Enforce: 1 teacher → 1 subject per semester ──────────────────────────
-    const teacherSubjectMap = {};
-    for (const sub of subjectsWithTeachers) {
-      const tid = sub.teacher._id.toString();
-      const teacherDivisionKey = `${sub.division}:${tid}`;
-      if (teacherSubjectMap[teacherDivisionKey]) {
-        return res.status(400).json({
-          success: false,
-          message: `Teacher constraint violated: "${sub.teacher.name}" is assigned to both "${teacherSubjectMap[teacherDivisionKey].subjectTitle}" and "${sub.subjectTitle}" in Division ${sub.division}.`
-        });
-      }
-      teacherSubjectMap[teacherDivisionKey] = sub;
-    }
-
     // ── Time slots & days setup ───────────────────────────────────────────────
     const days = SCHEDULE_DAYS;
     const timeSlots = [
@@ -913,14 +899,16 @@ exports.autoGenerateTimetable = async (req, res) => {
       { slot: '09:25 AM - 10:20 AM', start: parseTimeToMinutes('09:25 AM'), end: parseTimeToMinutes('10:20 AM') },
       { slot: '10:50 AM - 11:45 AM', start: parseTimeToMinutes('10:50 AM'), end: parseTimeToMinutes('11:45 AM') },
       { slot: '11:45 AM - 12:40 PM', start: parseTimeToMinutes('11:45 AM'), end: parseTimeToMinutes('12:40 PM') },
-      { slot: '01:30 PM - 03:30 PM', start: parseTimeToMinutes('01:30 PM'), end: parseTimeToMinutes('03:30 PM') }
+      { slot: '01:30 PM - 02:45 PM', start: parseTimeToMinutes('01:30 PM'), end: parseTimeToMinutes('02:45 PM') }
     ];
-
-    // Break slots (indices): after slot index 1 (Tea break), after slot index 3 (Lunch)
-    const BREAK_AFTER_SLOT_INDEX = new Set([1, 3]);
 
     const generatedSlots = [];
     const errors = [];
+    const allTenantCourseIds = await Course.find({
+      createdByAdmin: tenantAdminId,
+      institutionType: getInstitutionTypeFilter(instType)
+    }).distinct('_id');
+
     const ownedCourseIds = await Course.find({
       createdByAdmin: tenantAdminId,
       institutionType: getInstitutionTypeFilter(instType),
@@ -932,161 +920,233 @@ exports.autoGenerateTimetable = async (req, res) => {
     }).distinct('_id');
 
     // ── Delete existing timetable for all target divisions ────────────────────
-    for (const div of targetDivs) {
-      const deleteQuery = {
-        division: div,
-        semester: targetSem,
-        branch: targetBranch,
-        standard: targetStandard,
-        pucYear: targetPucYear,
-        pucDept: targetPucDept,
-        institutionType: getInstitutionTypeFilter(instType),
-        course: { $in: ownedCourseIds }
-      };
-      await Timetable.deleteMany(deleteQuery);
-    }
+    await Timetable.deleteMany({
+      division: { $in: targetDivs },
+      semester: targetSem,
+      branch: targetBranch,
+      standard: targetStandard,
+      pucYear: targetPucYear,
+      pucDept: targetPucDept,
+      institutionType: getInstitutionTypeFilter(instType),
+      course: { $in: ownedCourseIds }
+    });
 
-    // ── ALGORITHM: Round-Robin with Constraint Satisfaction ──────────────────
-    // We maintain per-division and per-teacher state across the scheduling loop.
-    // For each (day, slot, division) triple we attempt to place the best fitting subject.
-
+    // ── ALGORITHM: O(1)-Indexed Priority Constraint Scheduler ─────────────────
     const subjectWeekHours = {};
     const subjectDayHours = {};
+    const subjectUsedSlots = new Map(); // `${code}:${div}` -> Set(slot)
+    const divDaySlotFilled = new Set(); // `${div}:${day}:${slot}`
+    const roomDaySlotUsed = new Set();  // `${room}:${day}:${slot}`
+    const teacherDayIntervals = new Map(); // `${tid}:${day}` -> [{ start, end }]
+
+    const addTeacherInterval = (tid, day, start, end) => {
+      const key = `${tid}:${day}`;
+      if (!teacherDayIntervals.has(key)) teacherDayIntervals.set(key, []);
+      teacherDayIntervals.get(key).push({ start, end });
+    };
+
+    const isTeacherAvailable = (tid, day, slotStart, slotEnd) => {
+      if (slotEnd - slotStart > 75) return false;
+      const intervals = teacherDayIntervals.get(`${tid}:${day}`);
+      if (!intervals || intervals.length === 0) return true;
+      for (const iv of intervals) {
+        if (slotStart < iv.end && slotEnd > iv.start) return false;
+        const gapAfter = slotStart - iv.end;
+        if (gapAfter >= 0 && gapAfter < 15) return false;
+        const gapBefore = iv.start - slotEnd;
+        if (gapBefore >= 0 && gapBefore < 15) return false;
+      }
+      return true;
+    };
 
     // Classroom assignment per division
     const divClassrooms = {};
+    const defaultRooms = ['Smart Lecture Hall LH-301', 'Smart Lecture Hall LH-302', 'Class Room: AS-11', 'Class Room: AS-12', 'Class Room: AS-13'];
     for (let i = 0; i < targetDivs.length; i++) {
       const div = targetDivs[i];
-      if (classrooms && classrooms[div]) {
-        divClassrooms[div] = classrooms[div];
-      } else {
-        const rooms = ['Smart Lecture Hall LH-301', 'Smart Lecture Hall LH-302', 'Class Room: AS-11', 'Class Room: AS-12', 'Class Room: AS-13'];
-        divClassrooms[div] = rooms[i % rooms.length];
-      }
+      divClassrooms[div] = (classrooms && classrooms[div]) || defaultRooms[i % defaultRooms.length];
     }
 
-    // Pre-fetch already-scheduled slots for teachers across the ENTIRE institution to avoid double-booking
-    // (Ensures a teacher is never assigned to two classes at the same time across any branch/semester/division)
+    // Pre-index already-scheduled slots for teachers across this institution
     const allTeacherIds = [...new Set(subjectsWithTeachers.map(s => s.teacher?._id?.toString()).filter(Boolean))];
     const allExistingTeacherSlots = await Timetable.find({
+      course: { $in: allTenantCourseIds },
       institutionType: getInstitutionTypeFilter(instType),
       teacher: { $in: allTeacherIds },
       day: { $in: days }
-    }).select('day timeSlot teacher division');
+    }).select('day timeSlot teacher startMinutes endMinutes').lean();
 
+    for (const s of allExistingTeacherSlots) {
+      const tid = s.teacher?.toString();
+      if (!tid) continue;
+      const parsed = (s.startMinutes && s.endMinutes)
+        ? { start: s.startMinutes, end: s.endMinutes }
+        : parseSlotTimes(s.timeSlot);
+      if (parsed) addTeacherInterval(tid, s.day, parsed.start, parsed.end);
+    }
+
+    const placeCandidate = (div, day, slotObj, candidate, coordinator, classroom) => {
+      const { slot, start: slotStart, end: slotEnd } = slotObj;
+      const slotHours = Math.max(1, Math.round((slotEnd - slotStart) / 60));
+      const tid = candidate.teacher._id.toString();
+      const subjectDivisionKey = `${candidate.subjectCode}:${div}`;
+      const subjectDayKey = `${subjectDivisionKey}:${day}`;
+
+      const newSlot = {
+        day, timeSlot: slot,
+        course: candidate.courseId,
+        teacher: candidate.teacher._id,
+        division: div,
+        classroom,
+        semester: targetSem,
+        branch: targetBranch,
+        startMinutes: slotStart,
+        endMinutes: slotEnd,
+        institutionType: instType,
+        standard: targetStandard,
+        pucYear: targetPucYear,
+        pucDept: targetPucDept,
+        classCoordinator: coordinator,
+        semesterRef: semDoc?._id || null
+      };
+
+      generatedSlots.push(newSlot);
+      addTeacherInterval(tid, day, slotStart, slotEnd);
+      divDaySlotFilled.add(`${div}:${day}:${slot}`);
+      roomDaySlotUsed.add(`${classroom}:${day}:${slot}`);
+      if (!subjectUsedSlots.has(subjectDivisionKey)) subjectUsedSlots.set(subjectDivisionKey, new Set());
+      subjectUsedSlots.get(subjectDivisionKey).add(slot);
+      subjectWeekHours[subjectDivisionKey] = (subjectWeekHours[subjectDivisionKey] || 0) + slotHours;
+      subjectDayHours[subjectDayKey] = (subjectDayHours[subjectDayKey] || 0) + slotHours;
+    };
+
+    const getCoordinator = (div) => (
+      div === 'A' ? 'Prof. Pavan K.K'
+        : div === 'B' ? 'Dr. A.A. Quazi'
+          : div === 'C' ? 'Prof. Nandini C.V'
+            : 'Class Coordinator'
+    );
+
+    // Pass 1: Respect daily targets & avoid same-day / same-period-row repeats, prioritizing most-remaining hours
     for (const div of targetDivs) {
       const divisionSubjects = subjectsWithTeachers.filter(subject => subject.division === div);
-      // Coordinator per division
-      let coordinator = 'Class Coordinator';
-      if (div === 'A') coordinator = 'Prof. Pavan K.K';
-      else if (div === 'B') coordinator = 'Dr. A.A. Quazi';
-      else if (div === 'C') coordinator = 'Prof. Nandini C.V';
-
+      const coordinator = getCoordinator(div);
       const classroom = divClassrooms[div];
 
-      // Round-robin pointer per division (start at different offsets to distribute subjects evenly)
-      let subjectPointer = 0;
+      for (let dayIdx = 0; dayIdx < days.length; dayIdx++) {
+        const day = days[dayIdx];
+        const slotsForDay = day === 'Saturday' ? timeSlots.slice(0, 3) : timeSlots;
 
-      // Track what teacher is doing on each day for THIS division's generation pass
-      // We accumulate newlyGeneratedSlots for real-time constraint checking
-      const thisPassSlots = [];   // slots generated so far in this division pass
-
-      for (const day of days) {
-        subjectPointer = days.indexOf(day) % divisionSubjects.length;
-        const isSaturday = day === 'Saturday';
-        const slotsForDay = isSaturday
-          ? timeSlots.slice(0, 3) // Saturday: slots 0,1,2 only
-          : timeSlots;
-
-        for (let slotIdx = 0; slotIdx < slotsForDay.length; slotIdx++) {
-          const { slot, start: slotStart, end: slotEnd } = slotsForDay[slotIdx];
+        for (const slotObj of slotsForDay) {
+          const { slot, start: slotStart, end: slotEnd } = slotObj;
+          if (divDaySlotFilled.has(`${div}:${day}:${slot}`)) continue;
+          if (roomDaySlotUsed.has(`${classroom}:${day}:${slot}`)) continue;
           const slotHours = Math.max(1, Math.round((slotEnd - slotStart) / 60));
 
-          // Try to find a valid subject for this slot
-          let placed = false;
-          let attempts = 0;
-          const maxAttempts = divisionSubjects.length * 2;
+          const ranked = divisionSubjects
+            .map(candidate => {
+              const subjectDivisionKey = `${candidate.subjectCode}:${div}`;
+              const subjectDayKey = `${subjectDivisionKey}:${day}`;
+              const weeklyTarget = Math.round(candidate.weeklyHours);
+              const currentWeek = subjectWeekHours[subjectDivisionKey] || 0;
+              const remaining = weeklyTarget - currentWeek;
+              if (remaining <= 0) return null;
 
-          while (!placed && attempts < maxAttempts) {
-            const candidate = divisionSubjects[(subjectPointer + attempts) % divisionSubjects.length];
-            const teacher = candidate.teacher;
-            const tid = teacher._id.toString();
-            const subjectDivisionKey = `${candidate.subjectCode}:${div}`;
-            const subjectDayKey = `${subjectDivisionKey}:${day}`;
-            const weeklyTarget = Math.round(candidate.weeklyHours);
-            const dailyTarget = candidate.dailyHourTargets[days.indexOf(day)];
-            const currentWeekHours = subjectWeekHours[subjectDivisionKey] || 0;
-            const currentDayHours = subjectDayHours[subjectDayKey] || 0;
-            const withinWeeklyHours = weeklyTarget > 0 &&
-              currentWeekHours + slotHours <= weeklyTarget + (slotHours === 2 ? 1 : 0);
-            const withinDailyHours = dailyTarget > 0 &&
-              currentDayHours + slotHours <= dailyTarget + (slotHours === 2 ? 1 : 0);
-            if (!withinWeeklyHours || !withinDailyHours) { attempts++; continue; }
+              const dailyTarget = candidate.dailyHourTargets[dayIdx];
+              const currentDay = subjectDayHours[subjectDayKey] || 0;
+              if (dailyTarget <= 0 || currentDay + slotHours > dailyTarget) return null;
 
-            // ── Constraint A: Division double-booking ─────────────────────────
-            const divConflict = thisPassSlots.some(
-              s => s.day === day && s.timeSlot === slot && s.division === div
-            );
-            if (divConflict) { attempts++; continue; }
+              const tid = candidate.teacher._id.toString();
+              if (!isTeacherAvailable(tid, day, slotStart, slotEnd)) return null;
 
-            // ── Constraint B: Teacher time overlap (all divisions, this pass + existing) ─
-            const teacherBusyNow = generatedSlots.some(s => {
-              if (s.teacher.toString() !== tid || s.day !== day) return false;
-              const sT = parseSlotTimes(s.timeSlot);
-              return sT && slotStart < sT.end && slotEnd > sT.start;
-            }) || allExistingTeacherSlots.some(s => {
-              if (s.teacher.toString() !== tid || s.day !== day) return false;
-              const sT = parseSlotTimes(s.timeSlot);
-              return sT && slotStart < sT.end && slotEnd > sT.start;
-            });
-            if (teacherBusyNow) { attempts++; continue; }
+              const usedSameRow = subjectUsedSlots.get(subjectDivisionKey)?.has(slot) ? 1 : 0;
+              const usedToday = currentDay > 0 ? 1 : 0;
+              const score = (usedToday * 100) + (usedSameRow * 25) - remaining;
+              return { candidate, score };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.score - b.score);
 
-            // ── Constraint C: Teacher ≥15 min break ──────────────────────────
-            const teacherDaySlotsThisPass = generatedSlots.filter(
-              s => s.day === day && s.teacher.toString() === tid
-            );
-            const allTeacherDaySlots = [
-              ...teacherDaySlotsThisPass,
-              ...allExistingTeacherSlots.filter(s => s.day === day && s.teacher.toString() === tid)
-            ];
-            const breakViolation = checkTeacherBreakViolation(slot, allTeacherDaySlots, teacher.name);
-            if (breakViolation) { attempts++; continue; }
-
-            // ── Constraint D: Classroom double-booking ────────────────────────
-            const roomBusy = generatedSlots.some(
-              s => s.day === day && s.timeSlot === slot && s.classroom === classroom && s.division !== div
-            );
-            if (roomBusy) { attempts++; continue; }
-
-            // ✅ All constraints passed — place this slot
-            const newSlot = {
-              day, timeSlot: slot,
-              course: candidate.courseId,
-              teacher: teacher._id,
-              division: div,
-              classroom,
-              semester: targetSem,
-              branch: targetBranch,
-              startMinutes: slotStart,
-              endMinutes: slotEnd,
-              institutionType: instType,
-              standard: targetStandard,
-              pucYear: targetPucYear,
-              pucDept: targetPucDept,
-              classCoordinator: coordinator,
-              semesterRef: semDoc?._id || null
-            };
-
-            thisPassSlots.push({ ...newSlot, teacher: tid });
-            generatedSlots.push(newSlot);
-            subjectWeekHours[subjectDivisionKey] = currentWeekHours + slotHours;
-            subjectDayHours[subjectDayKey] = currentDayHours + slotHours;
-            subjectPointer = (subjectPointer + attempts + 1) % divisionSubjects.length;
-            placed = true;
+          if (ranked.length > 0) {
+            placeCandidate(div, day, slotObj, ranked[0].candidate, coordinator, classroom);
           }
+        }
+      }
+    }
 
-          if (!placed) {
-            continue;
+    // Pass 2: Fill any remaining weekly hours into empty cells while keeping hard teacher/room/division constraints
+    for (const div of targetDivs) {
+      const divisionSubjects = subjectsWithTeachers.filter(subject => subject.division === div);
+      const coordinator = getCoordinator(div);
+      const classroom = divClassrooms[div];
+
+      for (const day of days) {
+        const slotsForDay = day === 'Saturday' ? timeSlots.slice(0, 3) : timeSlots;
+        for (const slotObj of slotsForDay) {
+          const { slot, start: slotStart, end: slotEnd } = slotObj;
+          if (divDaySlotFilled.has(`${div}:${day}:${slot}`)) continue;
+          if (roomDaySlotUsed.has(`${classroom}:${day}:${slot}`)) continue;
+          const slotHours = Math.max(1, Math.round((slotEnd - slotStart) / 60));
+
+          const ranked = divisionSubjects
+            .map(candidate => {
+              const subjectDivisionKey = `${candidate.subjectCode}:${div}`;
+              const subjectDayKey = `${subjectDivisionKey}:${day}`;
+              const weeklyTarget = Math.round(candidate.weeklyHours);
+              const currentWeek = subjectWeekHours[subjectDivisionKey] || 0;
+              const remaining = weeklyTarget - currentWeek;
+              if (remaining <= 0) return null;
+
+              const tid = candidate.teacher._id.toString();
+              if (!isTeacherAvailable(tid, day, slotStart, slotEnd)) return null;
+
+              const currentDay = subjectDayHours[subjectDayKey] || 0;
+              const usedSameRow = subjectUsedSlots.get(subjectDivisionKey)?.has(slot) ? 1 : 0;
+              const score = ((currentDay + slotHours > 1) ? 100 : 0) + (usedSameRow * 25) - remaining;
+              return { candidate, score };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.score - b.score);
+
+          if (ranked.length > 0) {
+            placeCandidate(div, day, slotObj, ranked[0].candidate, coordinator, classroom);
+          }
+        }
+      }
+    }
+
+    // Pass 3: Fill any remaining empty lecture slots across all subjects (balanced fewest-first)
+    // so the timetable has no unnecessary empty gaps and every subject is represented.
+    for (const div of targetDivs) {
+      const divisionSubjects = subjectsWithTeachers.filter(subject => subject.division === div);
+      const coordinator = getCoordinator(div);
+      const classroom = divClassrooms[div];
+
+      for (const day of days) {
+        const slotsForDay = day === 'Saturday' ? timeSlots.slice(0, 3) : timeSlots;
+        for (const slotObj of slotsForDay) {
+          const { slot, start: slotStart, end: slotEnd } = slotObj;
+          if (divDaySlotFilled.has(`${div}:${day}:${slot}`)) continue;
+          if (roomDaySlotUsed.has(`${classroom}:${day}:${slot}`)) continue;
+
+          const ranked = divisionSubjects
+            .map(candidate => {
+              const subjectDivisionKey = `${candidate.subjectCode}:${div}`;
+              const subjectDayKey = `${subjectDivisionKey}:${day}`;
+              const tid = candidate.teacher._id.toString();
+              if (!isTeacherAvailable(tid, day, slotStart, slotEnd)) return null;
+
+              const totalPlaced = subjectWeekHours[subjectDivisionKey] || 0;
+              const currentDay = subjectDayHours[subjectDayKey] || 0;
+              const usedSameRow = subjectUsedSlots.get(subjectDivisionKey)?.has(slot) ? 1 : 0;
+              const score = (currentDay * 100) + (usedSameRow * 25) + totalPlaced;
+              return { candidate, score };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.score - b.score);
+
+          if (ranked.length > 0) {
+            placeCandidate(div, day, slotObj, ranked[0].candidate, coordinator, classroom);
           }
         }
       }
@@ -1104,10 +1164,9 @@ exports.autoGenerateTimetable = async (req, res) => {
     }
 
     // ── Bulk insert ───────────────────────────────────────────────────────────
-    await Timetable.insertMany(generatedSlots);
-
-    // Sanitize any potential collisions across all cohorts to guarantee 0 teacher clashes
-    await sanitizeTimetableTeacherCollisions(tenantAdminId, instType);
+    if (generatedSlots.length > 0) {
+      await Timetable.insertMany(generatedSlots);
+    }
 
     const filter = {
       semester: targetSem,

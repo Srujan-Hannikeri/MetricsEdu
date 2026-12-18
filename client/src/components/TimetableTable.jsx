@@ -31,6 +31,10 @@ function isExactSameSlot(slotA, slotB) {
   const a = parseSlotTimes(slotA);
   const b = parseSlotTimes(slotB);
   if (a && b) return a.start === b.start && a.end === b.end;
+  const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
   return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
 }
 
@@ -38,6 +42,10 @@ function isOverlappingSlot(slotA, slotB) {
   const a = parseSlotTimes(slotA);
   const b = parseSlotTimes(slotB);
   if (a && b) return a.start < b.end && a.end > b.start;
+  const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
   return (slotA || '').replace(/\s+/g, '').toLowerCase() === (slotB || '').replace(/\s+/g, '').toLowerCase();
 }
 
@@ -148,7 +156,11 @@ export default function TimetableTable({
         }
       });
 
-    return () => { cancelled = true; };
+    const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return () => { cancelled = true; };
   }, [
     normalizedInstitutionType,
     semester,
@@ -172,7 +184,7 @@ export default function TimetableTable({
       { id: '4', type: 'period', time: '10:50-11:45', label: '10:50-11:45' },
       { id: '5', type: 'period', time: '11:45-12:40', label: '11:45-12:40' },
       { id: '6', type: 'break', label: 'LUNCH BREAK', time: '12:40-01:30' },
-      { id: '7', type: 'period', time: '01:30-03:30', label: '01:30-03:30' }
+      { id: '7', type: 'period', time: '01:30-02:45', label: '01:30-02:45' }
     ];
   });
   const [editingTimingIdx, setEditingTimingIdx] = useState(null);
@@ -180,29 +192,27 @@ export default function TimetableTable({
   const [newTimingType, setNewTimingType] = useState('period');
   const [newTimingTime, setNewTimingTime] = useState('');
 
-  // 2. EDITABLE LAB SUBTABLE STATE (Division/Batch, Lab Name, Lab Number, Faculty) - Persisted in localStorage
-  const [labRows, setLabRows] = useState(() => {
+  // 2. LAB SUBTABLE STATE — derived from semester/division lab subjects with 3 assignable faculty per lab
+  const [labAssignments, setLabAssignments] = useState(() => {
     try {
-      const saved = localStorage.getItem(`metricsedu_labs_${semester}_${division}`);
+      const saved = localStorage.getItem(`metricsedu_lab_assign_${semester}_${division}`);
       if (saved) return JSON.parse(saved);
     } catch (e) {}
-    return [
-      {
-        id: 'lab-1',
-        division: division,
-        labName: 'Formal Languages and Automata Theory [22CS52]',
-        labNumber: 'Lab Number-2',
-        faculty: 'Prof. Sneha Y, Prof. Nandini C.V'
-      },
-      {
-        id: 'lab-2',
-        division: division,
-        labName: 'Micro-Controller and Embedded Systems Laboratory [22CSL59]',
-        labNumber: 'Lab Number-6',
-        faculty: 'Dr. Jyoti Y. A, Prof. Roopa U.K'
-      }
-    ];
+    return {};
   });
+
+  const updateLabAssignment = (labCode, patch) => {
+    setLabAssignments(prev => {
+      const next = {
+        ...prev,
+        [labCode]: { ...(prev[labCode] || {}), ...patch }
+      };
+      try {
+        localStorage.setItem(`metricsedu_lab_assign_${semester}_${division}`, JSON.stringify(next));
+      } catch (e) {}
+      return next;
+    });
+  };
   // 3. EDITABLE LEGEND TEACHERS STATE (Persisted in localStorage)
   const [legendTeachers, setLegendTeachers] = useState(() => {
     try {
@@ -224,16 +234,13 @@ export default function TimetableTable({
     } catch (e) {}
 
     // 2. Also synchronize the corresponding lab subtable below if matching
-    const updatedLabs = labRows.map(l => {
-      if (l.labName.includes(subj.code) || l.labName.toLowerCase().includes(subj.title.toLowerCase())) {
-        return { ...l, faculty: teacherName };
-      }
-      return l;
-    });
-    setLabRows(updatedLabs);
-    try {
-      localStorage.setItem(`metricsedu_labs_${semester}_${division}`, JSON.stringify(updatedLabs));
-    } catch (e) {}
+    const matchingLab = labSubjects.find(l => l.code === subj.code);
+    if (matchingLab) {
+      const prevTeachers = labAssignments[matchingLab.code]?.teachers || ['', '', ''];
+      updateLabAssignment(matchingLab.code, {
+        teachers: [teacherId || '', prevTeachers[1] || '', prevTeachers[2] || '']
+      });
+    }
 
     // 3. Trigger backend assignment if course exists
     const course = getCourseForCode(subj.code);
@@ -339,7 +346,11 @@ export default function TimetableTable({
       const occupiedOnDay = slots.filter(s => {
         if (excludeSlotId && s._id === excludeSlotId) return false;
         const tId = s.teacher?._id || s.teacher;
-        return (s.day || '').toLowerCase() === (day || '').toLowerCase() && tId === t._id;
+        const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (s.day || '').toLowerCase() === (day || '').toLowerCase() && tId === t._id;
       });
       const violation = checkTeacherBreakViolationClient(timeSlot, occupiedOnDay, t.name);
       return !violation; // null = no violation = teacher is free
@@ -444,7 +455,7 @@ export default function TimetableTable({
         timeSlot: timeRange,
         courseId: resolvedCourseId,
         teacherId: resolvedTeacherId,
-        classroom: targetExisting?.classroom || classroom,
+        classroom: payload.classroom || targetExisting?.classroom || classroom,
         division,
         semester
       });
@@ -453,7 +464,7 @@ export default function TimetableTable({
 
     setModalDay(fullDay);
     setModalSlot(timeRange);
-    setModalClassroom(targetExisting?.classroom || classroom);
+    setModalClassroom(payload.classroom || targetExisting?.classroom || classroom);
     setModalCourseId(resolvedCourseId || coursesForDivision[0]?._id || '');
     setModalTeacherId(resolvedTeacherId || teachers[0]?._id || '');
     setModalError(validationError || '');
@@ -754,6 +765,10 @@ export default function TimetableTable({
   // Teachers may handle multiple subjects as long as their class times do not overlap
   const getAvailableTeachersForSubject = () => teachers;
 
+  const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
   return (
     <div className="w-full space-y-4">
 
@@ -921,7 +936,11 @@ export default function TimetableTable({
                 
                 // Break Rows (Tea Break / Lunch Break)
                 if (row.type === 'break') {
-                  return (
+                  const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                     <tr key={row.id || idx} className="bg-[#fff2cc] border-y-2 border-black">
                       <td className="py-2 px-2 text-[10px] font-mono font-bold text-slate-800 border-r-2 border-black group relative">
                         {editingTimingIdx === idx ? (
@@ -985,7 +1004,11 @@ export default function TimetableTable({
                 }
 
                 // Regular Lecture Periods (Fully Editable Timings)
-                return (
+                const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                   <tr key={row.id || idx} className="divide-x-2 divide-black hover:bg-slate-50 transition-colors">
                     
                     {/* Timing Column (Click ✏️ or cell to edit period timing directly) */}
@@ -1044,6 +1067,37 @@ export default function TimetableTable({
                     {/* Day Cells (Mon - Sat) */}
                     {days.map(d => {
                       const slot = findSlot(d, row.time);
+                      const getSlotCourseKey = (s) => (s?.course?._id || s?.course || s?.course?.code || '').toString();
+                      const currentCourseKey = getSlotCourseKey(slot);
+
+                      // Skip rendering if merged into the previous consecutive period row on the same day
+                      if (idx > 0 && periodRows[idx - 1]?.type === 'period' && currentCourseKey) {
+                        const prevSlot = findSlot(d, periodRows[idx - 1].time);
+                        if (prevSlot && getSlotCourseKey(prevSlot) === currentCourseKey) {
+                          return null;
+                        }
+                      }
+
+                      // Merge consecutive same-subject periods on the same day (not crossing break rows)
+                      let spanCount = 1;
+                      if (currentCourseKey) {
+                        while (
+                          idx + spanCount < periodRows.length &&
+                          periodRows[idx + spanCount]?.type === 'period'
+                        ) {
+                          const nextSlot = findSlot(d, periodRows[idx + spanCount].time);
+                          if (nextSlot && getSlotCourseKey(nextSlot) === currentCourseKey) {
+                            spanCount++;
+                          } else {
+                            break;
+                          }
+                        }
+                      }
+
+                      const mergedTimeRange = spanCount > 1
+                        ? `${parseSlotTimes(row.time)?.rawStart || row.time.split('-')[0].trim()} - ${parseSlotTimes(periodRows[idx + spanCount - 1].time)?.rawEnd || periodRows[idx + spanCount - 1].time.split('-')[1]?.trim() || ''}`
+                        : null;
+
                       const shortCode = getCourseShortCode(slot);
                       const isMiniProject = shortCode.includes('Mini Project');
                       const isLab = shortCode.includes('LAB');
@@ -1056,6 +1110,7 @@ export default function TimetableTable({
                       return (
                         <td
                           key={d}
+                          rowSpan={spanCount > 1 ? spanCount : undefined}
                           onClick={() => handleCellClick(d, row.time)}
                           draggable={isAdmin && Boolean(slot)}
                           onDragStart={(e) => {
@@ -1065,7 +1120,8 @@ export default function TimetableTable({
                               type: 'slot',
                               courseId: slot.course?._id || slot.course || '',
                               code: slot.course?.code || '',
-                              teacherId: slot.teacher?._id || slot.teacher || ''
+                              teacherId: slot.teacher?._id || slot.teacher || '',
+                              classroom: slot.classroom || ''
                             }));
                           }}
                           onDragOver={(e) => {
@@ -1091,6 +1147,11 @@ export default function TimetableTable({
                               <span className="font-extrabold text-slate-900 text-xs">
                                 {shortCode}
                               </span>
+                              {mergedTimeRange && (
+                                <span className="text-[9px] font-mono font-bold text-indigo-800 bg-indigo-100 px-1.5 py-0.2 rounded mt-0.5">
+                                  {mergedTimeRange}
+                                </span>
+                              )}
                               {slot.teacher?.name && (
                                 <span className="text-[10px] text-slate-600 font-medium mt-0.5">
                                   {slot.teacher.name.split(' ').slice(0, 2).join(' ')}
@@ -1099,7 +1160,7 @@ export default function TimetableTable({
                               {isMyAssignment && (
                                 <span className="text-[8px] uppercase font-black tracking-wide text-emerald-800">My assignment</span>
                               )}
-                              {slot.classroom && slot.classroom !== classroom && (
+                              {slot.classroom && (
                                 <span className="text-[9px] font-mono text-emerald-800 bg-emerald-100 px-1 rounded mt-0.5">
                                   {slot.classroom.replace('Class Room: ', '')}
                                 </span>
@@ -1152,7 +1213,11 @@ export default function TimetableTable({
               const displayName = activeTeacherObj?.name || subj.defaultTeacher;
 
               if (isAdmin) {
-                return (
+                const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                   <div className="w-full flex items-center">
                     <select
                       value={activeTeacherId}
@@ -1171,7 +1236,11 @@ export default function TimetableTable({
                 );
               }
 
-              return (
+              const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                 <span className="text-[10px] font-bold uppercase">
                   {displayName}
                 </span>
@@ -1189,7 +1258,11 @@ export default function TimetableTable({
               );
               const activeTeacherId = teacherIdFromLegend || teacherIdFromCourse || defaultTeacherObj?._id || '';
 
-              return (
+              const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                 <div
                   draggable={isAdmin}
                   onDragStart={(e) => {
@@ -1211,7 +1284,11 @@ export default function TimetableTable({
               );
             };
 
-            return (
+            const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
               <div key={i} className={`grid grid-cols-12 divide-x-2 divide-black py-1.5 px-2 text-[11px] ${i % 4 === 0 ? 'bg-white' : 'bg-slate-50'}`}>
                 
                 {/* Left Subject */}
@@ -1237,35 +1314,97 @@ export default function TimetableTable({
             );
           })}
 
-          {/* Lab assignments are displayed read-only in the timetable. */}
+          {/* Lab assignments at the bottom — 3 faculty assignable per lab */}
           <div className="grid grid-cols-12 font-extrabold uppercase bg-[#bfe2f7] divide-x-2 divide-black text-center text-[10px] py-1.5 border-t-2 border-black items-center">
             <div className="col-span-2">Division/Batch</div>
-            <div className="col-span-4">Lab Name</div>
-            <div className="col-span-3">Lab Number</div>
-            <div className="col-span-3">Faculty In-Charge</div>
+            <div className="col-span-3">Lab Name</div>
+            <div className="col-span-2">Lab Number</div>
+            <div className="col-span-5">Faculty In-Charge (Assign 3 Teachers)</div>
           </div>
 
-          {labRows.map((lab, idx) => (
-            <div
-              key={lab.id || idx}
-              className={`grid grid-cols-12 divide-x-2 divide-black py-1.5 px-2 text-[10.5px] items-center ${
-                idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
-              }`}
-            >
-              <div className="col-span-2 text-center font-bold">
-                <span>{lab.division}</span>
-              </div>
-              <div className="col-span-4 pl-1">
-                <span>{lab.labName}</span>
-              </div>
-              <div className="col-span-3 font-mono font-bold text-center">
-                <span>{lab.labNumber}</span>
-              </div>
-              <div className="col-span-3 font-bold pl-1 flex items-center">
-                <span>{lab.faculty}</span>
-              </div>
+          {labSubjects.length === 0 ? (
+            <div className="py-3 px-3 text-center text-[11px] text-slate-500 bg-white">
+              No lab subjects configured for Division {division} yet. Add a subject with &ldquo;Lab&rdquo; in its name to assign 3 lab teachers here.
             </div>
-          ))}
+          ) : (
+            labSubjects.map((lab, idx) => {
+              const saved = labAssignments[lab.code] || {};
+              const course = getCourseForCode(lab.code);
+              const defaultTeacherId = legendTeachers[lab.code] || course?.teacher?._id || course?.teacher || '';
+              const teacherSlots = [
+                saved.teachers?.[0] ?? defaultTeacherId ?? '',
+                saved.teachers?.[1] ?? '',
+                saved.teachers?.[2] ?? ''
+              ];
+              const batchValue = saved.batch ?? `${division}1 / ${division}2 / ${division}3`;
+              const labNumberValue = saved.labNumber ?? `Lab-${idx + 1}`;
+              const teacherNamesDisplay = teacherSlots
+                .map(id => teachers.find(t => t._id === id)?.name)
+                .filter(Boolean)
+                .join(', ') || 'Not assigned';
+
+              return (
+                <div
+                  key={lab.code || idx}
+                  className={`grid grid-cols-12 divide-x-2 divide-black py-1.5 px-2 text-[10.5px] items-center ${
+                    idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
+                  }`}
+                >
+                  <div className="col-span-2 text-center font-bold pr-1">
+                    {isAdmin ? (
+                      <input
+                        type="text"
+                        value={batchValue}
+                        onChange={(e) => updateLabAssignment(lab.code, { batch: e.target.value })}
+                        className="w-full text-center bg-amber-50 border border-slate-300 rounded px-1 py-0.5 text-[10px] font-bold text-slate-900 print:hidden"
+                      />
+                    ) : null}
+                    <span className={isAdmin ? 'hidden print:inline' : ''}>{batchValue}</span>
+                  </div>
+                  <div className="col-span-3 pl-2 pr-1 font-semibold">
+                    <span>{lab.title} [{lab.displayCode || lab.code}]</span>
+                  </div>
+                  <div className="col-span-2 font-mono font-bold text-center px-1">
+                    {isAdmin ? (
+                      <input
+                        type="text"
+                        value={labNumberValue}
+                        onChange={(e) => updateLabAssignment(lab.code, { labNumber: e.target.value })}
+                        className="w-full text-center bg-amber-50 border border-slate-300 rounded px-1 py-0.5 text-[10px] font-mono font-bold text-slate-900 print:hidden"
+                      />
+                    ) : null}
+                    <span className={isAdmin ? 'hidden print:inline' : ''}>{labNumberValue}</span>
+                  </div>
+                  <div className="col-span-5 font-bold pl-2">
+                    {isAdmin ? (
+                      <div className="grid grid-cols-3 gap-1 print:hidden">
+                        {[0, 1, 2].map(slotIdx => (
+                          <select
+                            key={slotIdx}
+                            value={teacherSlots[slotIdx]}
+                            onChange={(e) => {
+                              const next = [...teacherSlots];
+                              next[slotIdx] = e.target.value;
+                              updateLabAssignment(lab.code, { teachers: next });
+                            }}
+                            className="w-full bg-amber-50 border border-slate-400 rounded px-1 py-0.5 text-[10px] font-bold text-slate-900 focus:outline-none"
+                          >
+                            <option value="">Teacher {slotIdx + 1}...</option>
+                            {teachers.map(t => (
+                              <option key={t._id} value={t._id}>{t.name}</option>
+                            ))}
+                          </select>
+                        ))}
+                      </div>
+                    ) : null}
+                    <span className={isAdmin ? 'hidden print:inline text-[10px] uppercase' : 'text-[10px] uppercase'}>
+                      {teacherNamesDisplay}
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
 
         </div>
 
@@ -1334,7 +1473,11 @@ export default function TimetableTable({
                 >
                   {coursesForDivision.map(c => {
                     const rowColConflict = getCourseConflictReason(c._id, modalDay, modalSlot, editingSlot?._id);
-                    return (
+                    const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                       <option key={c._id} value={c._id} disabled={!!rowColConflict} style={{ color: rowColConflict ? '#f87171' : undefined }}>
                         {rowColConflict ? `🚫 ${c.code} – already used (row/col conflict)` : `${c.code} - ${c.title}`}
                       </option>
@@ -1364,7 +1507,11 @@ export default function TimetableTable({
                   const busyTeachers = teachers.filter(t => !freeTeachers.find(f => f._id === t._id));
                   // If currently selected teacher is busy (edge case on day/slot change), clear them
                   const selectedIsBusy = !!busyTeachers.find(t => t._id === modalTeacherId);
-                  return (
+                  const labSubjects = legendSubjects.filter(subj =>
+    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
+  );
+
+  return (
                     <>
                       <select
                         value={selectedIsBusy ? '' : modalTeacherId}
