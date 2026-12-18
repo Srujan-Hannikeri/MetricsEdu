@@ -110,18 +110,23 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
 
   const isProfilePhotoChange = purpose === 'profile-photo';
   const isRegistration = purpose === 'registration';
+  const isDeveloperAdminVerification = purpose === 'developer-admin';
   const title = isProfilePhotoChange
     ? 'MetricsEdu - Profile Photo Verification Code'
     : isRegistration
       ? 'MetricsEdu - Email Verification Code'
+      : isDeveloperAdminVerification
+        ? 'MetricsEdu - Admin Email Verification Code'
       : 'MetricsEdu - Password Reset Verification Code';
-  const validityMinutes = isProfilePhotoChange || isRegistration ? 10 : 15;
+  const validityMinutes = isProfilePhotoChange || isRegistration || isDeveloperAdminVerification ? 10 : 15;
   const contentHtml = `
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
         ${isProfilePhotoChange
           ? 'Use the verification code below to confirm your email before changing your MetricsEdu profile photo:'
           : isRegistration
             ? `Use the verification code below to verify your email address and continue your ${recipientName} registration:`
+            : isDeveloperAdminVerification
+              ? 'Use this verification code to confirm the administrator email address before the institution account is created:'
           : isParent
           ? `You are receiving this verification code on behalf of student <strong style="color: #38bdf8;">${escapeHtml(studentName)}</strong> to reset the MetricsEdu account password.`
           : `We received a request to reset your MetricsEdu account password. Use the verification code below to complete the process:`}
@@ -151,13 +156,36 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
   const mailOptions = {
     from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
     to: toEmail,
-    subject: `[${otp}] Your MetricsEdu ${isProfilePhotoChange ? 'Profile Photo' : isRegistration ? 'Email' : 'Password Reset'} Verification Code`,
+    subject: `[${otp}] Your MetricsEdu ${isProfilePhotoChange ? 'Profile Photo' : isRegistration || isDeveloperAdminVerification ? 'Email' : 'Password Reset'} Verification Code`,
     html
   };
 
   const info = await client.sendMail(mailOptions);
-  const mailPurpose = isProfilePhotoChange ? 'Profile photo OTP' : isRegistration ? 'Registration OTP' : 'Password reset email';
+  const mailPurpose = isProfilePhotoChange ? 'Profile photo OTP' : isRegistration ? 'Registration OTP' : isDeveloperAdminVerification ? 'Developer admin email OTP' : 'Password reset email';
   console.log(`[EmailService] ${mailPurpose} accepted by SMTP. Message ID: ${info.messageId}`);
+  return { success: true, messageId: info.messageId };
+};
+
+exports.sendAdminInvitationEmail = async ({ toEmail, recipientName, institutionName, adminId, adminPassword, invitationCode }) => {
+  const client = await getTransporter();
+  const title = 'Welcome to MetricsEdu - Administrator Account';
+  const contentHtml = `
+    <p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
+      Your administrator account for <strong style="color: #38bdf8;">${escapeHtml(institutionName)}</strong> is ready.
+    </p>
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background: #040d1a; border: 1px solid #133966; border-radius: 10px; color: #e2e8f0; font-size: 14px;">
+      <tr><td style="padding: 12px 14px; color: #94a3b8;">Admin ID</td><td style="padding: 12px 14px; font-family: monospace; font-weight: 700; color: #38bdf8;">${escapeHtml(adminId)}</td></tr>
+      <tr><td style="padding: 12px 14px; color: #94a3b8;">Initial password</td><td style="padding: 12px 14px; font-family: monospace; font-weight: 700;">${escapeHtml(adminPassword)}</td></tr>
+      <tr><td style="padding: 12px 14px; color: #94a3b8;">Invitation code</td><td style="padding: 12px 14px; font-family: monospace; font-weight: 700;">${escapeHtml(invitationCode)}</td></tr>
+    </table>
+    <p style="margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: #fbbf24;">For security, sign in with the initial password and change it as soon as possible. Keep the invitation code private; it is used when registering accounts for your institution.</p>`;
+  const info = await client.sendMail({
+    from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
+    to: toEmail,
+    subject: `Welcome to MetricsEdu - ${institutionName} administrator access`,
+    html: generateBrandedTemplate({ recipientName, title, contentHtml })
+  });
+  console.log(`[EmailService] Admin invitation email accepted by SMTP. Message ID: ${info.messageId}`);
   return { success: true, messageId: info.messageId };
 };
 

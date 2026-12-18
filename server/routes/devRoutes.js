@@ -10,6 +10,8 @@ router.use(devController.requireDevAuth);
 
 // Platform & Institution Analytics & Registration
 router.get('/metrics', devController.getPlatformMetrics);
+router.post('/institutions/admin-email-otp/request', devController.requestAdminEmailOtp);
+router.post('/institutions/admin-email-otp/verify', devController.verifyAdminEmailOtp);
 router.post('/institutions', devController.createInstitution);
 
 // ID & USN Generation Tool

@@ -415,6 +415,8 @@ export const api = {
   devLogin: (accessKey) => request('/dev/auth', { method: 'POST', body: JSON.stringify({ accessKey }) }),
   getDevMetrics: (token) => request('/dev/metrics', { headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
   createDevInstitution: (token, payload) => request('/dev/institutions', { method: 'POST', body: JSON.stringify(payload), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
+  requestDevAdminEmailOtp: (token, email) => request('/dev/institutions/admin-email-otp/request', { method: 'POST', body: JSON.stringify({ email }), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
+  verifyDevAdminEmailOtp: (token, email, otp) => request('/dev/institutions/admin-email-otp/verify', { method: 'POST', body: JSON.stringify({ email, otp }), headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } }),
   getDevIds: (token, params) => {
     const q = new URLSearchParams(params).toString();
     return request(`/dev/generated-ids?${q}`, { headers: { Authorization: `Bearer ${token}`, 'x-dev-key': token } });

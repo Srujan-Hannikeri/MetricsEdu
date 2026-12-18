@@ -143,6 +143,46 @@ export default function DeveloperPortal({ onExit }) {
   const [addingInst, setAddingInst] = useState(false);
   const [addInstError, setAddInstError] = useState('');
   const [addInstSuccess, setAddInstSuccess] = useState('');
+  const [adminOtp, setAdminOtp] = useState('');
+  const [adminOtpSent, setAdminOtpSent] = useState(false);
+  const [adminVerificationToken, setAdminVerificationToken] = useState('');
+  const [adminOtpLoading, setAdminOtpLoading] = useState(false);
+  const [adminOtpNotice, setAdminOtpNotice] = useState('');
+
+  const resetAdminVerification = () => {
+    setAdminOtp('');
+    setAdminOtpSent(false);
+    setAdminVerificationToken('');
+    setAdminOtpNotice('');
+  };
+
+  const handleRequestAdminOtp = async () => {
+    setAddInstError('');
+    setAdminOtpNotice('');
+    setAdminOtpLoading(true);
+    try {
+      const response = await api.requestDevAdminEmailOtp(devToken, instForm.adminEmail.trim());
+      setAdminOtpSent(true);
+      setAdminVerificationToken('');
+      setAdminOtp('');
+      setAdminOtpNotice(response.message);
+    } catch (error) {
+      setAddInstError(error.message || 'Could not send verification code.');
+    } finally { setAdminOtpLoading(false); }
+  };
+
+  const handleVerifyAdminOtp = async () => {
+    setAddInstError('');
+    setAdminOtpLoading(true);
+    try {
+      const response = await api.verifyDevAdminEmailOtp(devToken, instForm.adminEmail.trim(), adminOtp);
+      setAdminVerificationToken(response.verificationToken);
+      setAdminOtpNotice('Admin email verified.');
+      setAdminOtp('');
+    } catch (error) {
+      setAddInstError(error.message || 'Could not verify email.');
+    } finally { setAdminOtpLoading(false); }
+  };
 
   const handleAutoCode = (name) => {
     if (!name) return '';
@@ -171,6 +211,10 @@ export default function DeveloperPortal({ onExit }) {
       setAddInstError('Invitational password is required.');
       return;
     }
+    if (!adminVerificationToken) {
+      setAddInstError('Verify the admin email before registering the institution.');
+      return;
+    }
 
     const code = (instForm.instituteCode || handleAutoCode(instForm.institutionName)).toUpperCase().slice(0, 2);
     if (code.length < 2) {
@@ -187,14 +231,16 @@ export default function DeveloperPortal({ onExit }) {
         adminName: instForm.adminName.trim() || `${instForm.institutionName.trim()} Administration`,
         adminEmail: instForm.adminEmail.trim(),
         adminPassword: instForm.adminPassword.trim(),
-        invitationalPassword: instForm.invitationalPassword.trim()
+        invitationalPassword: instForm.invitationalPassword.trim(),
+        emailVerificationToken: adminVerificationToken
       });
 
       setAddInstSuccess(res.message || 'Institution registered successfully!');
+      resetAdminVerification();
       setGenInstCode(code);
       await loadMetrics();
 
-      setTimeout(() => {
+      if (res.welcomeEmailSent) setTimeout(() => {
         setShowAddInstModal(false);
         setAddInstSuccess('');
         setInstForm({
@@ -207,6 +253,9 @@ export default function DeveloperPortal({ onExit }) {
           invitationalPassword: ''
         });
       }, 1500);
+      else {
+        setInstForm({ institutionName: '', institutionType: 'institute', instituteCode: '', adminName: '', adminEmail: '', adminPassword: 'Admin@123', invitationalPassword: '' });
+      }
     } catch (err) {
       setAddInstError(err.message || 'Failed to register institution.');
     } finally {
@@ -1546,11 +1595,34 @@ export default function DeveloperPortal({ onExit }) {
                     type="email"
                     required
                     value={instForm.adminEmail}
-                    onChange={e => setInstForm({ ...instForm, adminEmail: e.target.value })}
+                    onChange={e => { setInstForm({ ...instForm, adminEmail: e.target.value }); resetAdminVerification(); }}
                     placeholder="admin@college.edu"
                     className="w-full rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-[#133966] bg-[#071b34]/50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-300">Verify admin email</span>
+                  {adminVerificationToken ? (
+                    <span className="text-xs font-bold text-[#00C49F] flex items-center gap-1"><CheckCircle2 className="w-4 h-4" /> Verified</span>
+                  ) : (
+                    <button type="button" disabled={adminOtpLoading || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(instForm.adminEmail.trim())} onClick={handleRequestAdminOtp}
+                      className="px-3 py-1.5 rounded-lg border border-[#00a896]/50 text-[#00C49F] text-xs font-bold disabled:opacity-50">
+                      {adminOtpSent ? 'Resend OTP' : 'Send OTP'}
+                    </button>
+                  )}
+                </div>
+                {adminOtpSent && !adminVerificationToken && (
+                  <div className="flex flex-wrap gap-2">
+                    <input type="text" inputMode="numeric" maxLength={6} value={adminOtp} onChange={e => setAdminOtp(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit OTP"
+                      className="rounded-lg border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
+                    <button type="button" disabled={adminOtpLoading || adminOtp.length !== 6} onClick={handleVerifyAdminOtp}
+                      className="px-3 py-2 rounded-lg bg-[#00a896] text-[#040d1a] text-xs font-bold disabled:opacity-50">Verify OTP</button>
+                  </div>
+                )}
+                {adminOtpNotice && <p className="text-xs text-[#00C49F]">{adminOtpNotice}</p>}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1593,7 +1665,7 @@ export default function DeveloperPortal({ onExit }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={addingInst}
+                  disabled={addingInst || !adminVerificationToken}
                   className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] px-5 py-2 text-xs font-black text-[#040d1a] disabled:opacity-50 hover:opacity-90"
                 >
                   <Building2 className="h-3.5 w-3.5" />

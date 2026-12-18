@@ -138,6 +138,7 @@ export default function AdminDashboard({ user }) {
 
   // ── Subject management state ──────────────────────────────────────────────
   const [subjectForm, setSubjectForm] = useState({ code: '', title: '', shortName: '', semesterHours: 60, teacherId: '' });
+  const [editingSemesterSubject, setEditingSemesterSubject] = useState(null);
   const [savingSubject, setSavingSubject] = useState(false);
 
   // ── Timetable state ───────────────────────────────────────────────────────
@@ -538,6 +539,55 @@ export default function AdminDashboard({ user }) {
       loadSemesterConfigs();
       loadCoursesAndTeachers();
     } catch (e) { showBanner(e.message, 'error'); }
+  };
+
+  const handleStartSubjectEdit = (subject) => {
+    const division = String(subject.division || getCourseIdentity(subject).division || selectedSubjectDivision).toUpperCase();
+    setEditingSemesterSubject({
+      key: `${getCourseIdentity(subject).code.toUpperCase()}:${division}`,
+      previousCode: getCourseIdentity(subject).code,
+      previousTitle: getCourseIdentity(subject).title,
+      previousDivision: division,
+      code: getCourseIdentity(subject).code,
+      title: getCourseIdentity(subject).title,
+      shortName: subject.shortName || '',
+      semesterHours: subject.semesterHours || subject.weeklyHours || 1,
+      division,
+      teacherId: subject.teacher?._id || subject.teacher || ''
+    });
+  };
+
+  const handleSaveSubjectEdit = async (event) => {
+    event.preventDefault();
+    if (!activeSemConfig || !editingSemesterSubject) return;
+    if (!editingSemesterSubject.code.trim() || !editingSemesterSubject.title.trim()) {
+      showBanner('Subject code and title are required.', 'error');
+      return;
+    }
+    if (!Number.isFinite(Number(editingSemesterSubject.semesterHours)) || Number(editingSemesterSubject.semesterHours) <= 0) {
+      showBanner('Enter a valid number of semester hours.', 'error');
+      return;
+    }
+    setSavingSubject(true);
+    try {
+      await api.addSubjectsToSemester(activeSemConfig._id, [{
+        ...editingSemesterSubject,
+        code: editingSemesterSubject.code.trim(),
+        title: editingSemesterSubject.title.trim(),
+        shortName: editingSemesterSubject.shortName.trim(),
+        semesterHours: Number(editingSemesterSubject.semesterHours),
+        teacherId: editingSemesterSubject.teacherId || null,
+        replaceTeacher: true
+      }]);
+      setSelectedSubjectDivision(editingSemesterSubject.division);
+      setEditingSemesterSubject(null);
+      showBanner(`Subject ${editingSemesterSubject.code.trim()} updated.`);
+      await Promise.all([loadSemesterConfigs(), loadCoursesAndTeachers(), loadTimetable(selectedTimetableDiv)]);
+    } catch (error) {
+      showBanner(error.message, 'error');
+    } finally {
+      setSavingSubject(false);
+    }
   };
 
   const handleAssignSubjectTeacher = async (subjectCode, teacherId) => {
@@ -1371,8 +1421,53 @@ export default function AdminDashboard({ user }) {
                     subject.teacher._id || subject.teacher,
                     subject.teacher
                   ])).values()];
+                  const subjectKey = `${group.code.toUpperCase()}:${String(group.division || selectedSubjectDivision).toUpperCase()}`;
+                  if (editingSemesterSubject?.key === subjectKey) {
+                    return (
+                      <form key={subjectKey} onSubmit={handleSaveSubjectEdit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 p-3 rounded-xl bg-[#040d1a] border border-[#00a896]/50">
+                        <label className="text-xs font-semibold text-slate-300">Subject Code *
+                          <input required value={editingSemesterSubject.code} onChange={e => setEditingSemesterSubject(prev => ({ ...prev, code: e.target.value }))}
+                            className="mt-1 w-full bg-[#071b34] border border-[#133966] rounded-lg px-2.5 py-2 text-xs text-white" />
+                        </label>
+                        <label className="text-xs font-semibold text-slate-300 sm:col-span-2">Subject Title *
+                          <input required value={editingSemesterSubject.title} onChange={e => setEditingSemesterSubject(prev => ({ ...prev, title: e.target.value }))}
+                            className="mt-1 w-full bg-[#071b34] border border-[#133966] rounded-lg px-2.5 py-2 text-xs text-white" />
+                        </label>
+                        <label className="text-xs font-semibold text-slate-300">Short Name
+                          <input value={editingSemesterSubject.shortName} onChange={e => setEditingSemesterSubject(prev => ({ ...prev, shortName: e.target.value }))}
+                            className="mt-1 w-full bg-[#071b34] border border-[#133966] rounded-lg px-2.5 py-2 text-xs text-white" />
+                        </label>
+                        <label className="text-xs font-semibold text-slate-300">Hours / Semester
+                          <input type="number" min="1" max="1000" required value={editingSemesterSubject.semesterHours} onChange={e => setEditingSemesterSubject(prev => ({ ...prev, semesterHours: e.target.value }))}
+                            className="mt-1 w-full bg-[#071b34] border border-[#133966] rounded-lg px-2.5 py-2 text-xs text-white" />
+                        </label>
+                        <label className="text-xs font-semibold text-slate-300">Division
+                          <select value={editingSemesterSubject.division} onChange={e => setEditingSemesterSubject(prev => ({ ...prev, division: e.target.value }))}
+                            className="mt-1 w-full bg-[#071b34] border border-[#133966] rounded-lg px-2.5 py-2 text-xs text-white">
+                            {DIVISIONS.map(division => <option key={division} value={division}>Division {division}</option>)}
+                          </select>
+                        </label>
+                        <label className="text-xs font-semibold text-slate-300 sm:col-span-2 lg:col-span-3">Teacher
+                          <select value={editingSemesterSubject.teacherId} onChange={e => setEditingSemesterSubject(prev => ({ ...prev, teacherId: e.target.value }))}
+                            className="mt-1 w-full bg-[#071b34] border border-[#133966] rounded-lg px-2.5 py-2 text-xs text-white">
+                            <option value="">Unassigned</option>
+                            {getAvailableTeachers(editingSemesterSubject.division, editingSemesterSubject.code).map(teacher => <option key={teacher._id} value={teacher._id}>{teacher.name}</option>)}
+                            {teachersList.find(teacher => teacher._id === editingSemesterSubject.teacherId) && !getAvailableTeachers(editingSemesterSubject.division, editingSemesterSubject.code).some(teacher => teacher._id === editingSemesterSubject.teacherId) && (
+                              <option value={editingSemesterSubject.teacherId}>{teachersList.find(teacher => teacher._id === editingSemesterSubject.teacherId)?.name}</option>
+                            )}
+                          </select>
+                        </label>
+                        <div className="sm:col-span-2 lg:col-span-3 flex items-end gap-2">
+                          <button type="submit" disabled={savingSubject} className="px-3 py-2 rounded-lg bg-[#00a896] text-[#040d1a] text-xs font-black flex items-center gap-1.5 disabled:opacity-50">
+                            <Save className="w-3.5 h-3.5" /> {savingSubject ? 'Saving...' : 'Save changes'}
+                          </button>
+                          <button type="button" onClick={() => setEditingSemesterSubject(null)} className="px-3 py-2 rounded-lg border border-[#133966] text-slate-300 text-xs font-bold">Cancel</button>
+                        </div>
+                      </form>
+                    );
+                  }
                   return (
-                  <div key={group.code} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#040d1a] border border-[#133966]">
+                  <div key={subjectKey} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#040d1a] border border-[#133966]">
                     <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                       <span className="px-2 py-0.5 rounded-lg bg-[#00a896]/20 text-[#00C49F] text-[10px] font-mono font-bold border border-[#00a896]/30 shrink-0">{group.code}</span>
                       <div className="min-w-0">
@@ -1391,6 +1486,11 @@ export default function AdminDashboard({ user }) {
                         </span>
                       )}
                       {!activeSemConfig?.isLocked && (
+                        <>
+                        <button type="button" onClick={() => handleStartSubjectEdit(sub)}
+                          className="p-1.5 rounded-lg text-sky-300 hover:bg-sky-500/20 transition-all" title="Edit all subject fields">
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
                         <select onChange={e => handleAssignSubjectTeacher(group.code, e.target.value)}
                           value={sub.teacher?._id || sub.teacher || ''}
                           className="bg-[#071b34] border border-amber-500/40 rounded-lg px-2 py-1 text-[10px] text-amber-300 focus:outline-none">
@@ -1398,6 +1498,7 @@ export default function AdminDashboard({ user }) {
                           {getAvailableTeachers(selectedSubjectDivision, group.code).map(t => <option key={t._id} value={t._id}>{t.name}</option>)}
                           {getAvailableTeachers(selectedSubjectDivision, group.code).length === 0 && <option disabled>No available teachers</option>}
                         </select>
+                        </>
                       )}
                       <button onClick={() => handleRemoveSubject(group.code)}
                         className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/20 transition-all">

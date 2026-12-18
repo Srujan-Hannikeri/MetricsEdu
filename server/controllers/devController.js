@@ -5,6 +5,59 @@ const BugFeedback = require('../models/BugFeedback');
 const DeveloperKey = require('../models/DeveloperKey');
 const GeneratedId = require('../models/GeneratedId');
 const emailService = require('../services/emailService');
+const DeveloperEmailVerification = require('../models/DeveloperEmailVerification');
+
+const hashDevVerification = value => crypto.createHash('sha256').update(value).digest('hex');
+const normalizeAdminEmail = value => String(value || '').trim().toLowerCase();
+
+exports.requestAdminEmailOtp = async (req, res) => {
+  try {
+    const email = normalizeAdminEmail(req.body.email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid admin email.' });
+    }
+    if (await User.exists({ email })) return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+    const existing = await DeveloperEmailVerification.findOne({ email });
+    if (existing && Date.now() - existing.lastSentAt.getTime() < 30000) {
+      return res.status(429).json({ success: false, message: 'Wait 30 seconds before requesting another code.' });
+    }
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const record = await DeveloperEmailVerification.findOneAndUpdate({ email }, {
+      $set: { otpHash: hashDevVerification(otp), expiresAt: new Date(Date.now() + 600000), attempts: 0, lastSentAt: new Date(), verifiedAt: null, tokenHash: null }
+    }, { upsert: true, new: true });
+    try {
+      await emailService.sendPasswordResetOTP({ toEmail: email, recipientName: 'Administrator', otp, purpose: 'developer-admin' });
+    } catch (error) {
+      await DeveloperEmailVerification.deleteOne({ _id: record._id, otpHash: hashDevVerification(otp) });
+      return res.status(503).json({ success: false, message: 'Could not send the admin verification email. Check email delivery and try again.' });
+    }
+    return res.json({ success: true, message: 'Verification code sent to the admin email.' });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Could not request admin email verification.' });
+  }
+};
+
+exports.verifyAdminEmailOtp = async (req, res) => {
+  try {
+    const email = normalizeAdminEmail(req.body.email);
+    const otp = String(req.body.otp || '').trim();
+    if (!/^\d{6}$/.test(otp)) return res.status(400).json({ success: false, message: 'Enter the 6-digit verification code.' });
+    const record = await DeveloperEmailVerification.findOne({ email, expiresAt: { $gt: new Date() }, attempts: { $lt: 5 }, otpHash: { $ne: null } });
+    if (!record) return res.status(400).json({ success: false, message: 'Code expired or invalid. Request a new code.' });
+    if (record.otpHash !== hashDevVerification(otp)) {
+      await DeveloperEmailVerification.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
+      return res.status(400).json({ success: false, message: 'Incorrect verification code.' });
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    const updated = await DeveloperEmailVerification.findOneAndUpdate({ _id: record._id, otpHash: hashDevVerification(otp), attempts: { $lt: 5 }, expiresAt: { $gt: new Date() } }, {
+      $set: { otpHash: null, verifiedAt: new Date(), tokenHash: hashDevVerification(token), expiresAt: new Date(Date.now() + 600000) }
+    });
+    if (!updated) return res.status(400).json({ success: false, message: 'Code expired or already used.' });
+    return res.json({ success: true, verificationToken: token, message: 'Admin email verified.' });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Could not verify admin email.' });
+  }
+};
 
 const DEV_KEY = process.env.DEV_ACCESS_KEY || 'srujan@0513';
 const JWT_SECRET = process.env.JWT_SECRET || 'metricsedu_secret_key_2026';
@@ -387,7 +440,8 @@ exports.createInstitution = async (req, res) => {
       adminName,
       adminEmail,
       adminPassword,
-      invitationalPassword
+      invitationalPassword,
+      emailVerificationToken
     } = req.body;
 
     if (!institutionName?.trim()) {
@@ -401,6 +455,9 @@ exports.createInstitution = async (req, res) => {
     }
 
     const cleanEmail = adminEmail.trim().toLowerCase();
+    if (!emailVerificationToken) {
+      return res.status(400).json({ success: false, message: 'Verify the admin email before registering the institution.' });
+    }
     const existingEmail = await User.findOne({ email: cleanEmail });
     if (existingEmail) {
       return res.status(400).json({ success: false, message: 'An account with this email already exists.' });
@@ -441,13 +498,25 @@ exports.createInstitution = async (req, res) => {
       isActive: true
     });
 
+    const verification = await DeveloperEmailVerification.findOneAndDelete({
+      email: cleanEmail,
+      tokenHash: hashDevVerification(String(emailVerificationToken)),
+      verifiedAt: { $ne: null },
+      expiresAt: { $gt: new Date() }
+    });
+    if (!verification) {
+      return res.status(400).json({ success: false, message: 'Admin email verification expired. Verify the email again.' });
+    }
     await newAdmin.save();
     let welcomeEmailSent = true;
     try {
-      const result = await emailService.sendWelcomeEmail({
+      const result = await emailService.sendAdminInvitationEmail({
         toEmail: newAdmin.email,
         recipientName: newAdmin.name,
-        role: 'admin'
+        institutionName: newAdmin.institutionName,
+        adminId: resolvedAdminId,
+        adminPassword,
+        invitationCode: invitationalPassword.trim()
       });
       welcomeEmailSent = !result.skipped;
     } catch (error) {
@@ -457,7 +526,9 @@ exports.createInstitution = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: `Institution "${institutionName}" registered successfully with Admin ID ${resolvedAdminId}!`,
+      message: welcomeEmailSent
+        ? `Institution "${institutionName}" registered. Welcome email sent to the first administrator.`
+        : `Institution "${institutionName}" registered with Admin ID ${resolvedAdminId}, but the welcome email could not be sent.`,
       welcomeEmailSent,
       institution: {
         id: newAdmin._id,

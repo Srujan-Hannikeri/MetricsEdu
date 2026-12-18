@@ -254,10 +254,19 @@ exports.addSubjects = async (req, res) => {
         }
       }
 
+      const previousIdentity = normalizeSubject(sub.previousCode || normalized.code, sub.previousTitle || sub.title);
+      const previousDivision = String(sub.previousDivision || division || previousIdentity.division).toUpperCase();
       const exists = sem.subjects.find(s =>
+        normalizeSubject(s.code, s.title).code === previousIdentity.code &&
+        String(s.division || normalizeSubject(s.code, s.title).division).toUpperCase() === previousDivision
+      );
+      const duplicateTarget = sem.subjects.find(s => s !== exists &&
         normalizeSubject(s.code, s.title).code === normalized.code &&
         String(s.division || normalizeSubject(s.code, s.title).division).toUpperCase() === division
       );
+      if (duplicateTarget) {
+        return res.status(400).json({ success: false, message: `Subject ${normalized.code} already exists for Division ${division}.` });
+      }
       if (exists) {
         exists.code = normalized.code;
         exists.title = normalized.title;
@@ -305,17 +314,19 @@ exports.addSubjects = async (req, res) => {
 
     // Sync teacher assignment to matching Course and Timetable slots so Timetable updates immediately
     for (const sub of req.body.subjects) {
-      if (!sub.replaceTeacher && !sub.teacherId) continue;
+      if (!sub.replaceTeacher && !sub.teacherId && !sub.previousCode) continue;
       const normalized = normalizeSubject(sub.code, sub.title);
       const division = String(sub.division || normalized.division || '').trim().toUpperCase();
+      const previousIdentity = normalizeSubject(sub.previousCode || sub.code, sub.previousTitle || sub.title);
+      const previousDivision = String(sub.previousDivision || division || previousIdentity.division).trim().toUpperCase();
       const nextTeacher = sub.teacherId || null;
 
       const courseFilter = {
         createdByAdmin: adminUserId,
         institutionType: getInstitutionTypeFilter(sem.institutionType || 'institute'),
-        code: normalized.code
+        code: previousIdentity.code
       };
-      if (division) courseFilter.section = division;
+      if (previousDivision) courseFilter.section = previousDivision;
       if (sem.institutionType === 'school' && sem.standard) {
         courseFilter.standard = sem.standard;
       } else if (sem.institutionType === 'pu_college') {
@@ -328,16 +339,20 @@ exports.addSubjects = async (req, res) => {
 
       const matchingCourseIds = await Course.find(courseFilter).distinct('_id');
       if (matchingCourseIds.length > 0) {
-        await Course.updateMany(
-          { _id: { $in: matchingCourseIds } },
-          { $set: { teacher: nextTeacher } }
-        );
+        const courseUpdates = {
+          code: normalized.code,
+          title: normalized.title,
+          semesterHours: Number(sub.semesterHours) || null,
+          section: division
+        };
+        if (sub.replaceTeacher || sub.teacherId || sub.previousCode) courseUpdates.teacher = nextTeacher;
+        await Course.updateMany({ _id: { $in: matchingCourseIds } }, { $set: courseUpdates });
         const ttFilter = {
           course: { $in: matchingCourseIds },
           institutionType: getInstitutionTypeFilter(sem.institutionType || 'institute')
         };
-        if (division) ttFilter.division = division;
-        await Timetable.updateMany(ttFilter, { $set: { teacher: nextTeacher } });
+        if (previousDivision) ttFilter.division = previousDivision;
+        await Timetable.updateMany(ttFilter, { $set: { teacher: nextTeacher, division } });
       }
     }
 
