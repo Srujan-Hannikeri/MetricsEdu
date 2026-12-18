@@ -7,6 +7,7 @@ import {
   Building2, Layers, Tag, AlertTriangle, Megaphone, Award, ClipboardList
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
+import { getSubjectTeacherId } from '../utils/subjectAssignment';
 const TimetableTable          = React.lazy(() => import('./TimetableTable'));
 const FacultyTrackerPage      = React.lazy(() => import('./FacultyTrackerPage'));
 const AdminAttendanceRegister = React.lazy(() => import('./AdminAttendanceRegister'));
@@ -687,8 +688,18 @@ export default function AdminDashboard({ user }) {
     finally { setGeneratingTimetable(false); }
   };
 
+  const timetableConfig = semesterConfigs.find(config => config._id === activeSemConfig?._id) ||
+    semesterConfigs.find(config => config.isActive) || semesterConfigs[0];
+
   const handleUpdateOrAddSlot = async (slotData) => {
     if (savingTimetableChanges) return;
+    const course = courses.find(item => item._id === slotData.courseId);
+    const teacherId = getSubjectTeacherId(course, timetableConfig?.subjects || [], slotData.division || selectedTimetableDiv);
+    if (!teacherId) {
+      showBanner('Assign a teacher in timetable setup before scheduling this subject.', 'error');
+      return;
+    }
+    slotData = { ...slotData, teacherId };
     const matchingPending = pendingTimetableChanges.find(change =>
       (slotData.slotId && change.key === slotData.slotId) ||
       (slotData.slotId && change.slotId === slotData.slotId) ||
@@ -713,7 +724,6 @@ export default function AdminDashboard({ user }) {
       if (index < 0) return [...previous, stagedChange];
       return previous.map((change, i) => i === index ? stagedChange : change);
     });
-    const course = courses.find(item => item._id === slotData.courseId);
     const teacher = teachersList.find(item => item._id === slotData.teacherId);
     setTimetables(previous => {
       const index = previous.findIndex(slot => slot._id === slotData.slotId);
@@ -1720,12 +1730,12 @@ export default function AdminDashboard({ user }) {
               teachers={teachersList}
               isAdmin={true}
               semesterSubjects={(() => {
-                const subs = activeSemConfig?.subjects || [];
+                const subs = timetableConfig?.subjects || [];
                 // Attach date metadata as non-enumerable-like properties on the array
                 const arr = [...subs];
-                arr.__startDate = activeSemConfig?.startDate;
-                arr.__endDate = activeSemConfig?.endDate;
-                arr.__academicYear = activeSemConfig?.academicYear;
+                arr.__startDate = timetableConfig?.startDate;
+                arr.__endDate = timetableConfig?.endDate;
+                arr.__academicYear = timetableConfig?.academicYear;
                 return arr;
               })()}
               onUpdateSlot={handleUpdateOrAddSlot}

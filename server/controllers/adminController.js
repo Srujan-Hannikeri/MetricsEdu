@@ -337,6 +337,23 @@ async function sanitizeTimetableTeacherCollisions(tenantAdminId, instType) {
 //  TIMETABLE CRUD
 // ═══════════════════════════════════════════════════════════════════
 
+async function syncSetupTeachers(tenantAdminId, institutionType, scope = {}) {
+  const { ensureCoursesForSemester } = require('./semesterController');
+  const semesters = await Semester.find({
+    adminId: tenantAdminId,
+    institutionType: getInstitutionTypeFilter(institutionType),
+    isActive: true,
+    ...scope
+  }).sort({ createdAt: -1 });
+  const seen = new Set();
+  for (const semester of semesters) {
+    const key = JSON.stringify([semester.branch, semester.semesterNumber, semester.standard, semester.pucYear, semester.pucDept]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await ensureCoursesForSemester(semester, tenantAdminId);
+  }
+}
+
 exports.getTimetables = async (req, res) => {
   try {
     const { division, day, semester, branch, standard, institutionType, pucYear, pucDept } = req.query;
@@ -351,6 +368,21 @@ exports.getTimetables = async (req, res) => {
     if (institutionType && normalizeInstitutionType(institutionType) !== actorType) {
       return res.status(403).json({ success: false, message: 'Timetables are restricted to your institution.' });
     }
+    const setupScope = req.user.role === 'student'
+      ? (() => {
+          const { institutionType: ignored, semester: studentSemester, ...cohort } = getStudentCohortFilter(req.user);
+          return { ...cohort, ...(studentSemester ? { semesterNumber: studentSemester } : {}) };
+        })()
+      : {
+          ...(branch ? { branch } : {}),
+          ...(semester ? { semesterNumber: Number(semester) } : {}),
+          ...(standard ? { standard } : {}),
+          ...(pucYear ? { pucYear } : {}),
+          ...(pucDept ? { pucDept } : {}),
+          ...(req.user.role === 'teacher' && ['institute', 'diploma'].includes(actorType)
+            ? { branch: req.user.branch || req.user.department } : {})
+        };
+    await syncSetupTeachers(tenantAdminId, actorType, setupScope);
     const tenantCourseIds = await Course.find({ createdByAdmin: tenantAdminId }).distinct('_id');
     filter.course = { $in: tenantCourseIds };
     if (req.user.role === 'teacher') filter.teacher = req.user._id;
@@ -389,7 +421,7 @@ exports.getTimetables = async (req, res) => {
       .sort({ day: 1, timeSlot: 1 })
       .lean();
 
-    res.set('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
+    res.set('Cache-Control', 'private, no-store');
     return res.json({ success: true, slots });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -1825,17 +1857,14 @@ exports.getCourses = async (req, res) => {
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
 
-    const { ensureCoursesForSemester } = require('./semesterController');
-    const semFilter = { adminId: tenantAdminId };
-    if (branch) semFilter.branch = branch;
-    if (semester) semFilter.semesterNumber = Number(semester);
-    if (standard) semFilter.standard = standard;
-    if (pucYear) semFilter.pucYear = pucYear;
-    if (pucDept) semFilter.pucDept = pucDept;
-    const matchingSemesters = await Semester.find(semFilter);
-    for (const sem of matchingSemesters) {
-      await ensureCoursesForSemester(sem, tenantAdminId);
-    }
+    const setupScope = {
+      ...(branch ? { branch } : {}),
+      ...(semester ? { semesterNumber: Number(semester) } : {}),
+      ...(standard ? { standard } : {}),
+      ...(pucYear ? { pucYear } : {}),
+      ...(pucDept ? { pucDept } : {})
+    };
+    await syncSetupTeachers(tenantAdminId, normalizeInstitutionType(req.user.institutionType), setupScope);
 
     const filter = { createdByAdmin: tenantAdminId };
     if (branch) filter.branch = branch;
@@ -1879,6 +1908,11 @@ exports.getTeacherTimetable = async (req, res) => {
     if (!teacher) return res.status(404).json({ success: false, message: 'Teacher not found in your institution.' });
 
     const includeDepartment = req.query.includeDepartment === 'true';
+    const setupScope = ['institute', 'diploma'].includes(actorType)
+      ? { branch: teacher.branch || teacher.department }
+      : actorType === 'pu_college' ? { pucDept: teacher.pucDept || teacher.department }
+      : teacher.standard ? { standard: teacher.standard } : {};
+    await syncSetupTeachers(tenantAdminId, actorType, setupScope);
     const assignedCourseIds = await Course.find({ teacher: teacherId, createdByAdmin: tenantAdminId }).distinct('_id');
 
     const slotsPromise = Timetable.find({

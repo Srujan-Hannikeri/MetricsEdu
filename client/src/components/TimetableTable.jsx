@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Clock, Edit3, Lock, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles, ArrowLeftRight } from 'lucide-react';
 import { api } from '../services/api';
+import { getSubjectTeacherId } from '../utils/subjectAssignment';
 
 // Time parsing helpers for >= 15-minute teacher break validation
 function parseTimeToMinutes(t) {
@@ -236,13 +237,14 @@ export default function TimetableTable({
   const [modalSlot, setModalSlot] = useState('08:30-09:25');
   const [modalCourseId, setModalCourseId] = useState('');
   const getAssignedTeacherId = (courseId) => {
-    const teacher = courses.find(c => String(c._id) === String(courseId))?.teacher;
-    return String(teacher?._id || teacher || '');
+    const course = courses.find(c => String(c._id) === String(courseId));
+    return getSubjectTeacherId(course, semesterSubjects, division);
   };
   const getAssignedTeacherName = (courseId) => {
     const course = courses.find(c => String(c._id) === String(courseId));
     const id = getAssignedTeacherId(courseId);
-    return teachers.find(t => String(t._id) === id)?.name || course?.teacher?.name || 'Not assigned';
+    return teachers.find(t => String(t._id) === id)?.name ||
+      (String(course?.teacher?._id || course?.teacher || '') === id ? course?.teacher?.name : '') || 'Not assigned';
   };
   const modalTeacherId = getAssignedTeacherId(modalCourseId);
   const [modalClassroom, setModalClassroom] = useState(classroom);
@@ -1638,17 +1640,6 @@ export default function TimetableTable({
                     </p>
                   ) : null;
                 })()}
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs text-slate-300 font-bold">Assigned Teacher</label>
-                  <span className="text-[10px] text-amber-300 flex items-center gap-1"><Lock className="w-3 h-3" /> Locked</span>
-                </div>
-                <div className="w-full bg-[#040d1a] border border-[#133966] rounded-xl px-3 py-2.5 text-xs text-white font-medium">
-                  {getAssignedTeacherName(modalCourseId)}
-                </div>
-                <p className="mt-1 text-[10px] text-slate-400">Change the teacher in subject setup.</p>
               </div>
 
               {/* Classroom Allocation */}

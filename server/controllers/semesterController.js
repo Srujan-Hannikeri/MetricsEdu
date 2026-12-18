@@ -391,8 +391,10 @@ async function ensureCoursesForSemester(sem, adminUserId) {
       if (sem.semesterNumber) filter.semester = sem.semesterNumber;
     }
 
-    const exists = await Course.exists(filter);
-    if (!exists) {
+    const existing = await Course.find(filter)
+      .select('_id teacher semesterRef')
+      .lean();
+    if (!existing.length) {
       await Course.create({
         code: identity.code,
         title: identity.title,
@@ -409,6 +411,20 @@ async function ensureCoursesForSemester(sem, adminUserId) {
         createdByAdmin: adminUserId,
         teacher: sub.teacher || null
       });
+    } else {
+      // Setup owns the teacher assignment, including for older courses and slots.
+      const courseIds = existing
+        .filter(course => !course.semesterRef || String(course.semesterRef) === String(sem._id))
+        .map(course => course._id);
+      if (courseIds.length) {
+        const teacher = sub.teacher || null;
+        await Course.updateMany({ _id: { $in: courseIds }, teacher: { $ne: teacher } }, { $set: { teacher } });
+        await Timetable.updateMany({
+          course: { $in: courseIds },
+          institutionType: instFilter,
+          teacher: { $ne: teacher }
+        }, { $set: { teacher } });
+      }
     }
   }
 }
