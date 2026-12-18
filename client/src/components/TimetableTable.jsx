@@ -325,10 +325,6 @@ export default function TimetableTable({
       const sameRow = isExactSameSlot(s.timeSlot, timeSlot);
       const sameCol = sDayLow === dayLow;
 
-      if (sameRow && !sameCol) {
-        const courseName = courses.find(c => c._id === courseId)?.code || 'This subject';
-        return `❌ Row Conflict: "${courseName}" is already scheduled on ${s.day} at the same time slot (${s.timeSlot}). The same subject cannot appear twice in the same period row.`;
-      }
       if (sameCol && !sameRow) {
         const courseName = courses.find(c => c._id === courseId)?.code || 'This subject';
         return `❌ Column Conflict: "${courseName}" is already scheduled on ${day} at ${s.timeSlot}. The same subject cannot appear twice on the same day.`;
@@ -346,11 +342,7 @@ export default function TimetableTable({
       const occupiedOnDay = slots.filter(s => {
         if (excludeSlotId && s._id === excludeSlotId) return false;
         const tId = s.teacher?._id || s.teacher;
-        const labSubjects = legendSubjects.filter(subj =>
-    /\blab\b|laboratory/i.test(`${subj.title || ''} ${subj.code || ''}`)
-  );
-
-  return (s.day || '').toLowerCase() === (day || '').toLowerCase() && tId === t._id;
+        return (s.day || '').toLowerCase() === (day || '').toLowerCase() && tId === t._id;
       });
       const violation = checkTeacherBreakViolationClient(timeSlot, occupiedOnDay, t.name);
       return !violation; // null = no violation = teacher is free
