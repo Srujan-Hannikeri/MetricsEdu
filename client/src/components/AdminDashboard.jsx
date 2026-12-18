@@ -745,20 +745,23 @@ export default function AdminDashboard({ user }) {
     setTimetableNotice({ type: 'success', message: 'Subjects switched in the timetable. Press Save to apply.' });
   };
 
-  const handleStageDeleteSlot = slot => {
-    const pending = pendingTimetableChanges.find(change => change.slotId === slot._id || change.key === slot._id);
-    if (pending?.swapGroup) {
-      showBanner('Save the pending switch before deleting this slot.', 'error');
+  const handleStageDeleteSlot = block => {
+    const slotsToDelete = Array.isArray(block) ? block : [block];
+    const ids = new Set(slotsToDelete.map(slot => slot._id));
+    const pending = pendingTimetableChanges.filter(change => ids.has(change.slotId) || ids.has(change.key));
+    if (pending.some(change => change.swapGroup)) {
+      const message = 'Save the pending switch before deleting these slots.';
+      setTimetableNotice({ type: 'error', message });
+      showBanner(message, 'error');
       return;
     }
-    if (pending?.isNew) {
-      setPendingTimetableChanges(previous => previous.filter(change => change.key !== pending.key));
-    } else {
-      const deletion = { key: slot._id, slotId: slot._id, deleteSlot: true, day: slot.day, timeSlot: slot.timeSlot, division: slot.division };
-      setPendingTimetableChanges(previous => [...previous.filter(change => change.key !== slot._id && change.slotId !== slot._id), deletion]);
-    }
-    setTimetables(previous => previous.filter(item => item._id !== slot._id));
-    showBanner(pending?.isNew ? 'Unsaved slot removed.' : 'Slot marked for deletion. Press Save to apply.');
+    const deletions = slotsToDelete.filter(slot => !pending.some(change => change.isNew && (change.key === slot._id || change.slotId === slot._id)))
+      .map(slot => ({ key: slot._id, slotId: slot._id, deleteSlot: true, day: slot.day, timeSlot: slot.timeSlot, division: slot.division }));
+    setPendingTimetableChanges(previous => [...previous.filter(change => !ids.has(change.key) && !ids.has(change.slotId)), ...deletions]);
+    setTimetables(previous => previous.filter(item => !ids.has(item._id)));
+    const message = deletions.length ? 'Slot marked for deletion. Press Save to apply.' : 'Unsaved slot removed.';
+    setTimetableNotice({ type: 'success', message });
+    showBanner(message);
   };
 
   const handleSaveTimetableChanges = async () => {
@@ -1737,7 +1740,7 @@ export default function AdminDashboard({ user }) {
               <div className="w-8 h-8 border-2 border-[#00C49F] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
               Loading timetable...
             </div>
-          ) : timetables.length === 0 ? (
+          ) : timetables.length === 0 && pendingTimetableChanges.length === 0 ? (
             <div className="py-16 text-center space-y-3 bg-[#040d1a] rounded-2xl border border-[#133966]">
               <Calendar className="w-10 h-10 text-slate-600 mx-auto" />
               <div className="text-sm font-bold text-slate-300">No timetable found</div>

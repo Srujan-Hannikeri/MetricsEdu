@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Clock, Edit3, Lock, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles } from 'lucide-react';
+import { Calendar, Clock, Edit3, Lock, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles, ArrowLeftRight } from 'lucide-react';
 import { api } from '../services/api';
 
 // Time parsing helpers for >= 15-minute teacher break validation
@@ -124,6 +124,7 @@ export default function TimetableTable({
   const [modalError, setModalError] = useState('');
   const [dragOverCell, setDragOverCell] = useState(null);
   const [switchCandidates, setSwitchCandidates] = useState(null);
+  const [slotDialog, setSlotDialog] = useState(null);
   const [configuredSemester, setConfiguredSemester] = useState(null);
   const [semesterDatesLoading, setSemesterDatesLoading] = useState(false);
   const [semesterDatesError, setSemesterDatesError] = useState('');
@@ -328,13 +329,13 @@ export default function TimetableTable({
   const confirmSlotSwitch = (source, target) => {
     if (String(source.course?._id || source.course || '') === String(target.course?._id || target.course || '') &&
         String(source.teacher?._id || source.teacher || '') === String(target.teacher?._id || target.teacher || '')) {
-      window.alert('Both classes already have the same subject and teacher.');
+      setSlotDialog({ type: 'notice', message: 'Both classes already have the same subject and teacher.' });
       return;
     }
     const first = getContinuationBlock(source);
     const second = getContinuationBlock(target);
     if (first.some(slot => second.some(other => other._id === slot._id))) {
-      window.alert('These slots are part of the same subject continuation.');
+      setSlotDialog({ type: 'notice', message: 'These slots are part of the same subject continuation.' });
       return;
     }
     const minutes = block => block.reduce((total, slot) => {
@@ -344,11 +345,17 @@ export default function TimetableTable({
     const durationWarning = minutes(first) !== minutes(second)
       ? `\n\nThese blocks are ${minutes(first)} and ${minutes(second)} minutes long. Switching changes the time allocated to each subject.`
       : '';
-    const sourceName = source.course?.title || source.course?.code || 'the dragged subject';
-    const targetName = target.course?.title || target.course?.code || 'the existing subject';
-    if (window.confirm(`Switch ${sourceName} (${source.day}, ${source.timeSlot}) with ${targetName} (${target.day}, ${target.timeSlot})?${durationWarning}`)) {
-      onSwapSlots?.(first, second);
+    setSlotDialog({ type: 'switch', first, second, durationWarning });
+  };
+
+  const chooseSlotToSwitch = source => {
+    const sourceIds = new Set(getContinuationBlock(source).map(slot => slot._id));
+    const blocks = [];
+    for (const slot of slots) {
+      if (sourceIds.has(slot._id) || blocks.some(block => block.some(item => item._id === slot._id))) continue;
+      blocks.push(getContinuationBlock(slot));
     }
+    setSlotDialog({ type: 'choose', source, blocks });
   };
 
   // Helper to get course display name — uses admin-added subject title if available, else course code
@@ -527,10 +534,11 @@ export default function TimetableTable({
         return;
       }
       if (String(targetExisting.course?._id || targetExisting.course || '') === String(resolvedCourseId)) {
-        window.alert('This subject is already in this slot.');
+        setSlotDialog({ type: 'notice', message: 'This subject is already in this slot.' });
         return;
       }
-      if (!window.confirm(`Replace ${targetExisting.course?.title || 'the existing subject'} with ${matchedCourse.title || matchedCourse.code}?`)) return;
+      setSlotDialog({ type: 'replace', target: targetExisting, course: matchedCourse, payload, day: fullDay, timeRange });
+      return;
     }
     const freeTeachers = getFreeTeachersForSlot(fullDay, timeRange, targetExisting?._id, resolvedCourseId);
     const adjacentSameSubjectSlot = resolvedCourseId && slots.find(s =>
@@ -1300,11 +1308,15 @@ export default function TimetableTable({
                           )}
 
                           {isAdmin && slot && (
-                            <div className="absolute top-1 right-1 flex gap-1 print:hidden">
+                            <div className="absolute top-1 right-1 flex gap-1 print:hidden" draggable={false} onDragStart={e => e.preventDefault()}>
                               <button type="button" title="Edit slot" aria-label="Edit slot" onClick={e => { e.stopPropagation(); handleCellClick(d, row.time); }} className="text-slate-500 hover:text-amber-700"><Edit3 className="w-3 h-3" /></button>
+                              <button type="button" title="Switch subject" aria-label="Switch subject" onClick={e => {
+                                e.stopPropagation();
+                                chooseSlotToSwitch(slot);
+                              }} className="text-blue-600 hover:text-blue-800"><ArrowLeftRight className="w-3 h-3" /></button>
                               <button type="button" title="Delete slot" aria-label="Delete slot" onClick={e => {
                                 e.stopPropagation();
-                                if (window.confirm(`Delete ${slot.course?.title || slot.course?.code || 'this subject'} from ${slot.day}, ${slot.timeSlot}?`)) onDeleteSlot?.(slot);
+                                setSlotDialog({ type: 'delete', block: getContinuationBlock(slot) });
                               }} className="text-red-600 hover:text-red-800"><Trash2 className="w-3 h-3" /></button>
                             </div>
                           )}
@@ -1549,6 +1561,47 @@ export default function TimetableTable({
       </div>
 
       {/* Admin Slot Edit Modal with Proper Conflict & 15-min Break Validation */}
+      {slotDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 print:hidden" role="dialog" aria-modal="true" aria-label="Timetable slot action">
+          <div className="w-full max-w-md rounded-2xl border border-[#133966] bg-[#071b34] p-5 shadow-xl">
+            <h3 className="text-base font-bold text-white">{slotDialog.type === 'choose' || slotDialog.type === 'switch' ? 'Switch subjects' : slotDialog.type === 'delete' ? 'Delete subject slot' : slotDialog.type === 'replace' ? 'Replace subject' : 'Timetable notice'}</h3>
+            {slotDialog.type === 'choose' && <>
+              <p className="mt-2 text-xs text-slate-300">Choose a class to switch with {slotDialog.source.course?.title || 'this subject'}.</p>
+              <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
+                {slotDialog.blocks.length ? slotDialog.blocks.map(block => <button key={block[0]._id} type="button" onClick={() => confirmSlotSwitch(slotDialog.source, block[0])}
+                  className="block w-full rounded-lg border border-[#133966] px-3 py-2 text-left text-xs text-white hover:border-[#00a896]">
+                  {block[0].course?.title || block[0].course?.code || 'Subject'} · {block[0].day} · {block[0].timeSlot}
+                </button>) : <p className="text-xs text-slate-400">No other classes are available to switch.</p>}
+              </div>
+            </>}
+            {slotDialog.type === 'switch' && <p className="mt-2 whitespace-pre-line text-xs text-slate-300">
+              Switch {slotDialog.first[0].course?.title || 'the first subject'} ({slotDialog.first[0].day}, {slotDialog.first[0].timeSlot}) with {slotDialog.second[0].course?.title || 'the second subject'} ({slotDialog.second[0].day}, {slotDialog.second[0].timeSlot})?{slotDialog.durationWarning}
+            </p>}
+            {slotDialog.type === 'delete' && <p className="mt-2 text-xs text-slate-300">Delete {slotDialog.block[0].course?.title || 'this subject'} on {slotDialog.block[0].day} at {slotDialog.block[0].timeSlot}{slotDialog.block.length > 1 ? ` and its ${slotDialog.block.length - 1} continuation period(s)` : ''}? Press Save on the timetable to apply.</p>}
+            {slotDialog.type === 'replace' && <p className="mt-2 text-xs text-slate-300">Replace {slotDialog.target.course?.title || 'this subject'} with {slotDialog.course.title || slotDialog.course.code}?</p>}
+            {slotDialog.type === 'notice' && <p className="mt-2 text-xs text-slate-300">{slotDialog.message}</p>}
+            <div className="mt-4 flex justify-end gap-3">
+              <button type="button" onClick={() => setSlotDialog(null)} className="rounded-lg border border-[#133966] px-3 py-2 text-xs text-slate-300">{['choose', 'notice'].includes(slotDialog.type) ? 'Close' : 'Cancel'}</button>
+              {['switch', 'delete', 'replace'].includes(slotDialog.type) && <button type="button" className={`rounded-lg px-3 py-2 text-xs font-bold ${slotDialog.type === 'delete' ? 'bg-red-600 text-white' : 'bg-[#00a896] text-[#040d1a]'}`} onClick={() => {
+                if (slotDialog.type === 'switch') onSwapSlots?.(slotDialog.first, slotDialog.second);
+                if (slotDialog.type === 'delete') onDeleteSlot?.(slotDialog.block);
+                if (slotDialog.type === 'replace') {
+                  const { target, course, payload, day } = slotDialog;
+                  setEditingSlot(target);
+                  setModalDay(day);
+                  setModalSlot(target.timeSlot);
+                  setModalClassroom(target.classroom || classroom);
+                  setModalCourseId(course._id);
+                  setModalTeacherId(payload.teacherId || course.teacher?._id || course.teacher || '');
+                  setModalError('');
+                }
+                setSlotDialog(null);
+              }}>{slotDialog.type === 'switch' ? 'Switch' : slotDialog.type === 'delete' ? 'Delete' : 'Continue'}</button>}
+            </div>
+          </div>
+        </div>
+      )}
+
       {switchCandidates && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 print:hidden" role="dialog" aria-modal="true" aria-label="Choose a class to switch">
           <div className="w-full max-w-md rounded-2xl border border-[#133966] bg-[#071b34] p-5 shadow-xl">
