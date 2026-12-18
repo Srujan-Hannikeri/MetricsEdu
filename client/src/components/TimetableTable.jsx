@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Clock, Edit3, Lock, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles, ArrowLeftRight } from 'lucide-react';
+import { Calendar, Clock, Edit3, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles, ArrowLeftRight } from 'lucide-react';
 import { api } from '../services/api';
 import { getSubjectTeacherId } from '../utils/subjectAssignment';
 
@@ -239,12 +239,6 @@ export default function TimetableTable({
   const getAssignedTeacherId = (courseId) => {
     const course = courses.find(c => String(c._id) === String(courseId));
     return getSubjectTeacherId(course, semesterSubjects, division);
-  };
-  const getAssignedTeacherName = (courseId) => {
-    const course = courses.find(c => String(c._id) === String(courseId));
-    const id = getAssignedTeacherId(courseId);
-    return teachers.find(t => String(t._id) === id)?.name ||
-      (String(course?.teacher?._id || course?.teacher || '') === id ? course?.teacher?.name : '') || 'Not assigned';
   };
   const modalTeacherId = getAssignedTeacherId(modalCourseId);
   const [modalClassroom, setModalClassroom] = useState(classroom);
@@ -892,6 +886,17 @@ export default function TimetableTable({
       return normalizedCode?.toUpperCase() === code?.toUpperCase();
     });
 
+  const getLegendTeacherName = (subject) => {
+    if (subject.defaultTeacher) return subject.defaultTeacher;
+    const course = getCourseForCode(subject.code);
+    const scheduledSlot = slots.find(slot =>
+      String(slot.course?._id || slot.course || '') === String(course?._id || '') ||
+      (slot.course?.code && String(slot.course.code).toUpperCase() === String(subject.displayCode || subject.code).toUpperCase())
+    );
+    const teacher = scheduledSlot?.teacher || scheduledSlot?.course?.teacher || course?.teacher;
+    return teacher?.name || teachers.find(item => String(item._id) === String(teacher?._id || teacher || ''))?.name || 'Not assigned';
+  };
+
   // Teachers may handle multiple subjects as long as their class times do not overlap
   const getAvailableTeachersForSubject = () => teachers;
 
@@ -1345,12 +1350,8 @@ export default function TimetableTable({
 
             const renderFacultyCell = (subj) => {
               if (!subj) return <span>—</span>;
-              const course = getCourseForCode(subj.code);
               return (
-                <span className="flex items-center gap-1 text-[10px] font-bold uppercase">
-                  <Lock className="w-3 h-3 shrink-0" />
-                  {getAssignedTeacherName(course?._id)}
-                </span>
+                <span className="text-[10px] font-bold uppercase">{getLegendTeacherName(subj)}</span>
               );
             };
 
@@ -1433,7 +1434,7 @@ export default function TimetableTable({
               const course = getCourseForCode(lab.code);
               const batchValue = saved.batch ?? `${division}1 / ${division}2 / ${division}3`;
               const labNumberValue = saved.labNumber ?? `Lab-${idx + 1}`;
-              const teacherNamesDisplay = getAssignedTeacherName(course?._id);
+              const teacherNamesDisplay = getLegendTeacherName(lab);
 
               return (
                 <div
@@ -1468,9 +1469,7 @@ export default function TimetableTable({
                     <span className={isAdmin ? 'hidden print:inline' : ''}>{labNumberValue}</span>
                   </div>
                   <div className="col-span-5 font-bold pl-2">
-                    <span className="flex items-center gap-1 text-[10px] uppercase">
-                      <Lock className="w-3 h-3" /> {teacherNamesDisplay}
-                    </span>
+                    <span className="text-[10px] uppercase">{teacherNamesDisplay}</span>
                   </div>
                 </div>
               );
