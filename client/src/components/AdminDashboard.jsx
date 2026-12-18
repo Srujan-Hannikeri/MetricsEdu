@@ -745,6 +745,15 @@ export default function AdminDashboard({ user }) {
     setTimetableNotice({ type: 'success', message: 'Subjects switched in the timetable. Press Save to apply.' });
   };
 
+  const handleMoveTimetableSlots = moves => {
+    if (pendingTimetableChanges.some(change => moves.some(move => move.slotId === change.slotId || move.slotId === change.key) && (change.swapGroup || change.deleteSlot))) {
+      setTimetableNotice({ type: 'error', message: 'Save the pending switch or deletion before moving these slots.' });
+      return;
+    }
+    moves.forEach(move => handleUpdateOrAddSlot(move));
+    setTimetableNotice({ type: 'success', message: 'Class moved in the timetable. Press Save to apply.' });
+  };
+
   const handleStageDeleteSlot = block => {
     const slotsToDelete = Array.isArray(block) ? block : [block];
     const ids = new Set(slotsToDelete.map(slot => slot._id));
@@ -1781,6 +1790,7 @@ export default function AdminDashboard({ user }) {
               })()}
               onUpdateSlot={handleUpdateOrAddSlot}
               onSwapSlots={handleSwapTimetableSlots}
+              onMoveSlots={handleMoveTimetableSlots}
               onDeleteSlot={handleStageDeleteSlot}
               onAssignCourseTeacher={async (courseId, teacherId) => {
                 try {

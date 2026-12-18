@@ -113,6 +113,7 @@ export default function TimetableTable({
   semesterSubjects = [],   // subjects from Semester model (admin-added)
   onUpdateSlot,
   onSwapSlots,
+  onMoveSlots,
   onDeleteSlot,
   onUpdateHeader,
   onAssignCourseTeacher
@@ -355,7 +356,42 @@ export default function TimetableTable({
       if (sourceIds.has(slot._id) || blocks.some(block => block.some(item => item._id === slot._id))) continue;
       blocks.push(getContinuationBlock(slot));
     }
-    setSlotDialog({ type: 'choose', source, blocks });
+    const emptyPeriods = [];
+    for (const day of days) {
+      for (const row of periodRows.filter(item => item.type === 'period')) {
+        if (!findSlot(day, row.time)) emptyPeriods.push({ day, timeSlot: row.time });
+      }
+    }
+    setSlotDialog({ type: 'choose', source, blocks, emptyPeriods });
+  };
+
+  const prepareSlotMove = (source, dayAbbr, timeSlot) => {
+    const block = getContinuationBlock(source);
+    const fullDay = dayAbbrMap[dayAbbr];
+    const startIndex = periodRows.findIndex(row => row.type === 'period' && isExactSameSlot(row.time, timeSlot));
+    const rows = periodRows.slice(startIndex, startIndex + block.length);
+    const sourceIds = new Set(block.map(slot => slot._id));
+    if (startIndex < 0 || rows.length !== block.length || rows.some(row => row.type !== 'period') ||
+        rows.some(row => { const existing = findSlot(dayAbbr, row.time); return existing && !sourceIds.has(existing._id); })) {
+      setSlotDialog({ type: 'notice', message: 'There is not enough consecutive empty periods for this class. Choose another destination.' });
+      return;
+    }
+    const moves = block.map((slot, index) => ({ slotId: slot._id, isNew: false, day: fullDay, timeSlot: rows[index].time,
+      courseId: slot.course?._id || slot.course, teacherId: slot.teacher?._id || slot.teacher,
+      classroom: slot.classroom || classroom, division, semester }));
+    const remaining = slots.filter(slot => !sourceIds.has(slot._id) && slot.day === fullDay);
+    const proposed = moves.map(move => ({ ...move, course: move.courseId, teacher: move.teacherId }));
+    for (let index = 0; index < moves.length; index++) {
+      const move = moves[index];
+      if (remaining.some(slot => String(slot.division || '').toUpperCase() === String(division).toUpperCase() && isOverlappingSlot(slot.timeSlot, move.timeSlot))) {
+        setSlotDialog({ type: 'notice', message: 'The destination overlaps another class. Choose an empty period.' }); return;
+      }
+      const teacherSlots = [...remaining, ...proposed.filter((_, otherIndex) => otherIndex !== index)]
+        .filter(slot => String(slot.teacher?._id || slot.teacher || '') === String(move.teacherId));
+      const error = checkTeacherBreakViolationClient(move.timeSlot, teacherSlots, 'The assigned teacher', { courseId: move.courseId, division });
+      if (error) { setSlotDialog({ type: 'notice', message: error }); return; }
+    }
+    setSlotDialog({ type: 'move', moves, source, day: fullDay, timeSlot });
   };
 
   // Helper to get course display name — uses admin-added subject title if available, else course code
@@ -512,11 +548,25 @@ export default function TimetableTable({
       confirmSlotSwitch(source, targetExisting);
       return;
     }
+    if (payload.type === 'slot' && payload.slotId && !targetExisting) {
+      const source = slots.find(slot => slot._id === payload.slotId);
+      if (source) prepareSlotMove(source, dayAbbr, timeRange);
+      return;
+    }
     const matchedCourse =
       (payload.courseId && coursesForDivision.find(c => c._id === payload.courseId)) ||
       (payload.code && getCourseForCode(payload.code)) ||
       null;
     const resolvedCourseId = matchedCourse?._id || '';
+    if (payload.type === 'subject' && !targetExisting && resolvedCourseId) {
+      const blocks = [];
+      for (const slot of slots.filter(item => String(item.course?._id || item.course || '') === String(resolvedCourseId) &&
+        String(item.division || '').toUpperCase() === String(division || '').toUpperCase())) {
+        if (!blocks.some(block => block.some(item => item._id === slot._id))) blocks.push(getContinuationBlock(slot));
+      }
+      if (blocks.length === 1) { prepareSlotMove(blocks[0][0], dayAbbr, timeRange); return; }
+      if (blocks.length > 1) { setSlotDialog({ type: 'chooseMove', blocks, day: dayAbbr, timeSlot: timeRange }); return; }
+    }
     if (payload.type === 'subject' && targetExisting && resolvedCourseId) {
       const otherOccurrences = slots.filter(slot => slot._id !== targetExisting._id &&
         String(slot.course?._id || slot.course || '') === String(resolvedCourseId) &&
@@ -1564,9 +1614,24 @@ export default function TimetableTable({
       {slotDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 print:hidden" role="dialog" aria-modal="true" aria-label="Timetable slot action">
           <div className="w-full max-w-md rounded-2xl border border-[#133966] bg-[#071b34] p-5 shadow-xl">
-            <h3 className="text-base font-bold text-white">{slotDialog.type === 'choose' || slotDialog.type === 'switch' ? 'Switch subjects' : slotDialog.type === 'delete' ? 'Delete subject slot' : slotDialog.type === 'replace' ? 'Replace subject' : 'Timetable notice'}</h3>
+            <h3 className="text-base font-bold text-white">{slotDialog.type === 'choose' || slotDialog.type === 'switch' ? 'Switch subjects' : slotDialog.type === 'chooseMove' || slotDialog.type === 'move' ? 'Move subject' : slotDialog.type === 'delete' ? 'Delete subject slot' : slotDialog.type === 'replace' ? 'Replace subject' : 'Timetable notice'}</h3>
+            {slotDialog.type === 'chooseMove' && <>
+              <p className="mt-2 text-xs text-slate-300">Choose which scheduled class to move to {dayAbbrMap[slotDialog.day]}, {slotDialog.timeSlot}.</p>
+              <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
+                {slotDialog.blocks.map(block => <button key={block[0]._id} type="button" onClick={() => prepareSlotMove(block[0], slotDialog.day, slotDialog.timeSlot)}
+                  className="block w-full rounded-lg border border-[#133966] px-3 py-2 text-left text-xs text-white hover:border-[#00a896]">{block[0].day} · {block[0].timeSlot}</button>)}
+              </div>
+            </>}
             {slotDialog.type === 'choose' && <>
-              <p className="mt-2 text-xs text-slate-300">Choose a class to switch with {slotDialog.source.course?.title || 'this subject'}.</p>
+              <p className="mt-2 text-xs text-slate-300">Move {slotDialog.source.course?.title || 'this subject'} to an empty period or switch with another class.</p>
+              <label className="mt-3 block text-xs font-bold text-slate-300">Move to empty period
+                <select defaultValue="" onChange={e => { const destination = slotDialog.emptyPeriods[Number(e.target.value)]; if (destination) prepareSlotMove(slotDialog.source, destination.day, destination.timeSlot); }}
+                  className="mt-1 w-full rounded-lg border border-[#133966] bg-[#040d1a] px-3 py-2 text-xs text-white">
+                  <option value="" disabled>Select a day and period</option>
+                  {slotDialog.emptyPeriods.map((period, index) => <option key={`${period.day}-${period.timeSlot}`} value={index}>{period.day} · {period.timeSlot}</option>)}
+                </select>
+              </label>
+              <p className="mt-3 text-xs font-bold text-slate-300">Switch with an occupied class</p>
               <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
                 {slotDialog.blocks.length ? slotDialog.blocks.map(block => <button key={block[0]._id} type="button" onClick={() => confirmSlotSwitch(slotDialog.source, block[0])}
                   className="block w-full rounded-lg border border-[#133966] px-3 py-2 text-left text-xs text-white hover:border-[#00a896]">
@@ -1577,13 +1642,15 @@ export default function TimetableTable({
             {slotDialog.type === 'switch' && <p className="mt-2 whitespace-pre-line text-xs text-slate-300">
               Switch {slotDialog.first[0].course?.title || 'the first subject'} ({slotDialog.first[0].day}, {slotDialog.first[0].timeSlot}) with {slotDialog.second[0].course?.title || 'the second subject'} ({slotDialog.second[0].day}, {slotDialog.second[0].timeSlot})?{slotDialog.durationWarning}
             </p>}
+            {slotDialog.type === 'move' && <p className="mt-2 text-xs text-slate-300">Move {slotDialog.source.course?.title || 'this subject'} from {slotDialog.source.day}, {slotDialog.source.timeSlot} to {slotDialog.day}, {slotDialog.timeSlot}? Press Save on the timetable to apply.</p>}
             {slotDialog.type === 'delete' && <p className="mt-2 text-xs text-slate-300">Delete {slotDialog.block[0].course?.title || 'this subject'} on {slotDialog.block[0].day} at {slotDialog.block[0].timeSlot}{slotDialog.block.length > 1 ? ` and its ${slotDialog.block.length - 1} continuation period(s)` : ''}? Press Save on the timetable to apply.</p>}
             {slotDialog.type === 'replace' && <p className="mt-2 text-xs text-slate-300">Replace {slotDialog.target.course?.title || 'this subject'} with {slotDialog.course.title || slotDialog.course.code}?</p>}
             {slotDialog.type === 'notice' && <p className="mt-2 text-xs text-slate-300">{slotDialog.message}</p>}
             <div className="mt-4 flex justify-end gap-3">
-              <button type="button" onClick={() => setSlotDialog(null)} className="rounded-lg border border-[#133966] px-3 py-2 text-xs text-slate-300">{['choose', 'notice'].includes(slotDialog.type) ? 'Close' : 'Cancel'}</button>
-              {['switch', 'delete', 'replace'].includes(slotDialog.type) && <button type="button" className={`rounded-lg px-3 py-2 text-xs font-bold ${slotDialog.type === 'delete' ? 'bg-red-600 text-white' : 'bg-[#00a896] text-[#040d1a]'}`} onClick={() => {
+              <button type="button" onClick={() => setSlotDialog(null)} className="rounded-lg border border-[#133966] px-3 py-2 text-xs text-slate-300">{['choose', 'chooseMove', 'notice'].includes(slotDialog.type) ? 'Close' : 'Cancel'}</button>
+              {['switch', 'move', 'delete', 'replace'].includes(slotDialog.type) && <button type="button" className={`rounded-lg px-3 py-2 text-xs font-bold ${slotDialog.type === 'delete' ? 'bg-red-600 text-white' : 'bg-[#00a896] text-[#040d1a]'}`} onClick={() => {
                 if (slotDialog.type === 'switch') onSwapSlots?.(slotDialog.first, slotDialog.second);
+                if (slotDialog.type === 'move') onMoveSlots?.(slotDialog.moves);
                 if (slotDialog.type === 'delete') onDeleteSlot?.(slotDialog.block);
                 if (slotDialog.type === 'replace') {
                   const { target, course, payload, day } = slotDialog;
@@ -1596,7 +1663,7 @@ export default function TimetableTable({
                   setModalError('');
                 }
                 setSlotDialog(null);
-              }}>{slotDialog.type === 'switch' ? 'Switch' : slotDialog.type === 'delete' ? 'Delete' : 'Continue'}</button>}
+              }}>{slotDialog.type === 'switch' ? 'Switch' : slotDialog.type === 'move' ? 'Move' : slotDialog.type === 'delete' ? 'Delete' : 'Continue'}</button>}
             </div>
           </div>
         </div>
