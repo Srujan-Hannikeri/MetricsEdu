@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CalendarDays, ChevronLeft, ChevronRight, Megaphone, BookOpen, FileText, Trash2, Upload, Plus, RefreshCw, Download, Check, Award, CheckCircle2, XCircle, Users, X, Clock } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Megaphone, BookOpen, FileText, Trash2, Upload, Plus, RefreshCw, Download, Check, Award, CheckCircle2, XCircle, Users, X, Clock } from 'lucide-react';
 import { api } from '../services/api';
 
 const dateValue = (date) => {
@@ -103,6 +103,26 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     if (adminCohort.pucYear) return [`pucYear:${adminCohort.pucYear}`];
     return [];
   });
+  const [examDropdownOpen, setExamDropdownOpen] = useState(false);
+  const examDropdownRef = useRef(null);
+
+  useEffect(() => {
+    if (!examDropdownOpen) return;
+    const handleOutsideClick = (e) => {
+      if (examDropdownRef.current && !examDropdownRef.current.contains(e.target)) {
+        setExamDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setExamDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [examDropdownOpen]);
   const [selectedSubjectId, setSelectedSubjectId] = useState('all');
   const [postForm, setPostForm] = useState({
     type: 'announcement', title: '', body: '', courseId: '',
@@ -713,30 +733,74 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
               </select>
             </label>
             {eventForm.category === 'exam' ? (
-              <fieldset className="rounded-xl border border-[#133966] bg-[#071b34] p-3 sm:col-span-2 lg:col-span-2">
-                <legend className="px-1 text-[10px] font-bold text-slate-300">Select all semesters / classes with this exam</legend>
-                <div className="mt-1 grid max-h-32 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-                  {eventCohortOptions.map(option => {
-                    const checked = examTargets.includes(option.value);
-                    return (
-                      <label key={option.value} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-[10px] font-semibold transition-colors ${checked ? 'border-[#00C49F]/60 bg-[#00a896]/15 text-[#9df5e7]' : 'border-[#133966] bg-[#040d1a] text-slate-300 hover:border-[#00a896]/50'}`}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => setExamTargets(previous => checked
-                            ? previous.filter(target => target !== option.value)
-                            : [...previous, option.value])}
-                          className="sr-only"
-                        />
-                        <span className={`flex h-4 w-4 items-center justify-center rounded border ${checked ? 'border-[#00C49F] bg-[#00C49F] text-[#040d1a]' : 'border-slate-500'}`}>
-                          {checked && <Check className="h-3 w-3" />}
-                        </span>
-                        {option.label}
-                      </label>
-                    );
-                  })}
-                </div>
-              </fieldset>
+              <div ref={examDropdownRef} className="relative flex flex-col gap-1 text-[10px] font-bold text-slate-300">
+                <span>Semesters / classes</span>
+                <button
+                  type="button"
+                  onClick={() => setExamDropdownOpen(open => !open)}
+                  aria-expanded={examDropdownOpen}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-left text-xs font-normal text-white hover:border-[#00a896]/60 focus:border-[#00C49F] focus:outline-none"
+                >
+                  <span className={`truncate ${examTargets.length === 0 ? 'text-slate-400' : 'text-white'}`}>
+                    {examTargets.length === 0
+                      ? 'Select semesters / classes'
+                      : examTargets.length === eventCohortOptions.length
+                        ? `All (${examTargets.length}) selected`
+                        : examTargets.length === 1
+                          ? (eventCohortOptions.find(o => o.value === examTargets[0])?.label || '1 selected')
+                          : `${examTargets.length} selected`}
+                  </span>
+                  <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${examDropdownOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {examDropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 rounded-xl border border-[#133966] bg-[#071b34] p-2 shadow-2xl">
+                    <div className="mb-1.5 flex items-center justify-between border-b border-[#133966] px-1 pb-1.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setExamTargets(eventCohortOptions.map(o => o.value))}
+                        className="font-bold text-[#00C49F] hover:underline"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExamTargets([])}
+                        className="font-semibold text-slate-400 hover:text-white"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                      {eventCohortOptions.map(option => {
+                        const checked = examTargets.includes(option.value);
+                        return (
+                          <label
+                            key={option.value}
+                            className={`flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+                              checked ? 'bg-[#00a896]/15 text-[#9df5e7]' : 'text-slate-300 hover:bg-[#0b2444]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => setExamTargets(previous => checked
+                                ? previous.filter(target => target !== option.value)
+                                : [...previous, option.value])}
+                              className="sr-only"
+                            />
+                            <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                              checked ? 'border-[#00C49F] bg-[#00C49F] text-[#040d1a]' : 'border-slate-500'
+                            }`}>
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                            <span className="truncate">{option.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             ) : (
               <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-300">
                 Schedule for
