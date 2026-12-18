@@ -696,6 +696,51 @@ exports.updateTimetableEntry = async (req, res) => {
   }
 };
 
+exports.swapTimetableSlots = async (req, res) => {
+  const session = await Timetable.startSession();
+  try {
+    const { firstId, secondId } = req.body;
+    const tenantAdminId = getTenantAdminId(req.user);
+    if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
+    if (!firstId || !secondId || firstId === secondId || !/^[a-f\d]{24}$/i.test(firstId) || !/^[a-f\d]{24}$/i.test(secondId)) {
+      return res.status(400).json({ success: false, message: 'Select two different saved slots.' });
+    }
+    await session.withTransaction(async () => {
+      const courseIds = await Course.find({ createdByAdmin: tenantAdminId }).distinct('_id').session(session);
+      const filter = { course: { $in: courseIds }, institutionType: getInstitutionTypeFilter(normalizeInstitutionType(req.user.institutionType || 'institute')) };
+      const pair = await Timetable.find({ ...filter, _id: { $in: [firstId, secondId] } }).session(session).lean();
+      const first = pair.find(slot => String(slot._id) === firstId);
+      const second = pair.find(slot => String(slot._id) === secondId);
+      const fail = message => { const error = new Error(message); error.status = 400; throw error; };
+      if (!first || !second) fail('One of the slots no longer exists. Reload the timetable.');
+      if (['division', 'semester', 'branch', 'standard', 'pucYear', 'pucDept'].some(field => String(first[field] ?? '') !== String(second[field] ?? ''))) {
+        fail('Switch slots within the same division and cohort.');
+      }
+      const proposed = [
+        { ...first, course: second.course, teacher: second.teacher },
+        { ...second, course: first.course, teacher: first.teacher }
+      ];
+      const otherSlots = await Timetable.find({ ...filter, day: { $in: [first.day, second.day] }, _id: { $nin: [firstId, secondId] } })
+        .populate('course', '_id').session(session).lean();
+      for (let index = 0; index < proposed.length; index++) {
+        const slot = proposed[index];
+        const remaining = [...otherSlots, proposed[1 - index]];
+        const teacherSlots = remaining.filter(item => item.day === slot.day && String(item.teacher) === String(slot.teacher));
+        const violation = checkTeacherBreakViolation(slot.timeSlot, teacherSlots, 'The assigned teacher', { courseId: slot.course, division: slot.division });
+        if (violation) fail(violation);
+        const adjacent = getAdjacentContinuation(remaining.filter(item => item.day === slot.day), slot.course, slot.division, slot.timeSlot);
+        if (adjacent && String(adjacent.teacher) !== String(slot.teacher)) fail('A continuation must keep the same teacher.');
+      }
+      await Timetable.bulkWrite(proposed.map(slot => ({ updateOne: { filter: { _id: slot._id }, update: { $set: { course: slot.course, teacher: slot.teacher } } } })), { session });
+    });
+    return res.json({ success: true, message: 'Timetable subjects switched.' });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Could not switch slots. Please try again.' });
+  } finally {
+    await session.endSession();
+  }
+};
+
 exports.deleteTimetableEntry = async (req, res) => {
   try {
     const tenantAdminId = getTenantAdminId(req.user);

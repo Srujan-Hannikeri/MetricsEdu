@@ -674,6 +674,10 @@ export default function AdminDashboard({ user }) {
       (slotData.slotId && change.slotId === slotData.slotId) ||
       (slotData.isNew && change.isNew && change.day === slotData.day && change.timeSlot === slotData.timeSlot)
     );
+    if (matchingPending?.swapGroup || matchingPending?.deleteSlot) {
+      showBanner('Save the pending switch or deletion before editing this slot.', 'error');
+      return;
+    }
     const key = matchingPending?.key || (slotData.isNew ? `pending-${Date.now()}-${slotData.day}-${slotData.timeSlot}` : slotData.slotId);
     const stagedChange = {
       ...matchingPending,
@@ -713,12 +717,46 @@ export default function AdminDashboard({ user }) {
     });
   };
 
+  const handleSwapTimetableSlots = (first, second) => {
+    if (pendingTimetableChanges.some(change => [first._id, second._id].includes(change.slotId) || [first._id, second._id].includes(change.key))) {
+      showBanner('Save the pending changes to these slots before switching them.', 'error');
+      return;
+    }
+    const swapGroup = [first._id, second._id].sort().join(':');
+    const cohortFields = { institutionType: institutionMode, ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}), ...(isSchool ? { standard: selectedStandard } : {}), ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {}) };
+    const changes = [[first, second], [second, first]].map(([target, source]) => ({
+      key: target._id, slotId: target._id, swapGroup, swapIds: [first._id, second._id], cohortFields,
+      day: target.day, timeSlot: target.timeSlot, division: target.division, classroom: target.classroom,
+      courseId: source.course?._id || source.course, teacherId: source.teacher?._id || source.teacher
+    }));
+    setPendingTimetableChanges(previous => [...previous, ...changes]);
+    setTimetables(previous => previous.map(slot => slot._id === first._id ? { ...slot, course: second.course, teacher: second.teacher } : slot._id === second._id ? { ...slot, course: first.course, teacher: first.teacher } : slot));
+    showBanner('Subjects switched in the timetable. Press Save to apply.');
+  };
+
+  const handleStageDeleteSlot = slot => {
+    const pending = pendingTimetableChanges.find(change => change.slotId === slot._id || change.key === slot._id);
+    if (pending?.swapGroup) {
+      showBanner('Save the pending switch before deleting this slot.', 'error');
+      return;
+    }
+    if (pending?.isNew) {
+      setPendingTimetableChanges(previous => previous.filter(change => change.key !== pending.key));
+    } else {
+      const deletion = { key: slot._id, slotId: slot._id, deleteSlot: true, day: slot.day, timeSlot: slot.timeSlot, division: slot.division };
+      setPendingTimetableChanges(previous => [...previous.filter(change => change.key !== slot._id && change.slotId !== slot._id), deletion]);
+    }
+    setTimetables(previous => previous.filter(item => item._id !== slot._id));
+    showBanner(pending?.isNew ? 'Unsaved slot removed.' : 'Slot marked for deletion. Press Save to apply.');
+  };
+
   const handleSaveTimetableChanges = async () => {
     if (!pendingTimetableChanges.length || savingTimetableChanges) return;
     setSavingTimetableChanges(true);
     const pending = [...pendingTimetableChanges];
     const failed = [];
     let savedCount = 0;
+    const handledSwaps = new Set();
     const cohortFields = {
       institutionType: institutionMode,
       ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}),
@@ -727,8 +765,22 @@ export default function AdminDashboard({ user }) {
     };
     try {
       for (const change of pending) {
+        if (change.swapGroup) {
+          if (handledSwaps.has(change.swapGroup)) continue;
+          handledSwaps.add(change.swapGroup);
+          const group = pending.filter(item => item.swapGroup === change.swapGroup);
+          try {
+            await api.swapTimetableSlots(...change.swapIds);
+            savedCount += group.length;
+          } catch (error) {
+            failed.push(...group.map(item => ({ ...item, saveError: error.message })));
+          }
+          continue;
+        }
         try {
-          if (change.isNew) {
+          if (change.deleteSlot) {
+            await api.deleteTimetableEntry(change.slotId);
+          } else if (change.isNew) {
             await api.createTimetableEntry({
               day: change.day, timeSlot: change.timeSlot,
               courseId: change.courseId, teacherId: change.teacherId,
@@ -749,6 +801,7 @@ export default function AdminDashboard({ user }) {
       const visibleSlots = cohortSlots.filter(slot => String(slot.division || 'A').toUpperCase() === String(selectedTimetableDiv).toUpperCase());
       setTimetables(failed.reduce((result, change) => {
         if (String(change.division || selectedTimetableDiv).toUpperCase() !== String(selectedTimetableDiv).toUpperCase()) return result;
+        if (change.deleteSlot) return result.filter(slot => slot._id !== change.slotId);
         const index = result.findIndex(slot => slot._id === change.slotId || slot._id === change.key);
         const course = courses.find(item => item._id === change.courseId);
         const teacher = teachersList.find(item => item._id === change.teacherId);
@@ -1705,6 +1758,8 @@ export default function AdminDashboard({ user }) {
                 return arr;
               })()}
               onUpdateSlot={handleUpdateOrAddSlot}
+              onSwapSlots={handleSwapTimetableSlots}
+              onDeleteSlot={handleStageDeleteSlot}
               onAssignCourseTeacher={async (courseId, teacherId) => {
                 try {
                   const res = await api.assignTeacherToCourse(courseId, teacherId);

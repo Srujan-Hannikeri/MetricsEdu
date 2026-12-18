@@ -120,6 +120,8 @@ export default function TimetableTable({
   highlightTeacherId = null,
   semesterSubjects = [],   // subjects from Semester model (admin-added)
   onUpdateSlot,
+  onSwapSlots,
+  onDeleteSlot,
   onUpdateHeader,
   onAssignCourseTeacher
 }) {
@@ -452,11 +454,43 @@ export default function TimetableTable({
 
     const fullDay = dayAbbrMap[dayAbbr];
     const targetExisting = findSlot(dayAbbr, timeRange);
+    if (payload.type === 'slot' && payload.slotId && targetExisting?._id) {
+      if (payload.slotId === targetExisting._id) return;
+      const source = slots.find(slot => slot._id === payload.slotId);
+      if (!source) return;
+      const sourceName = source.course?.title || source.course?.code || 'the dragged subject';
+      const targetName = targetExisting.course?.title || targetExisting.course?.code || 'the existing subject';
+      if (window.confirm(`Switch ${sourceName} (${source.day}, ${source.timeSlot}) with ${targetName} (${targetExisting.day}, ${targetExisting.timeSlot})?`)) {
+        onSwapSlots?.(source, targetExisting);
+      }
+      return;
+    }
     const matchedCourse =
       (payload.courseId && coursesForDivision.find(c => c._id === payload.courseId)) ||
       (payload.code && getCourseForCode(payload.code)) ||
       null;
     const resolvedCourseId = matchedCourse?._id || '';
+    if (payload.type === 'subject' && targetExisting && resolvedCourseId) {
+      const otherOccurrences = slots.filter(slot => slot._id !== targetExisting._id &&
+        String(slot.course?._id || slot.course || '') === String(resolvedCourseId) &&
+        String(slot.division || '').toUpperCase() === String(division || '').toUpperCase());
+      if (otherOccurrences.length === 1) {
+        const source = otherOccurrences[0];
+        if (window.confirm(`This subject is already scheduled on ${source.day} at ${source.timeSlot}. Switch it with ${targetExisting.course?.title || 'the existing subject'}?`)) {
+          onSwapSlots?.(source, targetExisting);
+        }
+        return;
+      }
+      if (otherOccurrences.length > 1) {
+        window.alert('This subject appears in multiple slots. Drag the specific timetable slot to switch it.');
+        return;
+      }
+      if (String(targetExisting.course?._id || targetExisting.course || '') === String(resolvedCourseId)) {
+        window.alert('This subject is already in this slot.');
+        return;
+      }
+      if (!window.confirm(`Replace ${targetExisting.course?.title || 'the existing subject'} with ${matchedCourse.title || matchedCourse.code}?`)) return;
+    }
     const freeTeachers = getFreeTeachersForSlot(fullDay, timeRange, targetExisting?._id, resolvedCourseId);
     const adjacentSameSubjectSlot = resolvedCourseId && slots.find(s =>
       (!targetExisting?._id || s._id !== targetExisting._id) &&
@@ -1169,6 +1203,7 @@ export default function TimetableTable({
                             e.dataTransfer.effectAllowed = 'copyMove';
                             e.dataTransfer.setData('application/json', JSON.stringify({
                               type: 'slot',
+                              slotId: slot._id,
                               courseId: slot.course?._id || slot.course || '',
                               code: slot.course?.code || '',
                               teacherId: slot.teacher?._id || slot.teacher || '',
@@ -1224,7 +1259,13 @@ export default function TimetableTable({
                           )}
 
                           {isAdmin && slot && (
-                            <Edit3 className="w-3 h-3 absolute top-1 right-1 text-slate-400 group-hover:text-amber-700 opacity-0 group-hover:opacity-100 transition-opacity print:hidden" />
+                            <div className="absolute top-1 right-1 flex gap-1 print:hidden">
+                              <button type="button" title="Edit slot" aria-label="Edit slot" onClick={e => { e.stopPropagation(); handleCellClick(d, row.time); }} className="text-slate-500 hover:text-amber-700"><Edit3 className="w-3 h-3" /></button>
+                              <button type="button" title="Delete slot" aria-label="Delete slot" onClick={e => {
+                                e.stopPropagation();
+                                if (window.confirm(`Delete ${slot.course?.title || slot.course?.code || 'this subject'} from ${slot.day}, ${slot.timeSlot}?`)) onDeleteSlot?.(slot);
+                              }} className="text-red-600 hover:text-red-800"><Trash2 className="w-3 h-3" /></button>
+                            </div>
                           )}
                         </td>
                       );
