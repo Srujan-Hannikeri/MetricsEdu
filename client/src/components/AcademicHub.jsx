@@ -91,6 +91,38 @@ const EMPTY_EVENT = {
 };
 const createEmptyQuestion = () => ({ prompt: '', options: ['', ''], correctAnswerIndex: 0 });
 
+const classFields = type => type === 'school' ? ['standard', 'division']
+  : type === 'pu_college' ? ['pucDept', 'pucYear', 'division'] : ['branch', 'semester', 'division'];
+const classFieldLabels = { branch: 'Branch', semester: 'Semester', division: 'Division', standard: 'Standard', pucYear: 'PUC year', pucDept: 'Department' };
+const courseField = (course, field) => field === 'division' ? course?.section || 'All divisions' : course?.[field];
+const matchesClassFilters = (course, filters) => Object.entries(filters).every(([field, value]) =>
+  !value || String(courseField(course, field) ?? '') === value);
+
+function ClassFilters({ type, courses, config, values, onChange, targeting = false }) {
+  const fields = classFields(type);
+  const configured = { branch: config?.branches, semester: config?.semesters, standard: config?.standards,
+    pucYear: config?.pucYears, pucDept: config?.pucDepts, division: config ? ['A', 'B', 'C', 'D', 'E', 'F'] : null };
+  return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3 md:col-span-2">
+    {fields.map((field, index) => {
+      const prior = Object.fromEntries(fields.slice(0, index).filter(key => values[key]).map(key => [key, values[key]]));
+      const available = courses.filter(course => matchesClassFilters(course, prior));
+      const options = [...new Set([...(configured[field] || []).map(String), ...available.map(course => courseField(course, field)).filter(value => value != null && value !== '').map(String)])];
+      if (field === 'semester') options.sort((a, b) => Number(a) - Number(b));
+      return <label key={field} className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-slate-300">
+        {classFieldLabels[field]}
+        <select value={values[field] || ''} onChange={event => {
+          const next = { ...values, [field]: event.target.value };
+          fields.slice(index + 1).forEach(key => { delete next[key]; });
+          onChange(next);
+        }} className="w-full min-w-0 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white">
+          <option value="">{targeting ? `Select ${classFieldLabels[field].toLowerCase()}` : `All ${classFieldLabels[field].toLowerCase()}${field === 'semester' || field === 'division' || field === 'branch' || field === 'standard' ? 's' : ''}`}</option>
+          {options.map(value => <option key={value} value={value}>{field === 'semester' ? `Semester ${value}` : value}</option>)}
+        </select>
+      </label>;
+    })}
+  </div>;
+}
+
 export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' }) {
   const [events, setEvents] = useState([]);
   const [semesterDates, setSemesterDates] = useState([]);
@@ -144,6 +176,9 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   });
   const [attachment, setAttachment] = useState(null);
   const [announcementFilter, setAnnouncementFilter] = useState('all');
+  const [classFilters, setClassFilters] = useState({});
+  const [targetFilters, setTargetFilters] = useState({});
+  const [announcementConfig, setAnnouncementConfig] = useState(null);
   const [quizAnswers, setQuizAnswers] = useState({});
   const [activeQuizPostId, setActiveQuizPostId] = useState(null);
   const [activeMaterialPostId, setActiveMaterialPostId] = useState(null);
@@ -163,6 +198,14 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const isMaterialsPage = page === 'materials';
   const hasCohortFilter = isAdmin || isTeacher;
   const institutionType = user?.institutionType === 'college' ? 'institute' : user?.institutionType;
+
+  useEffect(() => {
+    if (!isAnnouncementPage || !isAdmin) return;
+    let active = true;
+    api.getInstitutionConfig().then(result => { if (active) setAnnouncementConfig(result.config?.[institutionType] || null); })
+      .catch(error => console.warn('Could not load announcement filter options:', error.message));
+    return () => { active = false; };
+  }, [isAnnouncementPage, isAdmin, institutionType]);
 
   useEffect(() => {
     if (isAdmin) setScheduledListCohort(adminCohortValue(adminCohort));
@@ -217,7 +260,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             type: isMaterialsPage ? (previous.type === 'quiz' ? 'quiz' : 'material') : 'announcement',
             courseId: courseResponse.courses?.some(course => course._id === previous.courseId)
               ? previous.courseId
-              : courseResponse.courses?.[0]?._id || ''
+              : isAnnouncementPage ? '' : courseResponse.courses?.[0]?._id || ''
           }));
         }
       }
@@ -689,6 +732,11 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     }
   };
 
+  const announcementCourses = [...new Map([
+    ...courses.map(course => [course._id, course]),
+    ...posts.filter(post => post.course?._id).map(post => [post.course._id, post.course])
+  ]).values()];
+  const targetCourses = courses.filter(course => matchesClassFilters(course, targetFilters));
   const visiblePosts = posts.filter(post =>
     isAnnouncementPage ? post.type === 'announcement' : post.type === 'material' || post.type === 'quiz'
   ).filter(post => {
@@ -698,6 +746,8 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       if (announcementFilter === 'class' && !isClass) return false;
       if (announcementFilter === 'institution' && isClass) return false;
     }
+    if (isAnnouncementPage && (post.course || post.authorRole === 'teacher') &&
+        !matchesClassFilters(post.course, classFilters)) return false;
     return true;
   });
   const materialSubjects = [...new Map(
@@ -1004,8 +1054,13 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 ? <option value="announcement">{isAdmin ? 'Institution announcement' : 'Class announcement'}</option>
                 : <><option value="material">Study material / notes</option><option value="quiz">Quiz</option></>}
             </select>
+            {isTeacher && isAnnouncementPage && <div className="space-y-2 md:col-span-2">
+              <p className="text-xs font-bold text-slate-300">Choose the class to publish to</p>
+              <ClassFilters type={institutionType} courses={courses} values={targetFilters} targeting
+                onChange={next => { setTargetFilters(next); setPostForm(previous => ({ ...previous, courseId: '' })); }} />
+            </div>}
             {isTeacher && <select required value={postForm.courseId} onChange={e => setPostForm({ ...postForm, courseId: e.target.value })} className="w-full min-w-0 max-w-full rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white">
-              <option value="">Select assigned course</option>{courses.map(course => <option key={course._id} value={course._id}>{course.code} — {course.title} (Div {course.section || '—'})</option>)}
+              <option value="">Select assigned course</option>{(isAnnouncementPage ? targetCourses : courses).map(course => <option key={course._id} value={course._id}>{course.code} — {course.title} (Div {course.section || '—'})</option>)}
             </select>}
             <textarea value={postForm.body} onChange={e => setPostForm({ ...postForm, body: e.target.value })} rows={3} placeholder="Announcement or material details" className="w-full min-w-0 max-w-full md:col-span-2 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
             {isTeacher && isMaterialsPage && postForm.type === 'quiz' && (
@@ -1197,6 +1252,17 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             >
               Institution Announcements
             </button>
+          </div>
+        )}
+        {isAnnouncementPage && hasCohortFilter && announcementFilter !== 'institution' && (
+          <div className="space-y-3 rounded-2xl border border-[#133966] bg-[#040d1a] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-300">Filter class announcements</p>
+              {Object.values(classFilters).some(Boolean) && <button type="button" onClick={() => setClassFilters({})}
+                className="text-xs font-semibold text-[#00C49F] hover:underline">Clear filters</button>}
+            </div>
+            <ClassFilters type={institutionType} courses={announcementCourses} config={isAdmin ? announcementConfig : null}
+              values={classFilters} onChange={setClassFilters} />
           </div>
         )}
         {loading ? <p className="py-6 text-center text-xs text-slate-400">Loading posts...</p> : visiblePosts.length ? (

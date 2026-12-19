@@ -243,8 +243,8 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   // Media state
   const [localStream, setLocalStream] = useState(null);
   const [screenStream, setScreenStream] = useState(null);
-  const [isMicOn, setIsMicOn] = useState(true);
-  const [isVideoOn, setIsVideoOn] = useState(true);
+  const [isMicOn, setIsMicOn] = useState(false);
+  const [isVideoOn, setIsVideoOn] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const roomContainerRef = useRef(null);
@@ -267,6 +267,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   // Peer connections: map of peerId -> RTCPeerConnection
   const [remoteStreams, setRemoteStreams] = useState({}); // peerId -> { stream, name, role }
   const peerConnectionsRef = useRef(new Map());
+  const peerMediaStatusRef = useRef(new Map());
   const iceCandidateQueueRef = useRef(new Map()); // Buffers candidates until remoteDescription is set
   const localStreamRef = useRef(null);
 
@@ -312,8 +313,12 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   const classInfoRef = useRef(null);
   const screenStreamRef = useRef(null);
   const isScreenSharingRef = useRef(false);
-  const isMicOnRef = useRef(true);
-  const isVideoOnRef = useRef(true);
+  const isMicOnRef = useRef(false);
+  const isVideoOnRef = useRef(false);
+  const cameraRequestRef = useRef(0);
+  const cameraPendingRef = useRef(false);
+  const micRequestRef = useRef(0);
+  const micPendingRef = useRef(false);
   const activePanelRef = useRef('none');
   const handleIncomingSignalRef = useRef(null);
 
@@ -338,7 +343,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
   // Ensure local video element gets stream attached whenever localStream or isVideoOn changes
   useEffect(() => {
-    if (localVideoRef.current && localStream) {
+    if (localVideoRef.current && localStream && isVideoOn) {
       if (localVideoRef.current.srcObject !== localStream) {
         localVideoRef.current.srcObject = localStream;
       }
@@ -393,8 +398,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       try {
         setLoading(true);
 
-        // Start local media in parallel without blocking room entry on mobile permission prompts
-        initLocalMedia();
+        // Devices are requested only when their controls are turned on.
 
         const joinRes = await api.joinOnlineClass(classId);
         if (!mountedRef.current) return;
@@ -419,6 +423,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
         // If student, immediately request WebRTC offer from teacher
         if (!isTeacher) {
+          api.sendOnlineClassSignal(classId, {
+            type: 'media-status-update',
+            payload: { studentId: user._id.toString(), isMicOn: isMicOnRef.current, isVideoOn: isVideoOnRef.current }
+          }).catch(() => {});
           api.sendOnlineClassSignal(classId, {
             type: 'request-offer',
             payload: { role: user.role, name: user.name }
@@ -477,14 +485,20 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
   // Clean up all tracks and connections on unmount
   const cleanup = () => {
+    cameraRequestRef.current++;
+    micRequestRef.current++;
+    micPendingRef.current = false;
+    cameraPendingRef.current = false;
     if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
     if (signalTimeoutRef.current) clearTimeout(signalTimeoutRef.current);
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(t => t.stop());
+      localStreamRef.current = null;
     }
     if (screenStreamRef.current) {
       screenStreamRef.current.getTracks().forEach(t => t.stop());
+      screenStreamRef.current = null;
     }
     peerConnectionsRef.current.forEach(pc => pc.close());
     peerConnectionsRef.current.clear();
@@ -547,151 +561,142 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   // ───────────────────────────────────────────────────────────────────────────
   // 2. Camera & Microphone Setup
   // ───────────────────────────────────────────────────────────────────────────
-  const initLocalMedia = async () => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setIsVideoOn(false);
-      setIsMicOn(false);
-      setStreamError('Camera/Microphone API requires HTTPS or localhost.');
-      return;
-    }
-
-    try {
-      // Mobile-friendly constraints that keep framerate smooth and avoid decoder/TURN stalls
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 480, max: 640 },
-          height: { ideal: 360, max: 480 },
-          frameRate: { ideal: 20, max: 24 }
-        },
-        audio: { echoCancellation: true, noiseSuppression: true }
-      });
-      if (!mountedRef.current) {
-        stream.getTracks().forEach(t => t.stop());
-        return;
-      }
-      localStreamRef.current = stream;
-      setLocalStream(stream);
-      setIsVideoOn(true);
-      setIsMicOn(true);
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = stream;
-        localVideoRef.current.play().catch(() => {});
-      }
-
-      await attachTracksAndRenegotiate(stream);
-    } catch (err) {
-      console.warn('Camera/Mic combined access failed, attempting separate devices:', err);
-      let capturedStream = null;
-      try {
-        const vStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' }
-        });
-        capturedStream = vStream;
-        setIsVideoOn(true);
-      } catch (vErr) {
-        console.warn('Video access failed:', vErr);
-        setIsVideoOn(false);
-      }
-
-      try {
-        const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (capturedStream) {
-          aStream.getAudioTracks().forEach(t => capturedStream.addTrack(t));
-        } else {
-          capturedStream = aStream;
-        }
-        setIsMicOn(true);
-      } catch (aErr) {
-        console.warn('Audio access failed:', aErr);
-        setIsMicOn(false);
-      }
-
-      if (!mountedRef.current) {
-        capturedStream?.getTracks().forEach(t => t.stop());
-        return;
-      }
-
-      if (capturedStream) {
-        localStreamRef.current = capturedStream;
-        setLocalStream(capturedStream);
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = capturedStream;
-          localVideoRef.current.play().catch(() => {});
-        }
-        await attachTracksAndRenegotiate(capturedStream);
-      } else {
-        setStreamError('Microphone or Camera access was denied or not found. You can still participate in live chat and view the class.');
-      }
-    }
+  const publishLocalStream = stream => {
+    localStreamRef.current = stream;
+    setLocalStream(stream);
   };
 
-  // Toggle Mic (instant, acquires audio track on demand if missing)
-  const toggleMic = async () => {
-    const audioTrack = localStreamRef.current?.getAudioTracks()[0];
-    if (audioTrack) {
-      const next = !audioTrack.enabled;
-      audioTrack.enabled = next;
-      isMicOnRef.current = next;
-      setIsMicOn(next);
-      if (!isTeacher) {
-        api.sendOnlineClassSignal(classId, {
-          type: 'media-status-update',
-          payload: { studentId: user._id.toString(), isMicOn: next, isVideoOn: isVideoOnRef.current }
-        }).catch(() => {});
-      }
-      return;
+  const setMicEnabled = async enabled => {
+    const requestId = ++micRequestRef.current;
+    micPendingRef.current = enabled;
+    const broadcast = value => {
+      if (!isTeacher) api.sendOnlineClassSignal(classId, {
+        type: 'media-status-update',
+        payload: { studentId: user._id.toString(), isMicOn: value, isVideoOn: isVideoOnRef.current }
+      }).catch(() => {});
+    };
+    if (!enabled) {
+      const stream = localStreamRef.current;
+      (stream?.getAudioTracks() || []).forEach(track => { track.stop(); stream.removeTrack(track); });
+      isMicOnRef.current = false;
+      setIsMicOn(false);
+      if (stream) publishLocalStream(new MediaStream(stream.getTracks()));
+      broadcast(false);
+      await Promise.all(Array.from(peerConnectionsRef.current.values()).map(async pc => {
+        const transceiver = pc.getTransceivers?.().find(t => t.sender?.track?.kind === 'audio' || t.receiver?.track?.kind === 'audio');
+        if (transceiver?.sender) await transceiver.sender.replaceTrack(null).catch(() => {});
+      }));
+      return false;
+    }
+    if (isMicOnRef.current && localStreamRef.current?.getAudioTracks().some(t => t.readyState === 'live')) {
+      micPendingRef.current = false;
+      return true;
     }
     try {
-      const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const track = aStream.getAudioTracks()[0];
-      if (!localStreamRef.current) {
-        localStreamRef.current = aStream;
-        setLocalStream(aStream);
-      } else {
-        localStreamRef.current.addTrack(track);
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone API unavailable');
+      const audio = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true }, video: false
+      });
+      if (!mountedRef.current || requestId !== micRequestRef.current) {
+        audio.getTracks().forEach(track => track.stop());
+        return false;
       }
+      const old = localStreamRef.current;
+      const stream = new MediaStream([...(old?.getVideoTracks() || []), ...audio.getAudioTracks()]);
+      old?.getAudioTracks().forEach(track => track.stop());
+      publishLocalStream(stream);
       isMicOnRef.current = true;
       setIsMicOn(true);
-      attachTracksAndRenegotiate(localStreamRef.current);
-    } catch (e) {
-      setUserNotice('Microphone permission denied or unavailable.');
+      audio.getAudioTracks().forEach(track => {
+        track.onended = () => {
+          if (isMicOnRef.current && localStreamRef.current?.getAudioTracks().includes(track)) setMicEnabled(false);
+        };
+      });
+      micPendingRef.current = false;
+      broadcast(true);
+      await attachTracksAndRenegotiate(stream).catch(error => console.warn('Could not send microphone track:', error));
+      return true;
+    } catch (error) {
+      if (requestId === micRequestRef.current && mountedRef.current) {
+        micPendingRef.current = false;
+        isMicOnRef.current = false;
+        setIsMicOn(false);
+        setUserNotice('Microphone permission denied or unavailable.');
+      }
+      return false;
     }
   };
 
-  // Toggle Camera (instant, acquires video track on demand if missing)
-  const toggleCamera = async () => {
-    const videoTrack = localStreamRef.current?.getVideoTracks()[0];
-    if (videoTrack) {
-      const next = !videoTrack.enabled;
-      videoTrack.enabled = next;
-      isVideoOnRef.current = next;
-      setIsVideoOn(next);
-      if (!isTeacher) {
-        api.sendOnlineClassSignal(classId, {
-          type: 'media-status-update',
-          payload: { studentId: user._id.toString(), isMicOn: isMicOnRef.current, isVideoOn: next }
-        }).catch(() => {});
+  const toggleMic = () => setMicEnabled(!isMicOnRef.current && !micPendingRef.current);
+
+  const setCameraEnabled = async enabled => {
+    const requestId = ++cameraRequestRef.current;
+    cameraPendingRef.current = enabled;
+    const broadcast = value => {
+      if (!isTeacher) api.sendOnlineClassSignal(classId, {
+        type: 'media-status-update',
+        payload: { studentId: user._id.toString(), isMicOn: isMicOnRef.current, isVideoOn: value }
+      }).catch(() => {});
+    };
+    if (!enabled) {
+      // Stop the hardware immediately, including when a permission prompt is still pending.
+      const stream = localStreamRef.current;
+      const tracks = stream?.getVideoTracks() || [];
+      tracks.forEach(track => { track.stop(); stream.removeTrack(track); });
+      isVideoOnRef.current = false;
+      setIsVideoOn(false);
+      if (stream) publishLocalStream(new MediaStream(stream.getTracks()));
+      if (localVideoRef.current) localVideoRef.current.srcObject = null;
+      broadcast(false);
+      if (!(isTeacher && isScreenSharingRef.current)) {
+        await Promise.all(Array.from(peerConnectionsRef.current.values()).map(async pc => {
+          const transceiver = pc.getTransceivers?.().find(t => t.sender?.track?.kind === 'video' || t.receiver?.track?.kind === 'video');
+          if (transceiver?.sender) await transceiver.sender.replaceTrack(null).catch(() => {});
+        }));
       }
-      return;
+      return false;
+    }
+    if (isVideoOnRef.current && localStreamRef.current?.getVideoTracks().some(t => t.readyState === 'live')) {
+      cameraPendingRef.current = false;
+      return true;
     }
     try {
-      const vStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
-      const track = vStream.getVideoTracks()[0];
-      if (!localStreamRef.current) {
-        localStreamRef.current = vStream;
-        setLocalStream(vStream);
-      } else {
-        localStreamRef.current.addTrack(track);
-        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera API unavailable');
+      const camera = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+        facingMode: 'user', width: { ideal: 480, max: 640 },
+        height: { ideal: 360, max: 480 }, frameRate: { ideal: 20, max: 24 }
+      } });
+      if (!mountedRef.current || requestId !== cameraRequestRef.current) {
+        camera.getTracks().forEach(track => track.stop());
+        return false;
       }
+      const old = localStreamRef.current;
+      const stream = new MediaStream([...(old?.getAudioTracks() || []), ...camera.getVideoTracks()]);
+      old?.getVideoTracks().forEach(track => track.stop());
+      publishLocalStream(stream);
       isVideoOnRef.current = true;
       setIsVideoOn(true);
-      attachTracksAndRenegotiate(localStreamRef.current);
-    } catch (e) {
-      setUserNotice('Camera permission denied or unavailable.');
+      camera.getVideoTracks().forEach(track => {
+        track.onended = () => {
+          if (isVideoOnRef.current && localStreamRef.current?.getVideoTracks().includes(track)) setCameraEnabled(false);
+        };
+      });
+      cameraPendingRef.current = false;
+      broadcast(true);
+      await attachTracksAndRenegotiate(stream).catch(error => console.warn('Could not send camera track:', error));
+      return true;
+    } catch (error) {
+      if (requestId === cameraRequestRef.current && mountedRef.current) {
+        cameraPendingRef.current = false;
+        isVideoOnRef.current = false;
+        setIsVideoOn(false);
+        setUserNotice('Camera permission denied or unavailable.');
+      }
+      return false;
     }
   };
+
+  const toggleCamera = () => setCameraEnabled(!isVideoOnRef.current && !cameraPendingRef.current);
 
   // Stop Screen Share (instant parallel track restore)
   const stopScreenShare = async () => {
@@ -906,6 +911,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           ...prev,
           [peerId]: {
             ...prev[peerId],
+            ...(peerMediaStatusRef.current.get(peerId) || {}),
             stream: finalStream,
             name: peerName || prev[peerId]?.name || (isThisPeerTeacher ? (classInfoRef.current?.teacherName || 'Faculty') : 'Participant'),
             role: resolvedRole,
@@ -1161,37 +1167,17 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
           let nextVideo = isVideoOnRef.current;
 
           if (action === 'mute-audio' || action === 'mute-all') {
-            if (localStreamRef.current) {
-              const audioTrack = localStreamRef.current.getAudioTracks()[0];
-              if (audioTrack) audioTrack.enabled = false;
-            }
-            setIsMicOn(false);
+            await setMicEnabled(false);
             nextMic = false;
             setUserNotice(`Faculty (${by || 'Teacher'}) muted your microphone.`);
           } else if (action === 'unmute-audio' || action === 'unmute-all') {
-            if (localStreamRef.current) {
-              const audioTrack = localStreamRef.current.getAudioTracks()[0];
-              if (audioTrack) audioTrack.enabled = true;
-            }
-            setIsMicOn(true);
-            nextMic = true;
-            setUserNotice(`Faculty (${by || 'Teacher'}) unmuted your microphone. You can now speak and ask doubts!`);
+            setUserNotice(`Faculty (${by || 'Teacher'}) requested your microphone. Use the mic button to speak.`);
           } else if (action === 'disable-video' || action === 'stop-all-video') {
-            if (localStreamRef.current) {
-              const videoTrack = localStreamRef.current.getVideoTracks()[0];
-              if (videoTrack) videoTrack.enabled = false;
-            }
-            setIsVideoOn(false);
+            await setCameraEnabled(false);
             nextVideo = false;
             setUserNotice(`Faculty (${by || 'Teacher'}) turned off your camera.`);
           } else if (action === 'enable-video' || action === 'enable-all-video') {
-            if (localStreamRef.current) {
-              const videoTrack = localStreamRef.current.getVideoTracks()[0];
-              if (videoTrack) videoTrack.enabled = true;
-            }
-            setIsVideoOn(true);
-            nextVideo = true;
-            setUserNotice(`Faculty (${by || 'Teacher'}) requested you to turn on your camera.`);
+            setUserNotice(`Faculty (${by || 'Teacher'}) requested your camera. Use the camera button to turn it on.`);
           }
 
           // Broadcast media status back to faculty for instant desk indicator sync
@@ -1210,6 +1196,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       case 'media-status-update': {
         if (isTeacher && payload?.studentId) {
           const sId = payload.studentId.toString();
+          peerMediaStatusRef.current.set(sId, { isMuted: payload.isMicOn === false, videoOff: payload.isVideoOn === false });
           setRemoteStreams(prev => {
             if (!prev[sId]) return prev;
             return {
@@ -1302,16 +1289,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         return copy;
       });
     } else if (action === 'unmute-all') {
-      setUserNotice('Unmute command sent to all students.');
-      setRemoteStreams(prev => {
-        const copy = { ...prev };
-        for (const k of Object.keys(copy)) {
-          if (copy[k].role !== 'teacher') {
-            copy[k] = { ...copy[k], isMuted: false, version: Date.now() };
-          }
-        }
-        return copy;
-      });
+      setUserNotice('Microphone request sent to all students.');
     } else if (action === 'stop-all-video') {
       setUserNotice('All student cameras turned off.');
       setRemoteStreams(prev => {
@@ -1325,15 +1303,6 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       });
     } else if (action === 'enable-all-video') {
       setUserNotice('Camera turn-on request sent to all students.');
-      setRemoteStreams(prev => {
-        const copy = { ...prev };
-        for (const k of Object.keys(copy)) {
-          if (copy[k].role !== 'teacher') {
-            copy[k] = { ...copy[k], videoOff: false, version: Date.now() };
-          }
-        }
-        return copy;
-      });
     } else if (action === 'mute-audio' && targetId) {
       setRemoteStreams(prev => {
         if (!prev[targetId]) return prev;
@@ -1344,14 +1313,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
       });
       setUserNotice('Student microphone muted.');
     } else if (action === 'unmute-audio' && targetId) {
-      setRemoteStreams(prev => {
-        if (!prev[targetId]) return prev;
-        return {
-          ...prev,
-          [targetId]: { ...prev[targetId], isMuted: false, version: Date.now() }
-        };
-      });
-      setUserNotice('Student unmuted to ask doubt.');
+      setUserNotice('Microphone request sent to the student.');
     }
 
     // 2. Broadcast signaling message to student peers
