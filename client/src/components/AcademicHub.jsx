@@ -341,7 +341,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     })),
     ...scheduledEvents.map(event => ({
       id: event._id,
-      type: 'Event',
+      type: event.category === 'exam' ? 'Exam' : event.category === 'holiday' ? 'Holiday' : 'Event',
       title: event.title,
       category: event.category,
       startDate: event.startDate,
@@ -384,19 +384,68 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       import('jspdf-autotable')
     ]);
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
-    doc.setFontSize(16);
-    doc.text(`Scheduled Events and Semester Dates — ${cohortLabel}`, 40, 38);
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const typeColors = {
+      Exam: { fill: [255, 228, 230], text: [159, 18, 57] },
+      Holiday: { fill: [254, 243, 199], text: [146, 64, 14] },
+      Event: { fill: [204, 251, 241], text: [15, 118, 110] },
+      Semester: { fill: [219, 234, 254], text: [30, 64, 175] }
+    };
+    const drawPageHeader = () => {
+      doc.setFillColor(11, 37, 69);
+      doc.rect(24, 18, pageWidth - 48, 48, 'F');
+      doc.setFillColor(0, 168, 150);
+      doc.rect(24, 18, 5, 48, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(17);
+      doc.text('Academic Schedule', 40, 39);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.text(doc.splitTextToSize(cohortLabel, pageWidth - 90)[0], 40, 54);
+    };
     autoTable(doc, {
-      startY: 54,
+      startY: 78,
+      margin: { top: 78, bottom: 32, left: 24, right: 24 },
       head: [['Type', 'Title', 'Category', 'Start Date', 'End Date', 'Semester / Class', 'Details']],
       body: scheduledRows.map(row => [
-        row.type, row.title, row.category, formatEventDate(row.startDate),
+        row.type, row.title, row.category.charAt(0).toUpperCase() + row.category.slice(1), formatEventDate(row.startDate),
         formatEventDate(row.endDate), row.cohort, row.description
       ]),
-      styles: { fontSize: 8, cellPadding: 5, overflow: 'linebreak' },
-      headStyles: { fillColor: [11, 37, 69] },
-      alternateRowStyles: { fillColor: [241, 245, 249] }
+      styles: { font: 'helvetica', fontSize: 10.5, cellPadding: 7, overflow: 'linebreak', valign: 'middle', textColor: [30, 41, 59], lineColor: [203, 213, 225], lineWidth: 0.4 },
+      headStyles: { fillColor: [30, 58, 95], textColor: [255, 255, 255], fontSize: 11, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [241, 245, 249] },
+      columnStyles: {
+        0: { cellWidth: 70 }, 1: { cellWidth: 145 }, 2: { cellWidth: 75 },
+        3: { cellWidth: 90 }, 4: { cellWidth: 90 }, 5: { cellWidth: 135 },
+        6: { cellWidth: 'auto' }
+      },
+      didParseCell: data => {
+        if (data.section !== 'body') return;
+        if (data.column.index === 0) {
+          const color = typeColors[data.cell.raw];
+          if (color) {
+            data.cell.styles.fillColor = color.fill;
+            data.cell.styles.textColor = color.text;
+          }
+          data.cell.styles.fontStyle = 'bold';
+        }
+        if (data.column.index === 1) data.cell.styles.fontStyle = 'bold';
+      },
+      didDrawPage: drawPageHeader
     });
+    const pages = doc.getNumberOfPages();
+    for (let page = 1; page <= pages; page++) {
+      doc.setPage(page);
+      doc.setDrawColor(203, 213, 225);
+      doc.line(24, pageHeight - 25, pageWidth - 24, pageHeight - 25);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      doc.text('MetricsEdu | Academic Schedule', 24, pageHeight - 12);
+      doc.text(`Page ${page} of ${pages}`, pageWidth - 24, pageHeight - 12, { align: 'right' });
+    }
     doc.save(`${filename}.pdf`);
   };
 
@@ -869,7 +918,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                     <p className="mt-1 text-[10px] text-slate-400">{row.cohort}</p>
                     {row.description && <p className="mt-2 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-400">{row.description}</p>}
                   </div>
-                  {isAdmin && row.type === 'Event' && <button type="button" onClick={() => deleteEvent(row.eventIds || row.id)} aria-label={`Delete ${row.title}`} className="self-end text-rose-300 hover:text-rose-200 sm:self-start"><Trash2 className="h-3.5 w-3.5" /></button>}
+                  {isAdmin && row.eventIds && <button type="button" onClick={() => deleteEvent(row.eventIds || row.id)} aria-label={`Delete ${row.title}`} className="self-end text-rose-300 hover:text-rose-200 sm:self-start"><Trash2 className="h-3.5 w-3.5" /></button>}
                 </article>
               ))}
             </div>

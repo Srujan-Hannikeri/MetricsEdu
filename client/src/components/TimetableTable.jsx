@@ -738,96 +738,142 @@ export default function TimetableTable({
   // Final header: "Time Table For 1st Semester (2026-27)"
   const timetableHeaderTitle = `Time Table For ${semOrStdLabel} (${yearRange})`;
 
-  // Export only the real timetable rows visible to this role and cohort.
+  // Both downloads use the same weekly grid and subject lists as the sheet.
+  const buildExportRows = () => {
+    const weekWidths = [0.13, ...Array(6).fill(0.87 / 6)];
+    const legendWidths = [0.34, 0.16, 0.34, 0.16];
+    const labWidths = [0.16, 0.34, 0.16, 0.34];
+    const rows = [];
+    const cell = (col, lines, kind = 'body', span = 1, rowSpan = 1) => ({
+      col, lines: Array.isArray(lines) ? lines : [lines], kind, span, rowSpan
+    });
+    const add = (widths, height, cells) => rows.push({ widths, height, cells });
+    add(weekWidths, 24, [cell(0, timetableHeaderTitle.toUpperCase(), 'title', 7)]);
+    add(weekWidths, 18, [cell(0, 'SEMESTER DATES: ' + (semesterDateRange || 'Not set by administration'), 'subhead', 7)]);
+    add(weekWidths, 22, [
+      cell(0, 'DIVISION-' + division, 'subhead'),
+      cell(1, 'CLASS COORDINATOR: ' + coordInput, 'subhead', 4),
+      cell(5, 'CLASS ROOM: ' + roomInput, 'subhead', 2)
+    ]);
+    add(weekWidths, 22, ['TIMINGS', ...days].map((label, col) => cell(col, label, 'header')));
+    periodRows.forEach((row, index) => {
+      const cells = [cell(0, row.time, row.type === 'break' ? 'break' : 'time')];
+      if (row.type === 'break') {
+        cells.push(cell(1, row.label, 'break', 6));
+        add(weekWidths, 20, cells);
+        return;
+      }
+      days.forEach((day, dayIndex) => {
+        const slot = findSlot(day, row.time);
+        const courseKey = item => String(item?.course?._id || item?.course || '');
+        const key = courseKey(slot);
+        if (key && index > 0 && periodRows[index - 1].type === 'period' &&
+            courseKey(findSlot(day, periodRows[index - 1].time)) === key) return;
+        let span = 1;
+        while (key && index + span < periodRows.length && periodRows[index + span].type === 'period' &&
+          courseKey(findSlot(day, periodRows[index + span].time)) === key) span++;
+        if (!slot) {
+          cells.push(cell(dayIndex + 1, '-'));
+          return;
+        }
+        const lines = [getCourseShortCode(slot)];
+        if (span > 1) lines.push(row.time.split('-')[0] + ' - ' + periodRows[index + span - 1].time.split('-')[1]);
+        if (slot.teacher?.name) lines.push(slot.teacher.name);
+        if (slot.classroom) lines.push(slot.classroom.replace('Class Room: ', ''));
+        cells.push(cell(dayIndex + 1, lines, 'class', 1, span));
+      });
+      add(weekWidths, 39, cells);
+    });
+    add(weekWidths, 10, []);
+    add(legendWidths, 20, ['SUBJECT [CODE]', 'FACULTY', 'SUBJECT [CODE]', 'FACULTY'].map((label, col) => cell(col, label, 'legendHeader')));
+    for (let i = 0; i < legendSubjects.length; i += 2) {
+      const pair = [legendSubjects[i], legendSubjects[i + 1]];
+      const cells = [];
+      pair.forEach((subject, j) => {
+        cells.push(cell(j * 2, subject ? subject.title + ' [' + (subject.displayCode || subject.code) + ']' : '-'));
+        cells.push(cell(j * 2 + 1, subject ? getLegendTeacherName(subject) : '-'));
+      });
+      add(legendWidths, 22, cells);
+    }
+    const exportLabs = legendSubjects.filter(subject => /\blab\b|laboratory/i.test(subject.title || ''));
+    if (exportLabs.length) {
+      add(labWidths, 20, ['DIVISION/BATCH', 'LAB NAME', 'LAB NUMBER', 'ASSIGNED FACULTY'].map((label, col) => cell(col, label, 'legendHeader')));
+      exportLabs.forEach((lab, index) => {
+        const saved = labAssignments[lab.code] || {};
+        add(labWidths, 22, [saved.batch || division + '1 / ' + division + '2 / ' + division + '3',
+          (lab.shortName || lab.title) + ' [' + (lab.displayCode || lab.code) + ']',
+          saved.labNumber || 'Lab-' + (index + 1), getLegendTeacherName(lab)].map((value, col) => cell(col, value)));
+      });
+    }
+    return rows;
+  };
+
+  const exportFilename = () => 'Timetable_' + semOrStdLabel.replace(/[^a-zA-Z0-9_-]+/g, '_') + '_Div_' + division + '_' + yearRange;
+
   const handleDownloadCSV = () => {
-    const csvEscape = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
-    const dayOrder = new Map(fullDays.map((day, index) => [day, index]));
-    const getSlotStart = slot => slot.startMinutes > 0
-      ? slot.startMinutes
-      : parseSlotTimes(slot.timeSlot)?.start ?? 0;
-    const scheduleSlots = slots
-      .filter(slot => (slot.division || 'A').toUpperCase() === String(division).toUpperCase())
-      .slice()
-      .sort((a, b) =>
-        (dayOrder.get(a.day) ?? fullDays.length) - (dayOrder.get(b.day) ?? fullDays.length) ||
-        getSlotStart(a) - getSlotStart(b)
-      );
-    const csvRows = [
-      [timetableHeaderTitle],
-      [`Division ${division}`, `Classroom: ${roomInput}`, `Coordinator: ${coordInput}`],
-      ['Semester Start Date', formatAcademicDate(configuredStartDate), 'Semester End Date', formatAcademicDate(configuredEndDate)],
-      [],
-      ['Day', 'Time', 'Course Code', 'Subject', 'Teacher', 'Division', 'Semester / Class', 'Classroom'],
-      ...scheduleSlots.map(slot => [
-        slot.day,
-        slot.timeSlot,
-        slot.course?.code,
-        slot.course?.title,
-        slot.teacher?.name,
-        slot.division || division,
-        semOrStdLabel,
-        slot.classroom || roomInput
-      ])
-    ];
-    const csvContent = `\uFEFF${csvRows.map(row => row.map(csvEscape).join(',')).join('\r\n')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const rows = buildExportRows();
+    const csvEscape = value => {
+      let text = String(value ?? '');
+      if (/^[=+@\t\r]/.test(text) || /^-\D/.test(text)) text = "'" + text;
+      return '"' + text.replace(/"/g, '""') + '"';
+    };
+    const csvRows = rows.map(row => {
+      const values = Array(7).fill('');
+      const columns = row.widths.length === 4 ? [0, 2, 4, 6] : [0, 1, 2, 3, 4, 5, 6];
+      row.cells.forEach(item => { values[columns[item.col]] = item.lines.join('\n'); });
+      return values.map(csvEscape).join(',');
+    });
+    const blob = new Blob(['\uFEFF' + csvRows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `Timetable_${semOrStdLabel.replace(/\s+/g, '_')}_Div_${division}_${yearRange}.csv`);
-    document.body.appendChild(link);
+    link.download = exportFilename() + '.csv';
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleDownloadPDF = async () => {
-    const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
-      import('jspdf'),
-      import('jspdf-autotable')
-    ]);
-    const dayOrder = new Map(fullDays.map((day, index) => [day, index]));
-    const getSlotStart = slot => slot.startMinutes > 0
-      ? slot.startMinutes
-      : parseSlotTimes(slot.timeSlot)?.start ?? 0;
-    const scheduleSlots = slots
-      .filter(slot => (slot.division || 'A').toUpperCase() === String(division).toUpperCase())
-      .slice()
-      .sort((a, b) =>
-        (dayOrder.get(a.day) ?? fullDays.length) - (dayOrder.get(b.day) ?? fullDays.length) ||
-        getSlotStart(a) - getSlotStart(b)
-      );
+    const { default: jsPDF } = await import('jspdf');
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
-    doc.setFontSize(18);
-    doc.text(timetableHeaderTitle, 40, 38);
-    doc.setFontSize(10);
-    doc.text(`Division ${division}  |  Classroom: ${roomInput}  |  Coordinator: ${coordInput}`, 40, 56);
-    doc.text(
-      semesterDateRange
-        ? `Semester dates: ${semesterDateRange}`
-        : 'Semester dates: Not set by administration',
-      40,
-      70
-    );
-    autoTable(doc, {
-      startY: 86,
-      head: [['Day', 'Time', 'Course Code', 'Subject', 'Teacher', 'Division', 'Semester / Class', 'Classroom']],
-      body: scheduleSlots.map(slot => [
-        slot.day || '',
-        slot.timeSlot || '',
-        slot.course?.code || '',
-        slot.course?.title || '',
-        slot.teacher?.name || '',
-        slot.division || division,
-        semOrStdLabel,
-        slot.classroom || roomInput
-      ]),
-      styles: { fontSize: 8, cellPadding: 5 },
-      headStyles: { fillColor: [11, 37, 69] },
-      alternateRowStyles: { fillColor: [241, 245, 249] }
+    const rows = buildExportRows();
+    const margin = 16;
+    const width = doc.internal.pageSize.getWidth() - margin * 2;
+    const availableHeight = doc.internal.pageSize.getHeight() - margin * 2;
+    const scale = Math.min(1, availableHeight / rows.reduce((sum, row) => sum + row.height, 0));
+    const positions = [margin];
+    rows.forEach(row => positions.push(positions[positions.length - 1] + row.height * scale));
+    const colors = {
+      title: [191, 226, 247], subhead: [232, 241, 248], header: [252, 229, 205],
+      break: [255, 242, 204], time: [249, 250, 251], class: [255, 255, 255],
+      legendHeader: [220, 235, 245], body: [255, 255, 255]
+    };
+    rows.forEach((row, index) => {
+      row.cells.forEach(item => {
+        const x = margin + width * row.widths.slice(0, item.col).reduce((a, b) => a + b, 0);
+        const w = width * row.widths.slice(item.col, item.col + item.span).reduce((a, b) => a + b, 0);
+        const y = positions[index];
+        const h = positions[Math.min(index + item.rowSpan, rows.length)] - y;
+        doc.setFillColor(...colors[item.kind]);
+        doc.setDrawColor(0, 0, 0);
+        doc.setLineWidth(0.65);
+        doc.rect(x, y, w, h, 'FD');
+        const bold = ['title', 'subhead', 'header', 'break', 'time', 'legendHeader'].includes(item.kind);
+        let fontSize = (item.kind === 'title' ? 12 : item.kind === 'class' ? 8 : 8.5) * scale;
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(fontSize);
+        let lines = item.lines.flatMap(line => doc.splitTextToSize(String(line ?? ''), Math.max(8, w - 8)));
+        while (lines.length * fontSize * 1.15 > h - 4 && fontSize > 4) {
+          fontSize -= 0.25;
+          doc.setFontSize(fontSize);
+          lines = item.lines.flatMap(line => doc.splitTextToSize(String(line ?? ''), Math.max(8, w - 8)));
+        }
+        doc.setTextColor(...(item.kind === 'break' ? [190, 18, 60] : [15, 23, 42]));
+        const lineHeight = fontSize * 1.15;
+        const baseline = y + (h - lines.length * lineHeight) / 2 + fontSize;
+        doc.text(lines, x + w / 2, baseline, { align: 'center', lineHeightFactor: 1.15 });
+      });
     });
-    const safeLabel = semOrStdLabel.replace(/[^\w-]+/g, '_');
-    doc.save(`Timetable_${safeLabel}_Div_${division}_${yearRange}.pdf`);
+    doc.save(exportFilename() + '.pdf');
   };
 
   // Build legendSubjects dynamically from semesterSubjects prop (admin-added subjects)
@@ -930,7 +976,7 @@ export default function TimetableTable({
             className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] hover:opacity-95 text-[#040d1a] text-xs font-black flex items-center gap-1.5 shadow-md transition-all disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            Download Semester Schedule (CSV)
+            Download Grid (CSV)
           </button>
           <button
             type="button"
@@ -939,7 +985,7 @@ export default function TimetableTable({
             className="px-3.5 py-1.5 rounded-xl border border-[#00a896]/50 bg-[#040d1a] hover:border-[#00C49F] text-cyan-100 text-xs font-black flex items-center gap-1.5 shadow-md transition-all disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            Download Schedule (PDF)
+            Download A4 Landscape (PDF)
           </button>
         </div>
       </div>
