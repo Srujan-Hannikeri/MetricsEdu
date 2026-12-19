@@ -393,6 +393,7 @@ export const api = {
 
   // ─── Admin: division allocator ────────────────────────────────────────────
   allocateDivisions: (data) => request('/admin/divisions/allocate', { method: 'POST', body: JSON.stringify(data) }),
+  getDivisionAllocationState: (scope) => request(`/admin/divisions/allocation-state?${new URLSearchParams(scope)}`),
 
   // ─── Faculty tracker ──────────────────────────────────────────────────────
   getFacultyTracker: () => request('/admin/faculty-tracker'),

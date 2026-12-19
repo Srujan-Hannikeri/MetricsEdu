@@ -168,6 +168,8 @@ export default function AdminDashboard({ user, testingMode = false }) {
   const [divisionFilter, setDivisionFilter] = useState('ALL');
   const [allocatorBranch, setAllocatorBranch] = useState(ACTIVE_BRANCHES[0]);
   const [isEditingDivisions, setIsEditingDivisions] = useState(false);
+  const [divisionLocked, setDivisionLocked] = useState(null);
+  const divisionRequestId = useRef(0);
   const [divisionChanges, setDivisionChanges] = useState({});
   const [savingDivisions, setSavingDivisions] = useState(false);
 
@@ -230,7 +232,9 @@ export default function AdminDashboard({ user, testingMode = false }) {
       setCourses(cData.courses || []);
       setTeachersList(uData.users || []);
       if (cData.courses?.length > 0) setTtCourseId(cData.courses[0]._id);
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error(e);
+    }
   };
 
   // ── Reload courses whenever branch/sem changes ────────────────────────────
@@ -458,24 +462,40 @@ export default function AdminDashboard({ user, testingMode = false }) {
   };
 
   useEffect(() => {
-    if (activePage === 'divisions') loadStudentsForDivisions();
+    if (activePage === 'divisions') {
+      setIsEditingDivisions(false);
+      loadStudentsForDivisions();
+    }
   }, [activePage, allocatorSemester, allocatorBranch, allocatorStandard, selectedPucYear, selectedPucDept]);
 
+  const getAllocatorScope = () => hasBranchSem
+    ? { branch: allocatorBranch, semester: allocatorSemester }
+    : isSchool ? { standard: allocatorStandard } : { pucYear: selectedPucYear, pucDept: selectedPucDept };
+
   const loadStudentsForDivisions = async () => {
+    const requestId = ++divisionRequestId.current;
+    setDivisionLocked(null);
     try {
       const params = {};
       if (hasBranchSem) { params.branch = allocatorBranch; params.semester = allocatorSemester; }
       if (isSchool) params.standard = allocatorStandard;
       if (isPUC) { params.pucYear = selectedPucYear; params.pucDept = selectedPucDept; }
 
-      const d = await api.getUsers('student', params);
+      const [d, state] = await Promise.all([
+        api.getUsers('student', params),
+        api.getDivisionAllocationState(getAllocatorScope())
+      ]);
+      if (requestId !== divisionRequestId.current) return;
       setStudentsList(d.users || []);
+      setDivisionLocked(Boolean(state.locked));
       const map = {};
       const divSet = new Set(availableDivisions);
       (d.users || []).forEach(s => { const div = s.division || 'A'; map[s._id] = div; divSet.add(div); });
       setDivisionChanges(map);
       setAvailableDivisions(Array.from(divSet).sort());
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      if (requestId === divisionRequestId.current) showBanner(`Could not load allocation: ${e.message}`, 'error');
+    }
   };
 
   // ─── Semester config actions ───────────────────────────────────────────────
@@ -819,34 +839,49 @@ export default function AdminDashboard({ user, testingMode = false }) {
 
   // ─── Division allocation ──────────────────────────────────────────────────
   const handleAutoAllocateDivisions = async () => {
+    if (divisionLocked !== false) return;
+    const requestId = divisionRequestId.current;
     const label = hasBranchSem ? `${allocatorBranch} Sem ${allocatorSemester}` : isSchool ? allocatorStandard : `${selectedPucYear} ${selectedPucDept}`;
     if (!availableDivisions.length) { showBanner('Select at least one division.', 'error'); return; }
     if (!confirm(`Split students of ${label} as evenly as possible across ${availableDivisions.join(', ')}?`)) return;
     try {
       const res = await api.allocateDivisions({
         mode: 'auto',
-        semester: hasBranchSem ? allocatorSemester : undefined,
-        branch: hasBranchSem ? allocatorBranch : undefined,
-        standard: isSchool ? allocatorStandard : undefined,
-        institutionType: institutionMode,
-        divisionsList: availableDivisions,
-        pucYear: isPUC ? selectedPucYear : undefined,
-        pucDept: isPUC ? selectedPucDept : undefined
+        ...getAllocatorScope(),
+        divisionsList: availableDivisions
       });
-      showBanner(res.message);
-      loadStudentsForDivisions();
+      if (requestId !== divisionRequestId.current) return;
+      setDivisionChanges(Object.fromEntries(res.allocations.map(item => [item.studentId, item.division])));
+      setIsEditingDivisions(true);
+      showBanner('Allocation prepared. Review it and select Save.');
     } catch (e) { showBanner(e.message, 'error'); }
   };
 
   const handleSaveManualDivisions = async () => {
+    if (divisionLocked !== false) return;
+    const requestId = divisionRequestId.current;
     setSavingDivisions(true);
     try {
       const allocations = Object.entries(divisionChanges).map(([studentId, division]) => ({ studentId, division }));
-      const res = await api.allocateDivisions({ mode: 'manual', allocations });
+      const res = await api.allocateDivisions({ mode: 'save', ...getAllocatorScope(), allocations });
       showBanner(res.message);
+      if (requestId !== divisionRequestId.current) return;
+      setDivisionLocked(true);
       setIsEditingDivisions(false);
-      loadStudentsForDivisions();
+      await loadStudentsForDivisions();
     } catch (e) { showBanner(e.message, 'error'); }
+    finally { setSavingDivisions(false); }
+  };
+
+  const handleEditDivisionAllocation = async () => {
+    const requestId = divisionRequestId.current;
+    setSavingDivisions(true);
+    try {
+      await api.allocateDivisions({ mode: 'edit', ...getAllocatorScope() });
+      if (requestId !== divisionRequestId.current) return;
+      setDivisionLocked(false);
+      setIsEditingDivisions(true);
+    } catch (error) { showBanner(error.message, 'error'); }
     finally { setSavingDivisions(false); }
   };
 
@@ -893,7 +928,7 @@ export default function AdminDashboard({ user, testingMode = false }) {
   // ── Filtered students ─────────────────────────────────────────────────────
   const filteredStudents = divisionFilter === 'ALL'
     ? studentsList
-    : studentsList.filter(s => (s.division || s.section || 'A') === divisionFilter);
+    : studentsList.filter(s => (divisionChanges[s._id] || s.division || s.section || 'A') === divisionFilter);
   const allCourseGroups = getCourseGroups(courses);
   const explicitlyConfiguredCourseCodes = new Set(allCourseGroups
     .filter(group => group.division === selectedCourseDivision)
@@ -1877,24 +1912,37 @@ export default function AdminDashboard({ user, testingMode = false }) {
                 <label className="text-xs font-semibold text-slate-300">Divisions:</label>
                 <div className="flex gap-1">
                   {DIVISIONS.map(d => (
-                    <button key={d} onClick={() => setAvailableDivisions(prev =>
+                    <button key={d} disabled={divisionLocked !== false || savingDivisions} onClick={() => setAvailableDivisions(prev =>
                       prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort()
                     )}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all ${availableDivisions.includes(d) ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]' : 'border-[#133966] text-slate-400'}`}>
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all disabled:opacity-70 ${availableDivisions.includes(d) ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]' : 'border-[#133966] text-slate-400'}`}>
                       {d}
                     </button>
                   ))}
                 </div>
               </div>
               <div className="ml-auto flex gap-2">
-                <button onClick={handleAutoAllocateDivisions}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black flex items-center gap-1.5">
+                <button onClick={handleAutoAllocateDivisions} disabled={divisionLocked !== false || savingDivisions}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black flex items-center gap-1.5 disabled:opacity-40">
                   <Sparkles className="w-3.5 h-3.5" /> Auto Allocate
                 </button>
-                <button onClick={() => setIsEditingDivisions(v => !v)}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${isEditingDivisions ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-[#0b2444] text-slate-300 border-[#133966]'}`}>
-                  {isEditingDivisions ? 'Cancel Edit' : 'Manual Edit'}
-                </button>
+                {divisionLocked ? (
+                  <button onClick={handleEditDivisionAllocation} disabled={savingDivisions}
+                    className="px-4 py-2 rounded-xl bg-[#0b2444] text-[#00C49F] text-xs font-bold border border-[#00a896]/40 flex items-center gap-1.5 disabled:opacity-50">
+                    <Edit3 className="w-3.5 h-3.5" /> Edit
+                  </button>
+                ) : (
+                  <>
+                    <button disabled={divisionLocked !== false || savingDivisions} onClick={() => setIsEditingDivisions(true)}
+                      className="px-4 py-2 rounded-xl bg-[#0b2444] text-slate-300 text-xs font-bold border border-[#133966] disabled:opacity-50">
+                      Manual Edit
+                    </button>
+                    <button onClick={handleSaveManualDivisions} disabled={divisionLocked !== false || savingDivisions || !studentsList.length}
+                      className="px-4 py-2 rounded-xl bg-[#00a896] text-[#040d1a] text-xs font-black flex items-center gap-1.5 disabled:opacity-50">
+                      <Save className="w-3.5 h-3.5" /> {savingDivisions ? 'Saving...' : 'Save'}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1903,7 +1951,7 @@ export default function AdminDashboard({ user, testingMode = false }) {
               {['ALL', ...availableDivisions].map(d => (
                 <button key={d} onClick={() => setDivisionFilter(d)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${divisionFilter === d ? 'bg-[#00C49F] text-[#040d1a] border-[#00C49F]' : 'border-[#133966] text-slate-400 hover:text-white'}`}>
-                  {d === 'ALL' ? `All (${studentsList.length})` : `Div ${d} (${studentsList.filter(s => (s.division || 'A') === d).length})`}
+                  {d === 'ALL' ? `All (${studentsList.length})` : `Div ${d} (${studentsList.filter(s => (divisionChanges[s._id] || s.division || 'A') === d).length})`}
                 </button>
               ))}
             </div>
@@ -1953,12 +2001,10 @@ export default function AdminDashboard({ user, testingMode = false }) {
               </table>
             </div>
 
-            {isEditingDivisions && (
-              <button onClick={handleSaveManualDivisions} disabled={savingDivisions}
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-black disabled:opacity-50">
-                {savingDivisions ? 'Saving...' : `Save Division Changes (${Object.keys(divisionChanges).length} students)`}
-              </button>
-            )}
+            <p className="text-xs text-slate-400 flex items-center gap-1.5">
+              {divisionLocked && <Lock className="w-3.5 h-3.5 text-[#00C49F]" />}
+              {divisionLocked === null ? 'Loading allocation status...' : divisionLocked ? 'Allocation saved. Select Edit to make changes.' : 'Review the allocation and select Save to lock it.'}
+            </p>
           </div>
         </div>
       )}

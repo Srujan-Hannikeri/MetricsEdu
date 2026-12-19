@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const adminController = require('../controllers/adminController');
 const adminIdentityController = require('../controllers/adminIdentityController');
+const divisionAllocationController = require('../controllers/divisionAllocationController');
 const { requireAuth, isAdmin, isTeacher } = require('../middleware/auth');
 
 // ─── Stats & Users ────────────────────────────────────────────────────────────
@@ -30,7 +31,8 @@ router.put('/timetables/:id', requireAuth, isAdmin, adminController.updateTimeta
 router.delete('/timetables/:id', requireAuth, isAdmin, adminController.deleteTimetableEntry);
 
 // ─── Division Allocation ─────────────────────────────────────────────────────
-router.post('/divisions/allocate', requireAuth, isAdmin, adminController.allocateDivisions);
+router.get('/divisions/allocation-state', requireAuth, isAdmin, divisionAllocationController.getState);
+router.post('/divisions/allocate', requireAuth, isAdmin, divisionAllocationController.allocate);
 
 // ─── Faculty Tracker ──────────────────────────────────────────────────────────
 router.get('/faculty-tracker', requireAuth, isAdmin, adminController.getFacultyTracker);
