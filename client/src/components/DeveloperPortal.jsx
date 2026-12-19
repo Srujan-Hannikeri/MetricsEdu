@@ -592,11 +592,6 @@ export default function DeveloperPortal({ onExit }) {
             }`}
           >
             <KeyRound className="h-4 w-4" /> Team Master Keys
-            {keysList.filter(k => k.isActive).length > 0 && (
-              <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 text-[9px] font-black text-emerald-400 border border-emerald-500/30">
-                {keysList.filter(k => k.isActive).length}
-              </span>
-            )}
           </button>
           <button
             onClick={() => setActiveTab('generator')}
