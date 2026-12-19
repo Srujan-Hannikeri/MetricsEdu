@@ -2,8 +2,11 @@ const express = require('express');
 const router  = express.Router();
 const sc      = require('../controllers/semesterController');
 const { requireAuth, isAdmin } = require('../middleware/auth');
+const layout = require('../controllers/timetableLayoutController');
 
 router.get('/config',        requireAuth, sc.getInstitutionConfig);
+router.get('/timing-layout', requireAuth, layout.get);
+router.put('/timing-layout', requireAuth, isAdmin, layout.save);
 router.get('/',              requireAuth, sc.getSemesters);
 router.post('/',             requireAuth, isAdmin, sc.createSemester);
 router.put('/:id',           requireAuth, isAdmin, sc.updateSemester);

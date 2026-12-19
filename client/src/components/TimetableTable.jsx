@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Calendar, Clock, Edit3, ShieldCheck, Plus, CheckCircle2, Download, UserCheck, Trash2, AlertCircle, Sparkles, ArrowLeftRight } from 'lucide-react';
 import { api } from '../services/api';
 import { getSubjectTeacherId } from '../utils/subjectAssignment';
@@ -48,6 +48,16 @@ function isAdjacentSlot(slotA, slotB) {
   if (!a || !b) return false;
   return a.end === b.start || b.end === a.start;
 }
+
+const defaultPeriodRows = () => [
+  { id: '1', type: 'period', time: '08:30-09:25', label: '08:30-09:25' },
+  { id: '2', type: 'period', time: '09:25-10:20', label: '09:25-10:20' },
+  { id: '3', type: 'break', label: 'TEA BREAK', time: '10:20-10:50' },
+  { id: '4', type: 'period', time: '10:50-11:45', label: '10:50-11:45' },
+  { id: '5', type: 'period', time: '11:45-12:40', label: '11:45-12:40' },
+  { id: '6', type: 'break', label: 'LUNCH BREAK', time: '12:40-01:30' },
+  { id: '7', type: 'period', time: '01:30-02:45', label: '01:30-02:45' }
+];
 
 function checkTeacherBreakViolationClient(newSlotStr, existingSlots, teacherName, context = {}) {
   const newTimes = parseSlotTimes(newSlotStr);
@@ -104,6 +114,7 @@ export default function TimetableTable({
   institutionType = 'college',
   branch = '',
   pucDept = '',
+  pucYear = '',
   classroom = 'Class Room: AS-11',
   coordinator = 'Prof. Nandini C.V',
   slots = [],
@@ -196,20 +207,42 @@ export default function TimetableTable({
       const saved = localStorage.getItem(`metricsedu_timings_${semester}_${division}`);
       if (saved) return JSON.parse(saved);
     } catch (e) {}
-    return [
-      { id: '1', type: 'period', time: '08:30-09:25', label: '08:30-09:25' },
-      { id: '2', type: 'period', time: '09:25-10:20', label: '09:25-10:20' },
-      { id: '3', type: 'break', label: 'TEA BREAK', time: '10:20-10:50' },
-      { id: '4', type: 'period', time: '10:50-11:45', label: '10:50-11:45' },
-      { id: '5', type: 'period', time: '11:45-12:40', label: '11:45-12:40' },
-      { id: '6', type: 'break', label: 'LUNCH BREAK', time: '12:40-01:30' },
-      { id: '7', type: 'period', time: '01:30-02:45', label: '01:30-02:45' }
-    ];
+    return defaultPeriodRows();
   });
   const [editingTimingIdx, setEditingTimingIdx] = useState(null);
   const [timingInput, setTimingInput] = useState('');
   const [newTimingType, setNewTimingType] = useState('period');
   const [newTimingTime, setNewTimingTime] = useState('');
+  const [rowEditor, setRowEditor] = useState(null);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [layoutSaving, setLayoutSaving] = useState(false);
+  const [layoutError, setLayoutError] = useState('');
+  const layoutScope = normalizedInstitutionType === 'school' ? { standard, division }
+    : normalizedInstitutionType === 'pu_college' ? { pucYear: pucYear || standard, pucDept, division }
+    : { branch, semester, division };
+  const layoutScopeKey = JSON.stringify(layoutScope);
+  const currentLayoutKey = useRef(layoutScopeKey);
+  currentLayoutKey.current = layoutScopeKey;
+  useEffect(() => {
+    let active = true;
+    setLayoutReady(false);
+    setLayoutError('');
+    setRowEditor(null);
+    api.getTimingLayout(JSON.parse(layoutScopeKey)).then(result => {
+      if (!active) return;
+      let rows = result.rows;
+      if (!rows?.length && isAdmin) {
+        try { rows = JSON.parse(localStorage.getItem(`metricsedu_timings_${semester}_${division}`)); } catch (e) {}
+      }
+      setPeriodRows(Array.isArray(rows) && rows.length ? rows : defaultPeriodRows());
+      setLayoutReady(true);
+    }).catch(error => {
+      if (!active) return;
+      setPeriodRows(defaultPeriodRows());
+      setLayoutError(`Could not load the timetable row layout. ${error.message}`);
+    });
+    return () => { active = false; };
+  }, [layoutScopeKey]);
 
   // 2. LAB SUBTABLE STATE — derived from semester/division lab subjects with 3 assignable faculty per lab
   const [labAssignments, setLabAssignments] = useState(() => {
@@ -699,6 +732,74 @@ export default function TimetableTable({
     } catch (e) {}
   };
 
+  const openRowEditor = (index, mode = 'edit') => {
+    if (!isAdmin || !layoutReady || layoutSaving) return;
+    const row = periodRows[index];
+    setRowEditor({ index, mode, type: mode === 'edit' ? row.type : 'period',
+      time: mode === 'edit' ? row.time : '', label: mode === 'edit' && row.type === 'break' ? row.label : '',
+      position: 'after', error: '' });
+  };
+
+  const rowHasClasses = row => slots.some(slot =>
+    String(slot.division || 'A').toUpperCase() === String(division).toUpperCase() &&
+    isOverlappingSlot(slot.timeSlot, row.time));
+
+  const persistRows = async updated => {
+    if (!layoutReady || layoutSaving) return false;
+    const key = layoutScopeKey;
+    setLayoutSaving(true);
+    try {
+      await api.saveTimingLayout({ ...layoutScope, rows: updated });
+      if (currentLayoutKey.current === key) {
+        setPeriodRows(updated);
+        setLayoutError('');
+      }
+      return currentLayoutKey.current === key;
+    } catch (error) {
+      if (currentLayoutKey.current === key) setRowEditor(prev => prev && ({ ...prev, error: error.message }));
+      return false;
+    } finally { setLayoutSaving(false); }
+  };
+
+  const saveRowEditor = async event => {
+    event.preventDefault();
+    if (!isAdmin || !rowEditor) return;
+    const { index, mode, type, position } = rowEditor;
+    const time = rowEditor.time.trim();
+    const parsed = parseSlotTimes(time);
+    const validTime = /^\d{1,2}:\d{2}\s*(?:AM|PM)?\s*[-–—]\s*\d{1,2}:\d{2}\s*(?:AM|PM)?$/i.test(time);
+    const fail = error => setRowEditor(prev => ({ ...prev, error }));
+    if (!validTime || !parsed || parsed.end <= parsed.start) return fail('Enter a valid time range, such as 10:50-11:45.');
+    if (type === 'break' && !rowEditor.label.trim()) return fail('Enter a break name.');
+    const original = periodRows[index];
+    if (mode === 'edit' && original && !isExactSameSlot(original.time, time) && rowHasClasses(original)) {
+      return fail('Move or delete the scheduled subjects in this row before changing its time.');
+    }
+    if (mode === 'edit' && original?.type !== type && rowHasClasses(original)) {
+      return fail('Move or delete the scheduled subjects before changing the row type.');
+    }
+    if (periodRows.some((row, i) => !(mode === 'edit' && i === index) && isOverlappingSlot(row.time, time))) {
+      return fail('This time overlaps another row.');
+    }
+    const entry = { id: mode === 'edit' ? original.id : `row-${Date.now()}`, type, time,
+      label: type === 'break' ? rowEditor.label.trim() : time };
+    const updated = [...periodRows];
+    if (mode === 'edit') updated[index] = entry;
+    else updated.splice(index + (position === 'after' ? 1 : 0), 0, entry);
+    if (await persistRows(updated)) setRowEditor(null);
+  };
+
+  const removeEditedRow = async () => {
+    if (!isAdmin || !rowEditor || periodRows.length <= 1) return;
+    if (rowHasClasses(periodRows[rowEditor.index])) {
+      setRowEditor(prev => ({ ...prev, error: 'Move or delete the scheduled subjects in this row first.' }));
+      return;
+    }
+    if (!window.confirm('Remove this timetable row?')) return;
+    const updated = periodRows.filter((_, index) => index !== rowEditor.index);
+    if (await persistRows(updated)) setRowEditor(null);
+  };
+
   // ── Header label: "Time Table For 1st Semester (2025-26)" ───────────────────
   const semOrStdLabel = (() => {
     if (institutionType === 'school') return standard || '10th Standard';
@@ -969,6 +1070,10 @@ export default function TimetableTable({
         )}
 
         <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && <button type="button" disabled={!layoutReady || layoutSaving} onClick={() => openRowEditor(periodRows.length - 1, 'add')}
+            className="px-3.5 py-1.5 rounded-xl border border-[#00a896]/50 bg-[#040d1a] text-cyan-100 text-xs font-bold flex items-center gap-1.5 print:hidden">
+            <Plus className="w-3.5 h-3.5" /> Add Row
+          </button>}
           <button
             type="button"
             onClick={handleDownloadCSV}
@@ -988,6 +1093,7 @@ export default function TimetableTable({
             Download A4 Landscape (PDF)
           </button>
         </div>
+        {layoutError && <p role="alert" className="text-xs text-rose-300">{layoutError}</p>}
       </div>
       
       {/* Visual Timetable Document Container (Target for Official Print View) */}
@@ -1084,6 +1190,19 @@ export default function TimetableTable({
                   Cancel
                 </button>
               </div>
+              <div className="w-full border-t border-amber-200 pt-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <strong>Timetable rows</strong>
+                  <button type="button" disabled={!layoutReady || layoutSaving} onClick={() => openRowEditor(periodRows.length - 1, 'add')}
+                    className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50">Add row</button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {periodRows.map((row, index) => <button key={row.id || index} type="button" disabled={!layoutReady || layoutSaving}
+                    onClick={() => openRowEditor(index)} className="flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-1 disabled:opacity-50">
+                    <Edit3 className="h-3 w-3" /> {row.time}{row.type === 'break' ? ` · ${row.label}` : ''}
+                  </button>)}
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -1149,8 +1268,7 @@ export default function TimetableTable({
                           <div
                             onClick={() => {
                               if (isAdmin) {
-                                setEditingTimingIdx(idx);
-                                setTimingInput(row.time);
+                                openRowEditor(idx);
                               }
                             }}
                             className={`flex items-center justify-between ${isAdmin ? 'cursor-pointer hover:bg-amber-100/70 p-0.5 rounded' : ''}`}
@@ -1162,8 +1280,7 @@ export default function TimetableTable({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setEditingTimingIdx(idx);
-                                  setTimingInput(row.time);
+                                  openRowEditor(idx);
                                 }}
                                 className="text-blue-700 hover:text-blue-900 ml-1 print:hidden p-0.5"
                                 title="Edit break timing"
@@ -1219,8 +1336,7 @@ export default function TimetableTable({
                         <div
                           onClick={() => {
                             if (isAdmin) {
-                              setEditingTimingIdx(idx);
-                              setTimingInput(row.label);
+                              openRowEditor(idx);
                             }
                           }}
                           className={`flex items-center justify-between ${isAdmin ? 'cursor-pointer hover:bg-amber-100/70 p-0.5 rounded' : ''}`}
@@ -1232,8 +1348,7 @@ export default function TimetableTable({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setEditingTimingIdx(idx);
-                                setTimingInput(row.label);
+                                openRowEditor(idx);
                               }}
                               className="text-blue-700 hover:text-blue-900 ml-1.5 print:hidden p-0.5"
                               title="Edit period timing"
@@ -1530,6 +1645,39 @@ export default function TimetableTable({
         </div>
         </div>
       </div>
+
+      {isAdmin && rowEditor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Timetable row editor">
+          <form onSubmit={saveRowEditor} className="w-full max-w-md space-y-4 rounded-2xl border border-[#133966] bg-[#071b34] p-5 text-white shadow-xl">
+            <h3 className="flex items-center gap-2 text-base font-bold"><Edit3 className="h-4 w-4 text-[#00C49F]" />{rowEditor.mode === 'edit' ? 'Edit timetable row' : 'Add timetable row'}</h3>
+            {rowEditor.mode === 'add' && <label className="block text-xs text-slate-300">Insert position
+              <select value={rowEditor.position} onChange={e => setRowEditor({ ...rowEditor, position: e.target.value })} className="mt-1 w-full rounded-lg bg-[#040d1a] p-2 text-white">
+                <option value="before">Before selected row</option><option value="after">After selected row</option>
+              </select>
+            </label>}
+            <label className="block text-xs text-slate-300">Row type
+              <select value={rowEditor.type} onChange={e => setRowEditor({ ...rowEditor, type: e.target.value })} className="mt-1 w-full rounded-lg bg-[#040d1a] p-2 text-white">
+                <option value="period">Class period</option><option value="break">Break</option>
+              </select>
+            </label>
+            <label className="block text-xs text-slate-300">Time range
+              <input required value={rowEditor.time} placeholder="02:45-03:40" onChange={e => setRowEditor({ ...rowEditor, time: e.target.value })} className="mt-1 w-full rounded-lg bg-[#040d1a] p-2 text-white" />
+            </label>
+            {rowEditor.type === 'break' && <label className="block text-xs text-slate-300">Break name
+              <input required value={rowEditor.label} placeholder="Tea break" onChange={e => setRowEditor({ ...rowEditor, label: e.target.value })} className="mt-1 w-full rounded-lg bg-[#040d1a] p-2 text-white" />
+            </label>}
+            {rowEditor.error && <p role="alert" className="text-xs text-rose-300">{rowEditor.error}</p>}
+            <div className="flex flex-wrap gap-2 text-xs font-bold">
+              {rowEditor.mode === 'edit' && <>
+                <button type="button" onClick={() => openRowEditor(rowEditor.index, 'add')} className="rounded-lg border border-[#00a896] px-3 py-2 text-[#00C49F]">Add row</button>
+                <button type="button" disabled={periodRows.length <= 1 || layoutSaving} onClick={removeEditedRow} className="rounded-lg border border-rose-500 px-3 py-2 text-rose-300 disabled:opacity-40">Remove row</button>
+              </>}
+              <button type="button" onClick={() => setRowEditor(null)} className="ml-auto rounded-lg border border-[#133966] px-3 py-2 text-slate-300">Cancel</button>
+              <button type="submit" disabled={layoutSaving} className="rounded-lg bg-[#00C49F] px-3 py-2 text-[#040d1a] disabled:opacity-50">{layoutSaving ? 'Saving...' : 'Save row'}</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Admin Slot Edit Modal with Proper Conflict & 15-min Break Validation */}
       {slotDialog && (

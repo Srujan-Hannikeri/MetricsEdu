@@ -526,6 +526,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
           division={user?.division || user?.section || 'C'}
           semester={user?.semester || 5}
           standard={user?.standard || user?.pucYear || ''}
+          pucYear={user?.pucYear || ''}
           institutionType={user?.institutionType || 'institute'}
           branch={user?.branch || user?.department || ''}
           pucDept={user?.pucDept || user?.department || ''}

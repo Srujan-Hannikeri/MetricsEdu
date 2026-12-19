@@ -1763,6 +1763,9 @@ export default function AdminDashboard({ user, testingMode = false }) {
               division={selectedTimetableDiv}
               semester={selectedSemester}
               standard={selectedStandard}
+              branch={selectedBranch}
+              pucYear={selectedPucYear}
+              pucDept={selectedPucDept}
               institutionType={institutionMode}
               classroom={selectedTimetableDiv === 'A' ? 'Smart Hall LH-301' : selectedTimetableDiv === 'B' ? 'LH-302' : 'Class Room: AS-11'}
               coordinator={selectedTimetableDiv === 'A' ? 'Prof. Pavan K.K' : selectedTimetableDiv === 'B' ? 'Dr. A.A. Quazi' : 'Prof. Nandini C.V'}

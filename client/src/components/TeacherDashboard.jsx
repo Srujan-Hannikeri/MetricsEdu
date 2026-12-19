@@ -1825,6 +1825,7 @@ export default function TeacherDashboard({ user }) {
               division={activeTimetableDivision}
               semester={!isPucTeacher && !isSchoolTeacher ? Number(activeTimetableCohort) : null}
               standard={isPucTeacher || isSchoolTeacher ? activeTimetableCohort : ''}
+              pucYear={isPucTeacher ? activeTimetableCohort : ''}
               institutionType={user?.institutionType || 'institute'}
               branch={user?.branch || user?.department || ''}
               pucDept={user?.pucDept || user?.department || ''}

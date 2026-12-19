@@ -406,6 +406,8 @@ export const api = {
 
   // ─── Semester management ──────────────────────────────────────────────────
   getInstitutionConfig: () => request('/semesters/config'),
+  getTimingLayout: scope => request(`/semesters/timing-layout?${new URLSearchParams(scope)}`),
+  saveTimingLayout: data => request('/semesters/timing-layout', { method: 'PUT', body: JSON.stringify(data) }),
   getBranchesMeta: () => request('/semesters/config'),
   getSemesters: (paramsObj = {}) => {
     const params = new URLSearchParams();
