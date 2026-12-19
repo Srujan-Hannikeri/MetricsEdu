@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
+import { useProfilePhotos } from '../hooks/useProfilePhotos';
 import { compressProfilePhoto } from '../utils/imageUtils';
 import MultiAngleFaceModal, { FACE_ANGLES } from './MultiAngleFaceModal';
 import { 
@@ -30,6 +31,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
   const [profilePhotoOtpVerified, setProfilePhotoOtpVerified] = useState(false);
   const [profilePhotoOtpSkipped, setProfilePhotoOtpSkipped] = useState(false);
   const [showAngleModal, setShowAngleModal] = useState(false);
+  const profileUser = useProfilePhotos(user, showProfileModal || showAngleModal);
   const [profilePhotoOtpError, setProfilePhotoOtpError] = useState('');
   const profileImageInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
@@ -558,7 +560,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
             <div className="flex items-center gap-4 pb-4 border-b border-[#133966]">
               <div className="relative w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#00C49F] bg-[#040d1a] shadow-lg shrink-0">
                 <img
-                  src={user.profileAngles?.front || user.profileImage || '/logo.jpg'}
+                  src={profileUser?.profileAngles?.front || user.profileImage || '/logo.jpg'}
                   alt={user.name}
                   className="w-full h-full object-cover"
                   onError={(e) => { e.target.src = '/logo.jpg'; }}
@@ -608,7 +610,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
                   </div>
                   <div className="grid grid-cols-4 gap-2">
                     {FACE_ANGLES.filter(a => a.key !== 'front').map(({ key, label }) => {
-                      const url = user.profileAngles?.[key] || '';
+                      const url = profileUser?.profileAngles?.[key] || '';
                       return (
                         <button
                           key={key}
@@ -816,7 +818,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
       <MultiAngleFaceModal
         isOpen={showAngleModal}
         onClose={() => setShowAngleModal(false)}
-        user={user}
+        user={profileUser}
         onUserUpdated={onUserUpdated}
       />
 

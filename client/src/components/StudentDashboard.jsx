@@ -5,6 +5,7 @@ import {
   Award, Video, Camera
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
+import { useProfilePhotos } from '../hooks/useProfilePhotos';
 import MultiAngleFaceModal, { FACE_ANGLES } from './MultiAngleFaceModal';
 const TimetableTable = React.lazy(() => import('./TimetableTable'));
 const AcademicHub = React.lazy(() => import('./AcademicHub'));
@@ -18,6 +19,9 @@ export default function StudentDashboard({ user, onUserUpdated }) {
   const [loading, setLoading] = useState(() => getSavedTab(user?.role, 'attendance') === 'attendance');
   const [metrics, setMetrics] = useState(null);
   const [showAngleModal, setShowAngleModal] = useState(false);
+  const anglesComplete = ['front', 'left', 'right', 'top', 'bottom'].every(key =>
+    user?.photoAngleStatus?.[key] || user?.profileAngles?.[key] || (key === 'front' && user?.profileImage));
+  const profileUser = useProfilePhotos(user, !anglesComplete || showAngleModal);
 
   // Timetable state
   const [timetableSlots, setTimetableSlots] = useState([]);
@@ -194,13 +198,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
         </div>
 
         {/* 5-Angle Face Profile Gallery (shown only until all 5 angles are uploaded) */}
-        {!(
-          (user?.profileAngles?.front || user?.profileImage) &&
-          user?.profileAngles?.left &&
-          user?.profileAngles?.right &&
-          user?.profileAngles?.top &&
-          user?.profileAngles?.bottom
-        ) && (
+        {!anglesComplete && (
           <div className="mt-4 pt-4 border-t border-[#133966]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 flex-wrap">
               <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
@@ -208,8 +206,8 @@ export default function StudentDashboard({ user, onUserUpdated }) {
               </span>
               {FACE_ANGLES.map(({ key, label }) => {
                 const url = key === 'front'
-                  ? (user?.profileAngles?.front || user?.profileImage || '')
-                  : (user?.profileAngles?.[key] || '');
+                  ? (profileUser?.profileAngles?.front || user?.profileImage || '')
+                  : (profileUser?.profileAngles?.[key] || '');
                 return (
                   <button
                     key={key}
@@ -247,7 +245,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
       <MultiAngleFaceModal
         isOpen={showAngleModal}
         onClose={() => setShowAngleModal(false)}
-        user={user}
+        user={profileUser}
         onUserUpdated={onUserUpdated}
       />
 

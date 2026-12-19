@@ -211,7 +211,7 @@ export default function AdminDashboard({ user, testingMode = false }) {
 
   const loadStats = async () => {
     setLoadingStats(true);
-    try { const d = await api.getAdminStats(); setStats(d.stats); }
+    try { const d = await api.getAdminStats(activePage === 'attendance'); setStats(d.stats); }
     catch (e) { console.error(e); }
     finally { setLoadingStats(false); }
   };

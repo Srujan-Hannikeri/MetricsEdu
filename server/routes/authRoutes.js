@@ -15,6 +15,8 @@ router.post('/reset-password', authController.resetPassword);
 
 // Protected Auth routes
 router.get('/me', requireAuth, authController.getMe);
+router.get('/session', requireAuth, authController.checkSession);
+router.get('/profile-photos', requireAuth, authController.getProfilePhotos);
 router.post('/profile-image/request-otp', requireAuth, authController.requestProfilePhotoOtp);
 router.post('/profile-image/verify-otp', requireAuth, authController.verifyProfilePhotoOtp);
 router.put('/profile-image', requireAuth, uploadStudent.single('profileImage'), authController.updateProfileImage);

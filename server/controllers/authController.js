@@ -8,6 +8,7 @@ const emailService = require('../services/emailService');
 const { isTestingModeEnabled } = require('../services/testingModeService');
 const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 const { saveUploadedFile } = require('../services/uploadService');
+const { SESSION_USER_FIELDS, toSessionUser } = require('../services/sessionUser');
 const {
   INSTITUTIONS,
   getInstitutionTypeFilter,
@@ -509,20 +510,6 @@ exports.login = async (req, res) => {
     };
     if (role) query.role = role;
 
-    const SAFE_USER_PROJECTION = {
-      password: 0,
-      faceDescriptor: 0,
-      faceDescriptorVariants: 0,
-      humanFaceDescriptor: 0,
-      humanFaceDescriptorVariants: 0,
-      faceppToken: 0,
-      resetPasswordOTP: 0,
-      resetPasswordExpires: 0,
-      profilePhotoOtpHash: 0,
-      profilePhotoOtpExpires: 0,
-      profilePhotoOtpVerifiedAt: 0
-    };
-
     const user = await User.findOne(query)
       .select('_id password isActive currentSessionId lastActiveAt role email name adminId teacherId usn institutionType')
       .lean();
@@ -549,8 +536,8 @@ exports.login = async (req, res) => {
     const sessionUser = await User.findOneAndUpdate(
       { _id: user._id, currentSessionId: user.currentSessionId || null },
       { $set: { currentSessionId: sessionId, lastActiveAt: new Date() } },
-      { new: true, projection: SAFE_USER_PROJECTION }
-    ).lean();
+      { new: true }
+    ).select(SESSION_USER_FIELDS).lean();
     if (!sessionUser) {
       return res.status(409).json({
         success: false,
@@ -563,7 +550,7 @@ exports.login = async (req, res) => {
       success: true,
       message: 'Logged in successfully',
       token: generateToken(sessionUser, sessionId),
-      user: sessionUser
+      user: toSessionUser(sessionUser)
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -574,20 +561,21 @@ exports.login = async (req, res) => {
 // Get current logged-in user profile
 exports.getMe = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id)
-      .select('-password -faceDescriptor -faceDescriptorVariants -humanFaceDescriptor -humanFaceDescriptorVariants -faceppToken -resetPasswordOTP -resetPasswordExpires -profilePhotoOtpHash -profilePhotoOtpExpires -profilePhotoOtpVerifiedAt')
-      .lean();
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found' });
-    }
     return res.json({
       success: true,
-      user
+      user: toSessionUser(req.user)
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
+
+exports.getProfilePhotos = async (req, res) => {
+  const user = await User.findById(req.user._id).select('profileAngles').lean();
+  return res.json({ success: true, profileAngles: user?.profileAngles || {} });
+};
+
+exports.checkSession = (_req, res) => res.json({ success: true });
 
 exports.updateProfileImage = async (req, res) => {
   try {

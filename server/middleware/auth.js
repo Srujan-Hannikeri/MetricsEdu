@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { AUTH_USER_FIELDS, SESSION_USER_FIELDS } = require('../services/sessionUser');
 
 const requireAuth = async (req, res, next) => {
   const authorization = req.headers.authorization || '';
@@ -18,7 +19,7 @@ const requireAuth = async (req, res, next) => {
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
     const user = await User.findById(payload.id)
-      .select('-password -profileImage -faceDescriptor -faceDescriptorVariants -humanFaceDescriptor -humanFaceDescriptorVariants -faceppToken -profilePhotoOtpHash -profilePhotoOtpExpires -profilePhotoOtpVerifiedAt -resetPasswordOTP -resetPasswordExpires')
+      .select(req.route?.path === '/me' ? SESSION_USER_FIELDS : AUTH_USER_FIELDS)
       .lean();
     if (!user || !user.isActive) {
       return res.status(401).json({ success: false, message: 'Invalid or inactive account.' });

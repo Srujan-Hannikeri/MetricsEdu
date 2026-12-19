@@ -84,6 +84,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let timer;
     const refreshTestingMode = async () => {
       try {
         const mode = await api.getTestingMode();
@@ -91,6 +92,7 @@ export default function App() {
           setTestingModeAvailable(Boolean(mode.available));
           setTestingMode(Boolean(mode.enabled));
           setTestingModeError('');
+          if (!user && mode.available) timer = setTimeout(refreshTestingMode, 30000);
         }
       } catch (error) {
         if (active) {
@@ -102,10 +104,9 @@ export default function App() {
     };
 
     refreshTestingMode();
-    const interval = !user ? setInterval(refreshTestingMode, 30000) : null;
     return () => {
       active = false;
-      if (interval) clearInterval(interval);
+      if (timer) clearTimeout(timer);
     };
   }, [Boolean(user)]);
 
@@ -126,15 +127,18 @@ export default function App() {
     if (!user) return;
     const interval = setInterval(async () => {
       try {
-        await api.getMe();
+        await api.checkSession();
       } catch (err) {
         // Automatically handled by metricsedu:concurrent-logout in api.js
       }
     }, 30000);
 
+    let lastFocusCheck = Date.now();
     const handleFocus = async () => {
+      if (Date.now() - lastFocusCheck < 30000) return;
+      lastFocusCheck = Date.now();
       try {
-        await api.getMe();
+        await api.checkSession();
       } catch (err) {}
     };
     window.addEventListener('focus', handleFocus);

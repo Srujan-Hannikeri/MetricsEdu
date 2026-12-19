@@ -58,7 +58,8 @@ exports.getAdminStats = async (req, res) => {
     const tenantAdminId = getTenantAdminId(req.user);
     if (!tenantAdminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
 
-    const cacheKey = `${tenantAdminId.toString()}:${instType}`;
+    const includePhotos = req.query.includePhotos === 'true';
+    const cacheKey = `${tenantAdminId.toString()}:${instType}:${includePhotos}`;
     const cached = adminStatsCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < ADMIN_STATS_CACHE_TTL_MS) {
       res.set('Cache-Control', 'private, max-age=10, stale-while-revalidate=60');
@@ -89,7 +90,7 @@ exports.getAdminStats = async (req, res) => {
         { $group: { _id: null, average: { $avg: '$attendancePercentage' } } }
       ]),
       AttendanceSession.find(sessionFilter)
-        .select('course teacher sessionDate timeSlot attendancePercentage totalPresent totalEnrolled totalAbsent classPhoto teacherPhoto')
+        .select(`course teacher sessionDate timeSlot attendancePercentage totalPresent totalEnrolled totalAbsent${includePhotos ? ' classPhoto teacherPhoto' : ''}`)
         .populate('course', 'code title')
         .populate('teacher', 'name')
         .sort({ sessionDate: -1 })
@@ -1971,7 +1972,7 @@ exports.getTeacherTimetable = async (req, res) => {
     }
 
     const [slots, departmentSlots] = await Promise.all([slotsPromise, departmentSlotsPromise]);
-    return res.json({ success: true, slots, assignedSlots: slots, departmentSlots });
+    return res.json({ success: true, slots, departmentSlots });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }

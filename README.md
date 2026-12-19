@@ -171,3 +171,6 @@ The admin Users page searches and paginates results on the server (50 users per 
 Teacher rosters and student rosters can be filtered by department; PUC lists also support Science, Arts, and Commerce. Automatic division allocation distributes students as evenly as possible across the selected divisions. Teachers can switch between their assigned schedule and all timetables for their department.
 
 Schedule Setup keeps each subject's title and code identical across divisions while saving its teacher assignment per division. Enter total teaching hours for the semester; generation converts that total using the configured semester dates and distributes classes across Monday–Saturday. Division letters are stored as course metadata and are not added to course codes or titles. Timetables can be downloaded as CSV or PDF.
+# Production database indexes
+
+Production API instances do not build indexes during sign-in. Before deploying, run `npm run db:performance-indexes` from `server` with `MONGODB_URI` or `MONGO_URI` configured for the target database. The script creates declared indexes without dropping existing ones. Resolve any reported index conflicts before deployment. Set `MONGOOSE_AUTO_INDEX=true` to opt into automatic production index creation when needed.

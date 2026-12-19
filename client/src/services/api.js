@@ -1,5 +1,3 @@
-import { upload } from '@vercel/blob/client';
-
 const API_BASE = '/api';
 
 const INACTIVITY_LIMIT_MS = 15 * 24 * 60 * 60 * 1000;
@@ -61,7 +59,12 @@ export const setCachedUser = (user) => {
   if (typeof window === 'undefined') return;
   try {
     if (user) {
-      localStorage.setItem('metricsedu_cached_user', JSON.stringify(user));
+      const { profileAngles, currentSessionId, lastActiveAt, ...session } = user;
+      if (profileAngles) {
+        session.photoAngleStatus = Object.fromEntries(['front', 'left', 'right', 'top', 'bottom']
+          .map(angle => [angle, Boolean(profileAngles[angle] || (angle === 'front' && session.profileImage))]));
+      }
+      localStorage.setItem('metricsedu_cached_user', JSON.stringify(session));
       touchActivity();
     } else {
       localStorage.removeItem('metricsedu_cached_user');
@@ -111,6 +114,7 @@ export async function uploadBlob(file, category) {
   try {
     const token = getToken();
     if (!token) return null;
+    const { upload } = await import('@vercel/blob/client');
     const blob = await upload(`${category}/${file.name}`, file, {
       access: 'public',
       handleUploadUrl: '/api/campus/blob-upload',
@@ -262,6 +266,8 @@ export const api = {
   resetPassword: (role, identifier, email, otp, newPassword) =>
     request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ role, identifier, email, otp, newPassword }) }),
   getMe: () => request('/auth/me', { timeoutMs: 10000 }),
+  checkSession: () => request('/auth/session', { timeoutMs: 10000 }),
+  getProfilePhotos: () => request('/auth/profile-photos'),
 
   // ─── Teacher / Attendance ──────────────────────────────────────────────────
   getTeacherCourses: () => request('/attendance/courses'),
@@ -331,7 +337,7 @@ export const api = {
   registerStudentFaceAngles: (formData) => request('/student/register-face-angles', { method: 'POST', body: formData }),
 
   // ─── Admin: stats & users ─────────────────────────────────────────────────
-  getAdminStats: () => request('/admin/stats'),
+  getAdminStats: (includePhotos = false) => request(`/admin/stats${includePhotos ? '?includePhotos=true' : ''}`),
   getUsers: (role, paramsObj = {}) => {
     const params = new URLSearchParams();
     if (role) params.append('role', role);

@@ -5,17 +5,8 @@ const multer = require('multer');
 const path = require('path');
 const mongoose = require('mongoose');
 
-// Import Route handlers
-const authRoutes       = require('./routes/authRoutes');
-const attendanceRoutes = require('./routes/attendanceRoutes');
-const studentRoutes    = require('./routes/studentRoutes');
-const adminRoutes      = require('./routes/adminRoutes');
-const semesterRoutes   = require('./routes/semesterRoutes');
-const campusRoutes     = require('./routes/campusRoutes');
-const devRoutes        = require('./routes/devRoutes');
-const marksRoutes      = require('./routes/marksRoutes');
-const onlineClassRoutes  = require('./routes/onlineClassRoutes');
-const testingModeRoutes  = require('./routes/testingModeRoutes');
+// Load route groups on demand to reduce cold-start work for sign-in.
+const lazyRoutes = load => (req, res, next) => load()(req, res, next);
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -57,7 +48,7 @@ app.get('/api/health', (_req, res) => {
 //
 // We use maxPoolSize: 2 to give headroom for bursts and admin operations.
 // minPoolSize: 0 — never keep idle connections open (critical for serverless).
-// maxIdleTimeMS: 10 000 — close a connection after 10 s of inactivity.
+// Keep warm connections available across short gaps between requests.
 //
 // The global cache on `global._metricsedu_mongoose` reuses the connection
 // within the same warm function instance (same process lifetime), so
@@ -96,13 +87,16 @@ const connectDatabase = async () => {
   if (!mongoCache.promise) {
     mongoCache.promise = mongoose.connect(mongoUri, {
       dbName:                   DATABASE_NAME,
+      // Provision schema indexes with db:performance-indexes before production deployment.
+      autoIndex:                process.env.NODE_ENV !== 'production' || process.env.MONGOOSE_AUTO_INDEX === 'true',
+      autoCreate:               process.env.NODE_ENV !== 'production',
       maxPoolSize:              5,      // ← enough concurrency for parallel dashboard calls
       minPoolSize:              0,      // ← never hold idle connections open
       serverSelectionTimeoutMS: 5000,   // fail fast if Atlas is unreachable
       socketTimeoutMS:          20000,
       connectTimeoutMS:         5000,
       heartbeatFrequencyMS:     30000,  // was 10 000 — reduces monitor traffic
-      maxIdleTimeMS:            10000,  // close idle connections after 10 s
+      maxIdleTimeMS:            60000,
     }).then(m => {
       console.log('[DB] MongoDB connected — readyState:', mongoose.connection.readyState);
       mongoCache.conn = m.connection;
@@ -139,6 +133,7 @@ app.use('/api', async (req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.set('Pragma', 'no-cache');
   res.set('Expires', '0');
+  if (req.method === 'GET' && req.path === '/test-mode' && process.env.NODE_ENV !== 'development') return next();
   try {
     await connectDatabase();
     next();
@@ -149,16 +144,16 @@ app.use('/api', async (req, res, next) => {
 });
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
-app.use('/api/test-mode',   testingModeRoutes);
-app.use('/api/auth',        authRoutes);
-app.use('/api/attendance',  attendanceRoutes);
-app.use('/api/student',     studentRoutes);
-app.use('/api/admin',       adminRoutes);
-app.use('/api/semesters',   semesterRoutes);
-app.use('/api/campus',      campusRoutes);
-app.use('/api/dev',         devRoutes);
-app.use('/api/marks',       marksRoutes);
-app.use('/api/online-class', onlineClassRoutes);
+app.use('/api/test-mode',    lazyRoutes(() => require('./routes/testingModeRoutes')));
+app.use('/api/auth',         lazyRoutes(() => require('./routes/authRoutes')));
+app.use('/api/attendance',   lazyRoutes(() => require('./routes/attendanceRoutes')));
+app.use('/api/student',      lazyRoutes(() => require('./routes/studentRoutes')));
+app.use('/api/admin',        lazyRoutes(() => require('./routes/adminRoutes')));
+app.use('/api/semesters',    lazyRoutes(() => require('./routes/semesterRoutes')));
+app.use('/api/campus',       lazyRoutes(() => require('./routes/campusRoutes')));
+app.use('/api/dev',          lazyRoutes(() => require('./routes/devRoutes')));
+app.use('/api/marks',        lazyRoutes(() => require('./routes/marksRoutes')));
+app.use('/api/online-class', lazyRoutes(() => require('./routes/onlineClassRoutes')));
 
 // ─── Global error handler ─────────────────────────────────────────────────────
 app.use((err, req, res, next) => {
