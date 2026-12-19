@@ -71,7 +71,13 @@ export const setCachedUser = (user) => {
 
 const getCache = new Map();
 const inflightGets = new Map();
-const GET_CACHE_TTL_MS = 0; // Always fetch fresh data; inflightGets still deduplicates concurrent identical requests
+let cacheGeneration = 0;
+// Reference lists change less often than attendance, timetables and session state.
+const getCacheTtl = endpoint => {
+  const path = endpoint.split('?')[0];
+  if (path === '/semesters' || path === '/admin/courses' || path === '/attendance/courses') return 8000;
+  return 0;
+};
 
 export const getSavedTab = (role, fallback) => {
   if (typeof window === 'undefined') return fallback;
@@ -128,12 +134,16 @@ export async function request(endpoint, options = {}) {
   // Invalidate GET cache on any write mutation
   if (method !== 'GET') {
     getCache.clear();
+    inflightGets.clear();
+    cacheGeneration++;
   }
 
   const cacheKey = isGet ? `${token || 'anon'}:${endpoint}` : '';
+  const ttl = isGet ? getCacheTtl(endpoint) : 0;
+  const generation = cacheGeneration;
   if (isGet) {
     const cached = getCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < GET_CACHE_TTL_MS) {
+    if (ttl && cached && Date.now() - cached.ts < ttl) {
       return cached.data;
     }
     if (inflightGets.has(cacheKey)) {
@@ -208,7 +218,7 @@ export async function request(endpoint, options = {}) {
       err.data = data;
       throw err;
     }
-    if (isGet) {
+    if (isGet && ttl && generation === cacheGeneration) {
       if (getCache.size >= 100) {
         const oldestKey = getCache.keys().next().value;
         if (oldestKey) getCache.delete(oldestKey);
@@ -219,7 +229,9 @@ export async function request(endpoint, options = {}) {
   };
 
   if (isGet) {
-    const promise = execFetch().finally(() => inflightGets.delete(cacheKey));
+    const promise = execFetch().finally(() => {
+      if (inflightGets.get(cacheKey) === promise) inflightGets.delete(cacheKey);
+    });
     inflightGets.set(cacheKey, promise);
     return promise;
   }
@@ -336,6 +348,12 @@ export const api = {
     return request(`/admin/users?${params.toString()}`);
   },
   toggleUserStatus: (userId) => request(`/admin/users/${userId}/toggle-status`, { method: 'PATCH' }),
+  requestUserIdentityOtp: (userId, field, value) => request(`/admin/users/${userId}/identity-otp`, {
+    method: 'POST', body: JSON.stringify({ field, value })
+  }),
+  confirmUserIdentity: (userId, challengeId, currentOtp, newOtp) => request(`/admin/users/${userId}/identity-confirm`, {
+    method: 'POST', body: JSON.stringify({ challengeId, currentOtp, newOtp })
+  }),
 
   // ─── Admin: courses ────────────────────────────────────────────────────────
   getCourses: (paramsObj = {}) => {

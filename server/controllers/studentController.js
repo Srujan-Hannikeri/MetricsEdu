@@ -417,16 +417,12 @@ exports.getStudentDashboard = async (req, res) => {
       createdByAdmin: student.createdByAdmin
     };
 
-    const [cohortCourses, timetableCourseIds, recordedSessionCourseIds, unlinkedOnlineClasses] = await Promise.all([
+    const [cohortCourses, recordedSessionCourseIds, unlinkedOnlineClasses] = await Promise.all([
       Course.find(cohortCourseFilter)
         .select('code title teacher section')
         .populate('teacher', 'name')
         .sort({ createdAt: 1, _id: 1 })
         .lean(),
-      Timetable.find({
-        createdByAdmin: student.createdByAdmin,
-        division: studentDiv
-      }).distinct('course'),
       AttendanceSession.find({ 'records.student': studentId }).distinct('course'),
       OnlineClass.find({
         status: 'ended',
@@ -437,6 +433,11 @@ exports.getStudentDashboard = async (req, res) => {
         .lean()
     ]);
 
+    // Timetable documents belong to a tenant through their course reference.
+    const timetableCourseIds = await Timetable.distinct('course', {
+      course: { $in: cohortCourses.map(course => course._id) },
+      division: studentDiv
+    });
     const timetableSet = new Set(timetableCourseIds.map(id => id?.toString()).filter(Boolean));
     const recordedSet = new Set([
       ...recordedSessionCourseIds.map(id => id?.toString()).filter(Boolean),

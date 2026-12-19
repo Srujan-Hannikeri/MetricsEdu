@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { getSubjectTeacherId } from '../utils/subjectAssignment';
+import AdminUserIdentityModal from './AdminUserIdentityModal';
 const TimetableTable          = React.lazy(() => import('./TimetableTable'));
 const FacultyTrackerPage      = React.lazy(() => import('./FacultyTrackerPage'));
 const AdminAttendanceRegister = React.lazy(() => import('./AdminAttendanceRegister'));
@@ -172,6 +173,7 @@ export default function AdminDashboard({ user }) {
 
   // ── Users / Students state ─────────────────────────────────────────────────
   const [users, setUsers] = useState([]);
+  const [editingDirectoryUser, setEditingDirectoryUser] = useState(null);
   const [roleFilter, setRoleFilter] = useState('student');
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [userSearch, setUserSearch] = useState('');
@@ -201,7 +203,9 @@ export default function AdminDashboard({ user }) {
   // ─────────────────────────────────────────────────────────────────────────
   // The dependency-based loader below also runs on the initial render.
   // Keep stats separate so courses/teachers are not fetched twice at startup.
-  useEffect(() => { loadStats(); }, []);
+  useEffect(() => {
+    if (activePage === 'overview' || activePage === 'attendance') loadStats();
+  }, [activePage]);
 
   const loadStats = async () => {
     setLoadingStats(true);
@@ -231,8 +235,10 @@ export default function AdminDashboard({ user }) {
 
   // ── Reload courses whenever branch/sem changes ────────────────────────────
   useEffect(() => {
-    loadCoursesAndTeachers();
-  }, [selectedBranch, selectedSemester, selectedStandard, selectedPucYear, selectedPucDept]);
+    if (['timetable', 'courses', 'faculty-tracker'].includes(activePage)) {
+      loadCoursesAndTeachers();
+    }
+  }, [activePage, selectedBranch, selectedSemester, selectedStandard, selectedPucYear, selectedPucDept]);
 
   // ── Semester config loader ────────────────────────────────────────────────
   // allBranchConfigs: ALL semester configs for the selected branch (to show scheduled indicators)
@@ -2213,7 +2219,7 @@ export default function AdminDashboard({ user }) {
                     {isPUC && roleFilter === 'student' && <th className="text-left p-3">PUC Year</th>}
                     {isSchool && roleFilter === 'student' && <th className="text-left p-3">Standard</th>}
                     <th className="text-left p-3">Div</th>
-                    {roleFilter === 'student' && <th className="text-left p-3">Face</th>}
+                    {roleFilter === 'student' && <th className="text-left p-3">5-angle photos</th>}
                     <th className="text-left p-3">Status</th>
                     <th className="text-left p-3">Action</th>
                   </tr>
@@ -2221,7 +2227,7 @@ export default function AdminDashboard({ user }) {
                 <tbody>
                   {users.map(u => (
                       <tr key={u._id} className="border-t border-[#133966] hover:bg-[#0b2444]/30">
-                        <td className="p-3 text-white font-medium">{u.name}</td>
+                        <td className="p-3 text-white font-medium">{u.name}<div className="mt-0.5 text-[10px] text-slate-400">{u.email}</div></td>
                         <td className="p-3 font-mono text-cyan-300 text-[10px]">{u.usn || u.teacherId || u.adminId || '—'}</td>
                         {hasBranchSem && (
                           <td className="p-3 text-slate-400 text-[10px] max-w-[120px] truncate" title={u.branch || u.department}>{u.branch || u.department || '—'}</td>
@@ -2241,9 +2247,14 @@ export default function AdminDashboard({ user }) {
                         </td>
                         {roleFilter === 'student' && (
                           <td className="p-3">
-                            {u.faceRegistered
-                              ? <span className="text-[#00C49F] flex items-center gap-1"><CheckCircle2 className="w-3 h-3" />Yes</span>
-                              : <span className="text-amber-400 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />No</span>}
+                            {u.photoAngleStatus?.complete
+                              ? <span className="text-[#00C49F] flex items-center gap-1"><CheckCircle2 className="w-3 h-3" />5/5 complete</span>
+                              : <div className="text-amber-300">
+                                <span className="flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{u.photoAngleStatus?.count ?? 0}/5 uploaded</span>
+                                <div className="mt-0.5 text-[10px] text-slate-400">
+                                  Missing: {['front', 'left', 'right', 'top', 'bottom'].filter(angle => !u.photoAngleStatus?.uploaded?.includes(angle)).join(', ')}
+                                </div>
+                              </div>}
                           </td>
                         )}
                         <td className="p-3">
@@ -2252,10 +2263,16 @@ export default function AdminDashboard({ user }) {
                           </span>
                         </td>
                         <td className="p-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                          {['student', 'teacher'].includes(u.role) && <button type="button" onClick={() => setEditingDirectoryUser(u)}
+                            className="flex items-center gap-1 rounded-lg border border-[#00a896]/40 px-2.5 py-1 text-[10px] font-bold text-[#00C49F] hover:bg-[#00a896]/15">
+                            <Edit3 className="h-3 w-3" /> Edit details
+                          </button>}
                           <button onClick={() => handleToggleStatus(u._id)}
                             className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${u.isActive ? 'text-red-300 border-red-500/30 hover:bg-red-500/20' : 'text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'}`}>
                             {u.isActive ? 'Deactivate' : 'Activate'}
                           </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -2268,6 +2285,10 @@ export default function AdminDashboard({ user }) {
               </table>
             </div>
           )}
+          {editingDirectoryUser && <AdminUserIdentityModal key={editingDirectoryUser._id} user={editingDirectoryUser}
+            onClose={() => setEditingDirectoryUser(null)} onSaved={message => {
+              setEditingDirectoryUser(null); showBanner(message); loadUsers();
+            }} />}
           {!loadingUsers && usersPagination.totalPages > 1 && (
             <div className="flex items-center justify-between text-xs text-slate-400">
               <span>Page {usersPage} of {usersPagination.totalPages}</span>

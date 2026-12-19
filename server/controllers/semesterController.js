@@ -310,6 +310,8 @@ exports.addSubjects = async (req, res) => {
       }
     }
     sem.subjects = Array.from(uniqueSubjects.values());
+    sem.assignmentRevision = (sem.assignmentRevision || 0) + 1;
+    sem.syncedAssignmentRevision = -1;
     await sem.save();
 
     // Sync teacher assignment to matching Course and Timetable slots so Timetable updates immediately
@@ -365,67 +367,108 @@ exports.addSubjects = async (req, res) => {
   }
 };
 
-async function ensureCoursesForSemester(sem, adminUserId) {
-  if (!sem || !Array.isArray(sem.subjects) || sem.subjects.length === 0) return;
+const pendingCourseSyncs = new Map();
+function ensureCoursesForSemester(sem, adminUserId) {
+  if (!sem?._id) return Promise.resolve();
+  const key = String(sem._id) + ':' + (sem.assignmentRevision || 0);
+  if (!pendingCourseSyncs.has(key)) {
+    const operation = reconcileCoursesForSemester(sem, adminUserId)
+      .finally(() => pendingCourseSyncs.delete(key));
+    pendingCourseSyncs.set(key, operation);
+  }
+  return pendingCourseSyncs.get(key);
+}
+
+async function reconcileCoursesForSemester(sem, adminUserId) {
+  if (!sem) return;
+  if (!Array.isArray(sem.subjects) || sem.subjects.length === 0) return markAssignmentSync(sem);
   const instType = normalizeInstitutionType(sem.institutionType || 'institute');
   const instFilter = getInstitutionTypeFilter(instType);
+  const subjects = new Map();
 
   for (const sub of sem.subjects) {
     if (!sub?.code || !sub?.title) continue;
     const identity = normalizeSubject(sub.code, sub.title);
     const division = String(sub.division || identity.division || 'A').trim().toUpperCase();
+    subjects.set(identity.code + ':' + division, { sub, identity, division });
+  }
+  if (!subjects.size) return markAssignmentSync(sem);
 
-    const filter = {
-      createdByAdmin: adminUserId,
-      institutionType: instFilter,
-      code: identity.code,
-      section: division
-    };
-    if (instType === 'school' && sem.standard) {
-      filter.standard = sem.standard;
-    } else if (instType === 'pu_college') {
-      if (sem.pucYear) filter.pucYear = sem.pucYear;
-      if (sem.pucDept) filter.pucDept = sem.pucDept;
-    } else {
-      if (sem.branch) filter.branch = sem.branch;
-      if (sem.semesterNumber) filter.semester = sem.semesterNumber;
-    }
+  const cohort = { createdByAdmin: adminUserId, institutionType: instFilter };
+  if (instType === 'school' && sem.standard) {
+    cohort.standard = sem.standard;
+  } else if (instType === 'pu_college') {
+    if (sem.pucYear) cohort.pucYear = sem.pucYear;
+    if (sem.pucDept) cohort.pucDept = sem.pucDept;
+  } else {
+    if (sem.branch) cohort.branch = sem.branch;
+    if (sem.semesterNumber) cohort.semester = sem.semesterNumber;
+  }
 
-    const existing = await Course.find(filter)
-      .select('_id teacher semesterRef')
-      .lean();
-    if (!existing.length) {
-      await Course.create({
-        code: identity.code,
-        title: identity.title,
+  const existing = await Course.find({
+    ...cohort,
+    $or: Array.from(subjects.values(), ({ identity, division }) => ({ code: identity.code, section: division }))
+  }).select('_id code section semesterRef').lean();
+
+  const bySubject = new Map();
+  for (const course of existing) {
+    const key = course.code + ':' + course.section;
+    if (!bySubject.has(key)) bySubject.set(key, []);
+    bySubject.get(key).push(course);
+  }
+
+  const inserts = [];
+  const teacherGroups = new Map();
+  for (const [key, { sub, identity, division }] of subjects) {
+    const matches = bySubject.get(key) || [];
+    if (!matches.length) {
+      inserts.push({ insertOne: { document: {
+        code: identity.code, title: identity.title,
         department: sem.branch || sem.pucDept || sem.standard || 'General',
-        branch: sem.branch || '',
-        semester: sem.semesterNumber || 1,
-        semesterHours: sub.semesterHours ?? null,
-        institutionType: instType,
-        standard: sem.standard || '',
-        pucYear: sem.pucYear || '',
-        pucDept: sem.pucDept || '',
-        section: division,
-        semesterRef: sem._id,
-        createdByAdmin: adminUserId,
-        teacher: sub.teacher || null
-      });
-    } else {
-      // Setup owns the teacher assignment, including for older courses and slots.
-      const courseIds = existing
-        .filter(course => !course.semesterRef || String(course.semesterRef) === String(sem._id))
-        .map(course => course._id);
-      if (courseIds.length) {
-        const teacher = sub.teacher || null;
-        await Course.updateMany({ _id: { $in: courseIds }, teacher: { $ne: teacher } }, { $set: { teacher } });
-        await Timetable.updateMany({
-          course: { $in: courseIds },
-          institutionType: instFilter,
-          teacher: { $ne: teacher }
-        }, { $set: { teacher } });
-      }
+        branch: sem.branch || '', semester: sem.semesterNumber || 1,
+        semesterHours: sub.semesterHours ?? null, institutionType: instType,
+        standard: sem.standard || '', pucYear: sem.pucYear || '', pucDept: sem.pucDept || '',
+        section: division, semesterRef: sem._id, createdByAdmin: adminUserId, teacher: sub.teacher || null
+      } } });
+      continue;
     }
+    const ids = matches.filter(course => !course.semesterRef || String(course.semesterRef) === String(sem._id)).map(course => course._id);
+    if (!ids.length) continue;
+    const teacher = sub.teacher || null;
+    const teacherKey = String(teacher || '');
+    if (!teacherGroups.has(teacherKey)) teacherGroups.set(teacherKey, { teacher, ids: [] });
+    teacherGroups.get(teacherKey).ids.push(...ids);
+  }
+
+  // Batch the legacy assignment repair so reads do not make a round trip per subject.
+  const groups = Array.from(teacherGroups.values());
+  const courseWrites = [
+    ...inserts,
+    ...groups.map(({ teacher, ids }) => ({ updateMany: {
+      filter: { _id: { $in: ids }, teacher: { $ne: teacher } }, update: { $set: { teacher } }
+    } }))
+  ];
+  const slotWrites = groups.map(({ teacher, ids }) => ({ updateMany: {
+    filter: { course: { $in: ids }, institutionType: instFilter, teacher: { $ne: teacher } },
+    update: { $set: { teacher } }
+  } }));
+  await Promise.all([
+    courseWrites.length ? Course.bulkWrite(courseWrites) : Promise.resolve(),
+    slotWrites.length ? Timetable.bulkWrite(slotWrites) : Promise.resolve()
+  ]);
+  await markAssignmentSync(sem);
+}
+
+async function markAssignmentSync(sem) {
+  const revision = sem.assignmentRevision || 0;
+  const revisionFilter = revision === 0 ? { $in: [0, null] } : revision;
+  const marked = await Semester.updateOne(
+    { _id: sem._id, assignmentRevision: revisionFilter },
+    { $set: { syncedAssignmentRevision: revision } }
+  );
+  if (!marked.matchedCount) {
+    // A concurrent setup edit may have occurred during reconciliation.
+    await Semester.updateOne({ _id: sem._id }, { $set: { syncedAssignmentRevision: -1 } });
   }
 }
 exports.ensureCoursesForSemester = ensureCoursesForSemester;
@@ -447,6 +490,8 @@ exports.removeSubject = async (req, res) => {
       return identity.code !== targetCode ||
         (targetDivision && subjectDivision && subjectDivision !== targetDivision);
     });
+    sem.assignmentRevision = (sem.assignmentRevision || 0) + 1;
+    sem.syncedAssignmentRevision = -1;
     await sem.save();
     return res.json({ success: true, message: 'Subject removed.', semester: sem });
   } catch (err) {

@@ -18,4 +18,5 @@ const learningPostSchema = new mongoose.Schema({
   }]
 }, { timestamps: true });
 
+learningPostSchema.index({ adminId: 1, institutionType: 1, createdAt: -1 });
 module.exports = mongoose.model('LearningPost', learningPostSchema);

@@ -75,7 +75,7 @@ export default function StudentDashboard({ user, onUserUpdated }) {
     }
   }, [activeTab]);
 
-  if (loading) {
+  if (loading && activeTab === 'attendance') {
     return (
       <div className="max-w-7xl mx-auto px-4 py-20 text-center text-xs text-slate-400">
         <div className="w-8 h-8 border-2 border-[#00C49F] border-t-transparent rounded-full animate-spin mx-auto mb-3" />

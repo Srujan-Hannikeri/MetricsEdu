@@ -125,5 +125,6 @@ const attendanceSessionSchema = new mongoose.Schema({
 attendanceSessionSchema.index({ course: 1, sessionDate: -1 });
 attendanceSessionSchema.index({ teacher: 1, course: 1, sessionDate: -1 });
 attendanceSessionSchema.index({ 'records.student': 1, course: 1, sessionDate: -1 });
+attendanceSessionSchema.index({ 'records.student': 1, sessionDate: -1 });
 
 module.exports = mongoose.model('AttendanceSession', attendanceSessionSchema);

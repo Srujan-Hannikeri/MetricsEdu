@@ -36,6 +36,10 @@ const semesterSchema = new mongoose.Schema({
   isLocked: { type: Boolean, default: false },
   lockedAt: { type: Date, default: null },
 
+  // Existing configurations are reconciled once on their first read.
+  assignmentRevision: { type: Number, default: 0 },
+  syncedAssignmentRevision: { type: Number, default: -1 },
+
   // ── Subjects (added by admin; drives timetable generation) ─────────────────
   subjects: [
     {

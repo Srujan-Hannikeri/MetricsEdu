@@ -10,7 +10,7 @@ const dateValue = (date) => {
 const formatEventDate = (date) => new Date(`${String(date).slice(0, 10)}T00:00:00`).toLocaleDateString(undefined, {
   day: 'numeric', month: 'short', year: 'numeric'
 });
-const calendarDataCache = { events: null, semesters: null, timestamp: 0 };
+const calendarDataCache = { owner: null, events: null, semesters: null, timestamp: 0 };
 const eventGroupKey = event => JSON.stringify([
   event.title?.trim().toLowerCase(),
   event.description?.trim(),
@@ -133,11 +133,11 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [announcementFilter, setAnnouncementFilter] = useState('all');
   const [quizAnswers, setQuizAnswers] = useState({});
   const [activeQuizPostId, setActiveQuizPostId] = useState(null);
+  const [activeMaterialPostId, setActiveMaterialPostId] = useState(null);
   const [startedQuizzes, setStartedQuizzes] = useState({});
   const [quizRemainingSeconds, setQuizRemainingSeconds] = useState(null);
   const quizEndTimesRef = useRef({});
   const [submittingQuiz, setSubmittingQuiz] = useState({});
-  const [viewingResults, setViewingResults] = useState({});
   const [quizResultsData, setQuizResultsData] = useState({});
   const attachmentInputRef = useRef(null);
   const [loading, setLoading] = useState(true);
@@ -156,6 +156,11 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   }, [isAdmin, adminCohort.semester, adminCohort.standard, adminCohort.pucYear]);
 
   const loadData = async (isBackground = false) => {
+    if (calendarDataCache.owner !== user?._id) {
+      calendarDataCache.owner = user?._id;
+      calendarDataCache.events = null;
+      calendarDataCache.semesters = null;
+    }
     // Only show full loading spinner if we have no cached data yet
     if (!isBackground && (!calendarDataCache.events || !isCalendarPage)) {
       setLoading(true);
@@ -210,10 +215,10 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     }
   };
 
-  useEffect(() => { loadData(); }, [page, isTeacher, user?._id, adminCohort.branch, adminCohort.semester, adminCohort.standard, adminCohort.pucYear, adminCohort.pucDept, scheduledListCohort]);
+  useEffect(() => { loadData(); }, [page, isTeacher, user?._id]);
   useEffect(() => {
     // Silent background refresh on focus or interval
-    const refresh = () => loadData(true);
+    const refresh = () => { if (!document.hidden) loadData(true); };
     window.addEventListener('focus', refresh);
     const intervalId = window.setInterval(refresh, 60000);
     return () => {
@@ -635,22 +640,14 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     setStartedQuizzes(prev => ({ ...prev, [post._id]: true }));
   };
 
-  const toggleQuizResults = async (postId) => {
-    if (viewingResults[postId]) {
-      setViewingResults(prev => ({ ...prev, [postId]: false }));
-      return;
-    }
-    setViewingResults(prev => ({ ...prev, [postId]: true }));
+  const openQuizPreview = async postId => {
+    setActiveQuizPostId(postId);
     setQuizResultsData(prev => ({ ...prev, [postId]: { loading: true, results: [] } }));
     try {
       const res = await api.getQuizResults(postId);
-      setQuizResultsData(prev => ({
-        ...prev,
-        [postId]: { loading: false, results: res.results || [] }
-      }));
+      setQuizResultsData(prev => ({ ...prev, [postId]: { loading: false, results: res.results || [] } }));
     } catch (err) {
-      alert(err.message || 'Failed to load student marks.');
-      setQuizResultsData(prev => ({ ...prev, [postId]: { loading: false, results: [] } }));
+      setQuizResultsData(prev => ({ ...prev, [postId]: { loading: false, results: [], error: err.message || 'Could not load student scores.' } }));
     }
   };
 
@@ -1172,7 +1169,12 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                   {(isAdmin || post.author?._id === user?._id) && <button onClick={() => deletePost(post._id)} aria-label="Delete post" className="text-rose-300 hover:text-rose-200"><Trash2 className="h-3.5 w-3.5" /></button>}
                 </div>
                 {post.body && <p className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">{post.body}</p>}
-                {post.attachmentUrl && <a className="mt-3 inline-flex items-center gap-2 text-xs font-bold text-[#67e8f9] underline" href={post.attachmentUrl} target="_blank" rel="noreferrer"><FileText className="h-3.5 w-3.5" /> Open attached material</a>}
+                {post.type === 'material' ? (
+                  <button type="button" onClick={() => setActiveMaterialPostId(post._id)}
+                    className="mt-3 rounded-xl bg-[#00a896] px-4 py-2 text-xs font-black text-[#040d1a] hover:opacity-90">
+                    Open Material
+                  </button>
+                ) : post.attachmentUrl && <a className="mt-3 inline-flex items-center gap-2 text-xs font-bold text-[#67e8f9] underline" href={post.attachmentUrl} target="_blank" rel="noreferrer"><FileText className="h-3.5 w-3.5" /> Open attached material</a>}
                 {post.type === 'announcement' && (
                   <div className="mt-2.5">
                     {post.course || post.authorRole === 'teacher' ? (
@@ -1213,68 +1215,14 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                         </button>
                       </div>
                     ) : (
-                      <div className="space-y-3">
-                        <ol className="space-y-2 text-xs text-slate-300">
-                          {post.questions?.map((question, index) => (
-                            <li key={`${post._id}-${index}`} className="rounded-lg bg-[#071b34]/50 p-2.5">
-                              <p className="font-semibold text-white">{index + 1}. {question.prompt}</p>
-                              <div className="mt-1 space-y-0.5 pl-3 text-slate-400">
-                                {question.options?.map((option, optionIndex) => (
-                                  <p key={`${post._id}-${index}-${optionIndex}`} className={option === question.correctAnswer ? "font-bold text-emerald-400" : ""}>
-                                    <span className="mr-2 text-[#00C49F]">{String.fromCharCode(65 + optionIndex)}.</span>{option}
-                                    {option === question.correctAnswer && " (Correct)"}
-                                  </p>
-                                ))}
-                              </div>
-                            </li>
-                          ))}
-                        </ol>
-                        <div className="pt-2 border-t border-[#133966]/50">
-                          <button
-                            type="button"
-                            onClick={() => toggleQuizResults(post._id)}
-                            className="flex items-center gap-2 rounded-xl border border-[#00a896]/40 bg-[#00a896]/10 px-3 py-1.5 text-xs font-bold text-[#67e8f9] hover:bg-[#00a896]/20 transition-all"
-                          >
-                            <Users className="h-3.5 w-3.5" />
-                            {viewingResults[post._id] ? 'Hide Student Marks' : `View Student Marks (${post.submissionCount ?? 0})`}
-                          </button>
-                          {viewingResults[post._id] && (
-                            <div className="mt-3 rounded-xl border border-[#133966] bg-[#071b34] p-3 overflow-x-auto">
-                              {quizResultsData[post._id]?.loading ? (
-                                <p className="py-3 text-center text-xs text-slate-400">Loading student scores...</p>
-                              ) : quizResultsData[post._id]?.results?.length ? (
-                                <table className="w-full text-left text-xs text-slate-300 min-w-[360px]">
-                                  <thead className="border-b border-[#133966] text-[10px] uppercase text-slate-400">
-                                    <tr>
-                                      <th className="py-1.5 px-2">Student</th>
-                                      <th className="py-1.5 px-2">USN / ID</th>
-                                      <th className="py-1.5 px-2 text-center">Score</th>
-                                      <th className="py-1.5 px-2 text-center">Percentage</th>
-                                      <th className="py-1.5 px-2 text-right">Submitted</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-[#133966]/40">
-                                    {quizResultsData[post._id].results.map(r => (
-                                      <tr key={r._id} className="hover:bg-white/5">
-                                        <td className="py-1.5 px-2 font-medium text-white">{r.studentName}</td>
-                                        <td className="py-1.5 px-2 font-mono text-slate-400">{r.studentUsn || '—'}</td>
-                                        <td className="py-1.5 px-2 text-center font-bold text-[#00C49F]">{r.score} / {r.totalQuestions}</td>
-                                        <td className="py-1.5 px-2 text-center font-bold">
-                                          <span className={r.percentage >= 75 ? 'text-emerald-400' : r.percentage >= 40 ? 'text-amber-400' : 'text-rose-400'}>
-                                            {r.percentage}%
-                                          </span>
-                                        </td>
-                                        <td className="py-1.5 px-2 text-right text-[10px] text-slate-400">{new Date(r.submittedAt).toLocaleDateString()}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              ) : (
-                                <p className="py-3 text-center text-xs text-slate-400">No student submissions recorded yet.</p>
-                              )}
-                            </div>
-                          )}
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-[#133966] bg-[#071b34]/60 p-3">
+                        <div className="text-xs text-slate-300">
+                          {post.questions?.length || 0} questions · {post.submissionCount || 0} attempts
                         </div>
+                        <button type="button" onClick={() => openQuizPreview(post._id)}
+                          className="rounded-xl bg-[#00a896] px-4 py-2 text-xs font-black text-[#040d1a] hover:opacity-90">
+                          Open Quiz
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1285,6 +1233,37 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         ) : <p className="py-6 text-center text-xs text-slate-500">{isAnnouncementPage ? 'No announcements yet.' : 'No study materials or quizzes yet.'}</p>}
       </section>}
 
+      {activeMaterialPostId && typeof document !== 'undefined' && (() => {
+        const material = posts.find(post => post._id === activeMaterialPostId);
+        if (!material) return null;
+        return createPortal(
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-[#040d1a]/85 p-4 backdrop-blur-md"
+            onClick={e => { if (e.target === e.currentTarget) setActiveMaterialPostId(null); }}>
+            <div role="dialog" aria-modal="true" aria-label="Study material"
+              className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-2xl border border-[#133966] bg-[#071b34] p-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-[#133966] pb-3">
+                <div><h3 className="text-base font-black text-white">{material.title}</h3>
+                  <p className="mt-1 text-xs text-slate-400">{material.author?.name || 'MetricsEdu'}{material.course ? ' · ' + material.course.code : ''}</p></div>
+                <button type="button" aria-label="Close material window" onClick={() => setActiveMaterialPostId(null)} className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
+              </div>
+              <div className="overflow-y-auto py-4">
+                {material.body && <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">{material.body}</p>}
+                {material.attachmentUrl && /\.pdf(?:$|[?#])/i.test(material.attachmentUrl) && (
+                  <iframe title={material.title + ' attachment'} src={material.attachmentUrl}
+                    className="mt-3 h-[45vh] w-full rounded-lg border border-[#133966] bg-white" />
+                )}
+                {material.attachmentUrl && /\.(png|jpe?g|webp|gif)(?:$|[?#])/i.test(material.attachmentUrl) && (
+                  <img src={material.attachmentUrl} alt={material.title} className="mt-3 max-h-[45vh] w-full rounded-lg object-contain" />
+                )}
+                {material.attachmentUrl && <a href={material.attachmentUrl} target="_blank" rel="noreferrer"
+                  className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[#00a896]/50 px-3 py-2 text-xs font-bold text-[#67e8f9]"><FileText className="h-4 w-4" /> Open attachment</a>}
+              </div>
+              <button type="button" onClick={() => setActiveMaterialPostId(null)} className="self-end rounded-xl border border-[#133966] px-4 py-2 text-xs font-bold text-slate-300">Close</button>
+            </div>
+          </div>, document.body
+        );
+      })()}
+
       {/* ── QUIZ POPUP WINDOW (MODAL) ───────────────────────────────────────── */}
       {(() => {
         const activeQuizPost = activeQuizPostId ? posts.find(p => p._id === activeQuizPostId) : null;
@@ -1294,7 +1273,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             onClick={(e) => { if (e.target === e.currentTarget) setActiveQuizPostId(null); }}
             className="fixed inset-0 z-[10000] flex items-center justify-center bg-[#040d1a]/85 p-4 backdrop-blur-md"
           >
-            <div className="w-full max-w-lg rounded-2xl border border-[#133966] bg-[#071b34] p-4 sm:p-5 text-white shadow-2xl flex flex-col max-h-[88vh]">
+            <div role="dialog" aria-modal="true" aria-label="Quiz window" className="w-full max-w-lg rounded-2xl border border-[#133966] bg-[#071b34] p-4 sm:p-5 text-white shadow-2xl flex flex-col max-h-[88vh]">
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#133966]">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -1336,7 +1315,44 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
               </div>
 
               <div className="flex-1 overflow-y-auto py-4 space-y-3 pr-1">
-                {activeQuizPost.mySubmission ? (
+                {user?.role !== 'student' ? (
+                  <>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#00C49F]">Answer key</p>
+                    {activeQuizPost.questions?.map((question, index) => (
+                      <div key={index} className="rounded-xl border border-[#133966] bg-[#040d1a] p-3">
+                        <p className="text-sm font-bold text-white">{index + 1}. {question.prompt}</p>
+                        <div className="mt-2 space-y-1">
+                          {question.options?.map((option, optionIndex) => (
+                            <div key={optionIndex} className={option === question.correctAnswer
+                              ? 'rounded-lg bg-emerald-500/15 px-2 py-1 text-xs font-bold text-emerald-300'
+                              : 'px-2 py-1 text-xs text-slate-300'}>
+                              {String.fromCharCode(65 + optionIndex)}. {option}
+                              {option === question.correctAnswer && ' — Correct answer'}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    <div className="border-t border-[#133966] pt-3">
+                      <h4 className="mb-2 flex items-center gap-2 text-sm font-bold text-white"><Users className="h-4 w-4 text-[#00C49F]" /> Student scores</h4>
+                      {quizResultsData[activeQuizPost._id]?.loading ? (
+                        <p className="text-xs text-slate-400">Loading scores...</p>
+                      ) : quizResultsData[activeQuizPost._id]?.error ? (
+                        <p className="text-xs text-rose-300">{quizResultsData[activeQuizPost._id].error}</p>
+                      ) : quizResultsData[activeQuizPost._id]?.results?.length ? (
+                        <div className="space-y-1">
+                          {quizResultsData[activeQuizPost._id].results.map(result => (
+                            <div key={result._id} className="flex items-center justify-between gap-2 rounded-lg bg-[#040d1a] p-2.5">
+                              <div><p className="text-xs font-bold text-white">{result.studentName}</p>
+                                <p className="text-[10px] text-slate-400">{result.studentUsn || '—'}</p></div>
+                              <span className="text-xs font-bold text-[#00C49F]">{result.score}/{result.totalQuestions} ({result.percentage}%)</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : <p className="text-xs text-slate-400">No students have attempted this quiz yet.</p>}
+                    </div>
+                  </>
+                ) : activeQuizPost.mySubmission ? (
                   <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
                     <div className="flex items-center justify-between gap-2 pb-3 border-b border-emerald-500/20">
                       <div className="flex items-center gap-2">
@@ -1434,9 +1450,9 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                   onClick={() => setActiveQuizPostId(null)}
                   className="px-4 py-2 rounded-xl border border-[#133966] bg-[#040d1a] text-xs font-bold text-slate-300 hover:text-white"
                 >
-                  {activeQuizPost.mySubmission || startedQuizzes[activeQuizPost._id] ? 'Close' : 'Cancel'}
+                  {user?.role !== 'student' || activeQuizPost.mySubmission || startedQuizzes[activeQuizPost._id] ? 'Close' : 'Cancel'}
                 </button>
-                {!activeQuizPost.mySubmission && !startedQuizzes[activeQuizPost._id] && (
+                {user?.role === 'student' && !activeQuizPost.mySubmission && !startedQuizzes[activeQuizPost._id] && (
                   <button
                     type="button"
                     onClick={() => handleStartQuiz(activeQuizPost)}
@@ -1445,7 +1461,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                     Start Quiz
                   </button>
                 )}
-                {!activeQuizPost.mySubmission && startedQuizzes[activeQuizPost._id] && (
+                {user?.role === 'student' && !activeQuizPost.mySubmission && startedQuizzes[activeQuizPost._id] && (
                   <button
                     type="button"
                     onClick={() => handleQuizSubmit(activeQuizPost._id, activeQuizPost.questions)}

@@ -1,12 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const adminController = require('../controllers/adminController');
+const adminIdentityController = require('../controllers/adminIdentityController');
 const { requireAuth, isAdmin, isTeacher } = require('../middleware/auth');
 
 // ─── Stats & Users ────────────────────────────────────────────────────────────
 router.get('/stats', requireAuth, isAdmin, adminController.getAdminStats);
 router.get('/users', requireAuth, isAdmin, adminController.getUsers);
 router.patch('/users/:userId/toggle-status', requireAuth, isAdmin, adminController.toggleUserStatus);
+router.post('/users/:userId/identity-otp', requireAuth, isAdmin, adminIdentityController.requestChange);
+router.post('/users/:userId/identity-confirm', requireAuth, isAdmin, adminIdentityController.confirmChange);
 
 // ─── Courses ─────────────────────────────────────────────────────────────────
 // IMPORTANT: specific sub-routes must come BEFORE parameterised /:id routes

@@ -111,14 +111,15 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
   const isProfilePhotoChange = purpose === 'profile-photo';
   const isRegistration = purpose === 'registration';
   const isDeveloperAdminVerification = purpose === 'developer-admin';
+  const isAdminIdentity = purpose === 'admin-identity';
   const title = isProfilePhotoChange
     ? 'MetricsEdu - Profile Photo Verification Code'
     : isRegistration
       ? 'MetricsEdu - Email Verification Code'
       : isDeveloperAdminVerification
         ? 'MetricsEdu - Admin Email Verification Code'
-      : 'MetricsEdu - Password Reset Verification Code';
-  const validityMinutes = isProfilePhotoChange || isRegistration || isDeveloperAdminVerification ? 10 : 15;
+        : isAdminIdentity ? 'MetricsEdu - Account Change Verification Code' : 'MetricsEdu - Password Reset Verification Code';
+  const validityMinutes = isProfilePhotoChange || isRegistration || isDeveloperAdminVerification || isAdminIdentity ? 10 : 15;
   const contentHtml = `
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.6; color: #cbd5e1;">
         ${isProfilePhotoChange
@@ -127,6 +128,8 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
             ? `Use the verification code below to verify your email address and continue your ${recipientName} registration:`
             : isDeveloperAdminVerification
               ? 'Use this verification code to confirm the administrator email address before the institution account is created:'
+          : isAdminIdentity
+            ? 'Use this code to verify an administrator-requested change to your MetricsEdu account name or email address.'
           : isParent
           ? `You are receiving this verification code on behalf of student <strong style="color: #38bdf8;">${escapeHtml(studentName)}</strong> to reset the MetricsEdu account password.`
           : `We received a request to reset your MetricsEdu account password. Use the verification code below to complete the process:`}
@@ -156,7 +159,7 @@ exports.sendPasswordResetOTP = async ({ toEmail, recipientName, otp, isParent = 
   const mailOptions = {
     from: `"MetricsEdu Smart Classroom" <${process.env.SMTP_FROM?.trim() || 'metricsedu2@gmail.com'}>`,
     to: toEmail,
-    subject: `[${otp}] Your MetricsEdu ${isProfilePhotoChange ? 'Profile Photo' : isRegistration || isDeveloperAdminVerification ? 'Email' : 'Password Reset'} Verification Code`,
+    subject: `[${otp}] Your MetricsEdu ${isAdminIdentity ? 'Account Change' : isProfilePhotoChange ? 'Profile Photo' : isRegistration || isDeveloperAdminVerification ? 'Email' : 'Password Reset'} Verification Code`,
     html
   };
 

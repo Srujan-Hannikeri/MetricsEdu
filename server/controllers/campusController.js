@@ -427,10 +427,14 @@ exports.getQuizResults = async (req, res) => {
     }
 
     const adminId = getTenantAdminId(req.user);
-    const isAuthor = post.author.toString() === req.user._id.toString();
-    const isInstAdmin = req.user.role === 'admin' && post.adminId.toString() === adminId?.toString();
+    const sameInstitution = post.adminId.toString() === adminId?.toString() &&
+      normalizeInstitutionType(post.institutionType) === normalizeInstitutionType(req.user.institutionType);
+    const isAuthor = sameInstitution && post.author.toString() === req.user._id.toString();
+    const isInstAdmin = sameInstitution && req.user.role === 'admin';
+    const isAssignedTeacher = sameInstitution && req.user.role === 'teacher' && post.course &&
+      await Course.exists({ _id: post.course, createdByAdmin: adminId, teacher: req.user._id });
 
-    if (!isAuthor && !isInstAdmin) {
+    if (!isAuthor && !isInstAdmin && !isAssignedTeacher) {
       return res.status(403).json({ success: false, message: 'Access denied. Only the teacher or admin can view quiz results.' });
     }
 

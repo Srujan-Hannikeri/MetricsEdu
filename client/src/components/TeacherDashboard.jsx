@@ -377,17 +377,12 @@ export default function TeacherDashboard({ user }) {
   useEffect(() => {
     saveActiveTab(user?.role, activeTab);
     window.dispatchEvent(new CustomEvent('metricsedu:tab-changed', { detail: { tab: activeTab } }));
-    if (activeTab === 'timetable' && timetableScope === 'department' && departmentSlots.length === 0) {
-      loadAssignedSlots(true);
-    }
   }, [activeTab, timetableScope, user?.role]);
 
-  // When teacher switches to department timetable, always load fresh dept slots
+  const needsDepartmentTimetable = activeTab === 'timetable' && timetableScope === 'department';
   useEffect(() => {
-    if (timetableScope === 'department') {
-      loadAssignedSlots(true);
-    }
-  }, [timetableScope]);
+    loadAssignedSlots(needsDepartmentTimetable);
+  }, [needsDepartmentTimetable, user?._id]);
 
   useEffect(() => {
     if (activeTab === 'history') loadPastSessions();
@@ -404,7 +399,6 @@ export default function TeacherDashboard({ user }) {
   // Load on mount
   // ─────────────────────────────────────────────────────────────────────────
   useEffect(() => {
-    loadAssignedSlots();
     loadCourses();
   }, []);
 

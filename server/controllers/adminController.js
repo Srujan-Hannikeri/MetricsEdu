@@ -344,13 +344,21 @@ async function syncSetupTeachers(tenantAdminId, institutionType, scope = {}) {
     institutionType: getInstitutionTypeFilter(institutionType),
     isActive: true,
     ...scope
-  }).sort({ createdAt: -1 });
+  }).select('branch semesterNumber standard pucYear pucDept assignmentRevision syncedAssignmentRevision')
+    .sort({ createdAt: -1 }).lean();
   const seen = new Set();
+  const pending = [];
   for (const semester of semesters) {
     const key = JSON.stringify([semester.branch, semester.semesterNumber, semester.standard, semester.pucYear, semester.pucDept]);
     if (seen.has(key)) continue;
     seen.add(key);
-    await ensureCoursesForSemester(semester, tenantAdminId);
+    if (semester.syncedAssignmentRevision !== (semester.assignmentRevision || 0)) pending.push(semester._id);
+  }
+  if (!pending.length) return;
+  const configurations = await Semester.find({ _id: { $in: pending }, adminId: tenantAdminId });
+  // Limit parallel repairs to avoid exhausting the serverless connection pool.
+  for (let index = 0; index < configurations.length; index += 3) {
+    await Promise.all(configurations.slice(index, index + 3).map(semester => ensureCoursesForSemester(semester, tenantAdminId)));
   }
 }
 
@@ -1653,7 +1661,11 @@ exports.assignTeacherToCourse = async (req, res) => {
           normalizeCourseIdentity(item.code, item.title).code === identity.code &&
           String(item.division || normalizeCourseIdentity(item.code, item.title).division).toUpperCase() === targetDivision
         );
-        if (subject) subject.teacher = teacherId;
+        if (subject) {
+          subject.teacher = teacherId;
+          semesterConfig.assignmentRevision = (semesterConfig.assignmentRevision || 0) + 1;
+          semesterConfig.syncedAssignmentRevision = -1;
+        }
         await semesterConfig.save();
       }
     }
@@ -1710,7 +1722,13 @@ exports.getUsers = async (req, res) => {
       }];
     }
 
-    const projection = 'name email role adminId teacherId usn branch department semester standard pucYear pucDept section division faceRegistered isActive createdAt';
+    const projection = 'name email role adminId teacherId usn branch department semester standard pucYear pucDept section division faceRegistered profileAngles isActive createdAt';
+    const directoryUser = user => {
+      const angles = ['front', 'left', 'right', 'top', 'bottom'];
+      const uploaded = angles.filter(angle => Boolean(user.profileAngles?.[angle]));
+      const { profileAngles, ...safe } = user;
+      return { ...safe, photoAngleStatus: { uploaded, count: uploaded.length, complete: uploaded.length === angles.length } };
+    };
     const paginated = req.query.page !== undefined || req.query.limit !== undefined;
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
@@ -1723,13 +1741,13 @@ exports.getUsers = async (req, res) => {
       ]);
       return res.json({
         success: true,
-        users,
+        users: users.map(directoryUser),
         pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
       });
     }
 
     const users = await query;
-    return res.json({ success: true, users });
+    return res.json({ success: true, users: users.map(directoryUser) });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
