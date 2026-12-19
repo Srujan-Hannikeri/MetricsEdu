@@ -339,7 +339,7 @@ export default function App() {
             {!user ? (
               <AuthView onAuthSuccess={handleAuthSuccess} testingMode={testingMode} />
             ) : user.role === 'admin' ? (
-              <AdminDashboard user={user} />
+              <AdminDashboard user={user} testingMode={testingMode} />
             ) : user.role === 'teacher' ? (
               <TeacherDashboard user={user} />
             ) : user.role === 'student' ? (

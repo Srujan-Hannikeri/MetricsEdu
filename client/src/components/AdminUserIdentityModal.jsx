@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, ShieldCheck } from 'lucide-react';
 import { api } from '../services/api';
 
-export default function AdminUserIdentityModal({ user, onClose, onSaved }) {
+export default function AdminUserIdentityModal({ user, onClose, onSaved, testingMode = false }) {
   const [field, setField] = useState('name');
   const [value, setValue] = useState(user.name || '');
   const [challengeId, setChallengeId] = useState('');
@@ -29,6 +29,10 @@ export default function AdminUserIdentityModal({ user, onClose, onSaved }) {
     try {
       if (!challengeId) {
         const result = await api.requestUserIdentityOtp(user._id, field, value);
+        if (result.verificationSkipped) {
+          onSaved(result.message);
+          return;
+        }
         setChallengeId(result.challengeId);
         setMessage(result.message);
       } else {
@@ -59,6 +63,7 @@ export default function AdminUserIdentityModal({ user, onClose, onSaved }) {
           </button>)}
         </div>
         <form onSubmit={submit} className="space-y-3">
+          {testingMode && <p className="rounded-lg bg-amber-500/10 p-2 text-xs text-amber-300">Testing mode is on. Email verification will be skipped.</p>}
           <label className="block text-xs font-bold text-slate-300">New {field}
             <input className={inputClass + ' mt-1'} type={field === 'email' ? 'email' : 'text'} value={value}
               required disabled={Boolean(challengeId) || busy} onChange={event => setValue(event.target.value)} />
@@ -80,7 +85,7 @@ export default function AdminUserIdentityModal({ user, onClose, onSaved }) {
               setChallengeId(''); setCurrentOtp(''); setNewOtp(''); setMessage(''); setError('');
             }} className="rounded-xl border border-[#133966] px-3 py-2 text-xs font-bold text-slate-300">Start over</button>}
             <button type="submit" disabled={busy} className="rounded-xl bg-[#00a896] px-4 py-2 text-xs font-black text-[#040d1a] disabled:opacity-50">
-              {busy ? 'Please wait...' : challengeId ? 'Verify and save' : 'Send verification code'}
+              {busy ? 'Please wait...' : challengeId ? 'Verify and save' : testingMode ? 'Save changes' : 'Send verification code'}
             </button>
           </div>
         </form>

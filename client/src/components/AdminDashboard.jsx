@@ -80,7 +80,7 @@ function getSemesterSubjectGroups(subjects) {
   return Array.from(groups.values());
 }
 
-export default function AdminDashboard({ user }) {
+export default function AdminDashboard({ user, testingMode = false }) {
   const [activePage, setActivePage] = useState(() => {
     const savedTab = getSavedTab(user?.role, 'overview');
     return savedTab === 'schedule-setup' ? 'timetable' : savedTab;
@@ -2285,7 +2285,7 @@ export default function AdminDashboard({ user }) {
               </table>
             </div>
           )}
-          {editingDirectoryUser && <AdminUserIdentityModal key={editingDirectoryUser._id} user={editingDirectoryUser}
+          {editingDirectoryUser && <AdminUserIdentityModal key={editingDirectoryUser._id} user={editingDirectoryUser} testingMode={testingMode}
             onClose={() => setEditingDirectoryUser(null)} onSaved={message => {
               setEditingDirectoryUser(null); showBanner(message); loadUsers();
             }} />}

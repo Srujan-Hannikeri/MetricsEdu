@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Verification = require('../models/AdminIdentityVerification');
 const emailService = require('../services/emailService');
+const { isTestingModeEnabled } = require('../services/testingModeService');
 const { getTenantAdminId, getInstitutionTypeFilter } = require('../config/institutions');
 
 function targetFilter(req) {
@@ -45,6 +46,17 @@ exports.requestChange = async (req, res) => {
     if (field === 'email' && await User.exists({ email: normalized })) {
       return res.status(409).json({ success: false, message: 'This email is already in use.' });
     }
+    if (await isTestingModeEnabled()) {
+      const changes = { [field]: normalized };
+      if (field === 'email') changes.currentSessionId = null;
+      const result = await User.updateOne(
+        { ...targetFilter(req), email: user.email },
+        { $set: changes },
+        { runValidators: true }
+      );
+      if (!result.matchedCount) return res.status(409).json({ success: false, message: 'The user changed. Try again.' });
+      return res.json({ success: true, verificationSkipped: true, message: 'User updated. OTP skipped in testing mode.' });
+    }
     const id = new mongoose.Types.ObjectId();
     const currentCode = crypto.randomInt(100000, 1000000).toString();
     let newCode = '';
@@ -77,6 +89,7 @@ exports.requestChange = async (req, res) => {
     return res.json({ success: true, challengeId: id, message: field === 'email'
       ? 'Codes sent to the current and new email addresses.' : 'Code sent to the registered email address.' });
   } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ success: false, message: 'This email is already in use.' });
     return res.status(500).json({ success: false, message: 'Could not request verification.' });
   }
 };
