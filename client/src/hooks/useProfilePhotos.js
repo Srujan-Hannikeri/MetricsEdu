@@ -11,6 +11,6 @@ export function useProfilePhotos(user, enabled) {
     }).catch(error => console.warn('Could not load profile photos:', error.message));
     return () => { active = false; };
   }, [enabled, user?._id, user?.profileAngles]);
-  const angles = user?.profileAngles || (photos?.id === user?._id ? photos.angles : null);
+  const angles = user?.profileAngles || (photos && photos.id === user?._id ? photos.angles : null);
   return angles ? { ...user, profileAngles: angles } : user;
 }
