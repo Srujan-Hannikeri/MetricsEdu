@@ -11,6 +11,7 @@ const formatEventDate = (date) => new Date(`${String(date).slice(0, 10)}T00:00:0
   day: 'numeric', month: 'short', year: 'numeric'
 });
 const calendarDataCache = { owner: null, events: null, semesters: null, timestamp: 0 };
+const categoryLabels = { event: 'Campus event', exam: 'Exam', holiday: 'Holiday', academic_term: 'Academic Term' };
 const eventGroupKey = event => JSON.stringify([
   event.title?.trim().toLowerCase(),
   event.description?.trim(),
@@ -32,7 +33,16 @@ const eventCohortLabel = event => {
 };
 const groupEvents = events => {
   const groups = new Map();
-  events.forEach(event => {
+  const identity = event => JSON.stringify([
+    event.title?.trim().toLowerCase(), event.description?.trim() || '',
+    dateValue(event.startDate), dateValue(event.endDate), event.branch || '',
+    event.semester || '', event.standard || '', event.pucYear || '', event.pucDept || '', event.division || ''
+  ]);
+  const examIdentities = new Set(events.filter(event => event.category === 'exam').map(identity));
+  events.forEach(original => {
+    // Older duplicate campus events can share the exact identity of an exam.
+    const event = original.category === 'event' && examIdentities.has(identity(original))
+      ? { ...original, category: 'exam' } : original;
     const key = eventGroupKey(event);
     const group = groups.get(key);
     if (group) {
@@ -90,6 +100,9 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selectedDate, setSelectedDate] = useState(dateValue(new Date()));
   const [eventForm, setEventForm] = useState(EMPTY_EVENT);
+  const [editingEvent, setEditingEvent] = useState(null);
+  const [eventEditError, setEventEditError] = useState('');
+  const [eventEditSaving, setEventEditSaving] = useState(false);
   const [selectedEventCohort, setSelectedEventCohort] = useState('all');
   const [eventTarget, setEventTarget] = useState(() => {
     if (adminCohort.semester) return `semester:${adminCohort.semester}`;
@@ -346,7 +359,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
     })),
     ...scheduledEvents.map(event => ({
       id: event._id,
-      type: event.category === 'exam' ? 'Exam' : event.category === 'holiday' ? 'Holiday' : 'Event',
+      type: categoryLabels[event.category] || 'Campus event',
       title: event.title,
       category: event.category,
       startDate: event.startDate,
@@ -370,7 +383,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       const rows = [
         ['Type', 'Title', 'Category', 'Start Date', 'End Date', 'Semester / Class', 'Details'],
         ...scheduledRows.map(row => [
-          row.type, row.title, row.category, formatEventDate(row.startDate),
+          row.type, row.title, categoryLabels[row.category] || row.category, formatEventDate(row.startDate),
           formatEventDate(row.endDate), row.cohort, row.description
         ])
       ];
@@ -415,7 +428,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       margin: { top: 78, bottom: 32, left: 24, right: 24 },
       head: [['Type', 'Title', 'Category', 'Start Date', 'End Date', 'Semester / Class', 'Details']],
       body: scheduledRows.map(row => [
-        row.type, row.title, row.category.charAt(0).toUpperCase() + row.category.slice(1), formatEventDate(row.startDate),
+        row.type, row.title, categoryLabels[row.category] || row.category, formatEventDate(row.startDate),
         formatEventDate(row.endDate), row.cohort, row.description
       ]),
       styles: { font: 'helvetica', fontSize: 10.5, cellPadding: 7, overflow: 'linebreak', valign: 'middle', textColor: [30, 41, 59], lineColor: [203, 213, 225], lineWidth: 0.4 },
@@ -483,6 +496,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         return api.createAcademicEvent({
           ...eventForm,
           ...cohort,
+          category: eventForm.category,
           institutionType: user.institutionType
         });
       };
@@ -553,6 +567,30 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       await loadData();
     } catch (deleteError) {
       setError(deleteError.message);
+    }
+  };
+  const openEventEditor = row => {
+    setEventEditError('');
+    setEditingEvent({
+      ids: row.eventIds, title: row.title, description: row.description || '', category: row.category,
+      startDate: String(row.startDate).slice(0, 10), endDate: String(row.endDate).slice(0, 10), cohort: row.cohort
+    });
+  };
+  const saveEventEdit = async event => {
+    event.preventDefault();
+    setEventEditSaving(true);
+    setEventEditError('');
+    try {
+      await api.updateAcademicEventDetails(editingEvent.ids, {
+        title: editingEvent.title, description: editingEvent.description, category: editingEvent.category,
+        startDate: editingEvent.startDate, endDate: editingEvent.endDate
+      });
+      setEditingEvent(null);
+      await loadData();
+    } catch (error) {
+      setEventEditError(error.message || 'Could not update the scheduled event.');
+    } finally {
+      setEventEditSaving(false);
     }
   };
   const deletePost = async (postId) => {
@@ -757,7 +795,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             {selectedEvents.length ? <div className="space-y-2">{selectedEvents.map(event => (
               <article key={event._id} className="rounded-xl border border-[#133966] bg-[#071b34] p-3">
                 <div className="flex items-start justify-between gap-2">
-                  <div><span className="text-[9px] font-bold uppercase tracking-wider text-[#00C49F]">{event.category}</span><h4 className="mt-1 text-xs font-bold text-white">{event.title}</h4></div>
+                  <div><span className="text-[9px] font-bold uppercase tracking-wider text-[#00C49F]">{categoryLabels[event.category] || 'Campus event'}</span><h4 className="mt-1 text-xs font-bold text-white">{event.title}</h4></div>
                   {isAdmin && <button onClick={() => deleteEvent(event._ids || event._id)} aria-label="Delete event" className="text-rose-300 hover:text-rose-200"><Trash2 className="h-3.5 w-3.5" /></button>}
                 </div>
                 {event.description && <p className="mt-2 text-[11px] leading-relaxed text-slate-300">{event.description}</p>}
@@ -775,7 +813,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             <label className="flex flex-col gap-1 text-[10px] font-bold text-slate-300">
               Event type
               <select value={eventForm.category} onChange={e => setEventForm({ ...eventForm, category: e.target.value })} className="rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white">
-              <option value="event">Campus event</option><option value="holiday">Holiday</option><option value="exam">Examination</option>
+              <option value="event">Campus event</option><option value="holiday">Holiday</option><option value="exam">Examination</option><option value="academic_term">Academic Term</option>
               </select>
             </label>
             {eventForm.category === 'exam' ? (
@@ -907,7 +945,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
               {scheduledRows.map(row => (
                 <article key={row.id} className="flex flex-col gap-2 rounded-xl border border-[#133966] bg-[#071b34] p-3 sm:flex-row sm:items-start sm:justify-between">
                   <div>
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-[#00C49F]">{row.type === 'Semester' ? 'SEMESTER START / END DATES' : `${row.type} · ${row.category}`}</span>
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-[#00C49F]">{row.type === 'Semester' ? 'SEMESTER START / END DATES' : row.type}</span>
                     <h4 className="mt-1 text-xs font-bold text-white">{row.title}</h4>
                     <p className="mt-1 text-[10px] text-slate-300">
                       Start Date: {formatEventDate(row.startDate)} <span className="mx-1 text-slate-500">|</span> End Date: {formatEventDate(row.endDate)}
@@ -915,7 +953,10 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                     <p className="mt-1 text-[10px] text-slate-400">{row.cohort}</p>
                     {row.description && <p className="mt-2 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-400">{row.description}</p>}
                   </div>
-                  {isAdmin && row.eventIds && <button type="button" onClick={() => deleteEvent(row.eventIds || row.id)} aria-label={`Delete ${row.title}`} className="self-end text-rose-300 hover:text-rose-200 sm:self-start"><Trash2 className="h-3.5 w-3.5" /></button>}
+                  {isAdmin && row.eventIds && <div className="flex items-center gap-3 self-end sm:self-start">
+                    <button type="button" onClick={() => openEventEditor(row)} className="rounded-lg border border-[#00a896]/40 px-3 py-1.5 text-xs font-bold text-[#00C49F]">Edit</button>
+                    <button type="button" onClick={() => deleteEvent(row.eventIds || row.id)} aria-label={`Delete ${row.title}`} className="text-rose-300 hover:text-rose-200"><Trash2 className="h-3.5 w-3.5" /></button>
+                  </div>}
                 </article>
               ))}
             </div>
@@ -1232,6 +1273,45 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
           </div>
         ) : <p className="py-6 text-center text-xs text-slate-500">{isAnnouncementPage ? 'No announcements yet.' : 'No study materials or quizzes yet.'}</p>}
       </section>}
+
+      {isAdmin && editingEvent && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/75 p-4"
+          onClick={event => { if (event.target === event.currentTarget && !eventEditSaving) setEditingEvent(null); }}>
+          <form role="dialog" aria-modal="true" aria-label="Edit scheduled event" onSubmit={saveEventEdit}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-[#133966] bg-[#071b34] p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-white">Edit scheduled event</h3>
+              <button type="button" disabled={eventEditSaving} onClick={() => setEditingEvent(null)} aria-label="Close editor" className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
+            </div>
+            <p className="text-xs text-slate-400">Applies to {editingEvent.cohort}. The scheduled classes stay the same.</p>
+            <label className="block text-xs font-bold text-slate-300">Title
+              <input required maxLength={120} value={editingEvent.title} onChange={e => setEditingEvent({ ...editingEvent, title: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2 text-sm text-white" />
+            </label>
+            <label className="block text-xs font-bold text-slate-300">Type
+              <select value={editingEvent.category} onChange={e => setEditingEvent({ ...editingEvent, category: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2 text-sm text-white">
+                {Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {['startDate', 'endDate'].map(key => <label key={key} className="block text-xs font-bold text-slate-300">{key === 'startDate' ? 'Start date' : 'End date'}
+                <input type="date" required min={key === 'endDate' ? editingEvent.startDate : undefined} value={editingEvent[key]}
+                  onChange={e => setEditingEvent({ ...editingEvent, [key]: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-[#133966] bg-[#040d1a] px-2 py-2 text-xs text-white" />
+              </label>)}
+            </div>
+            <label className="block text-xs font-bold text-slate-300">Details
+              <textarea maxLength={2000} value={editingEvent.description} onChange={e => setEditingEvent({ ...editingEvent, description: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-[#133966] bg-[#040d1a] px-3 py-2 text-sm text-white" />
+            </label>
+            {eventEditError && <p role="alert" className="text-xs text-rose-300">{eventEditError}</p>}
+            <button type="submit" disabled={eventEditSaving} className="rounded-xl bg-[#00a896] px-4 py-2 text-xs font-black text-[#040d1a] disabled:opacity-50">
+              {eventEditSaving ? 'Saving...' : 'Save changes'}
+            </button>
+          </form>
+        </div>, document.body
+      )}
 
       {activeMaterialPostId && typeof document !== 'undefined' && (() => {
         const material = posts.find(post => post._id === activeMaterialPostId);

@@ -7,6 +7,7 @@ const { handleUpload } = require('@vercel/blob/client');
 
 router.get('/events', requireAuth, controller.getEvents);
 router.post('/events', requireAuth, isAdmin, controller.createEvent);
+router.patch('/events/details', requireAuth, isAdmin, controller.updateEventDetails);
 router.delete('/events/:id', requireAuth, isAdmin, controller.deleteEvent);
 router.get('/posts', requireAuth, controller.getPosts);
 router.post('/blob-upload', requireAuth, async (req, res, next) => {

@@ -72,7 +72,7 @@ exports.getEvents = async (req, res) => {
       .sort({ startDate: 1 })
       .limit(500)
       .lean();
-    res.set('Cache-Control', 'private, max-age=10, stale-while-revalidate=60');
+    res.set('Cache-Control', 'private, no-store');
     return res.json({ success: true, events });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -90,7 +90,7 @@ exports.createEvent = async (req, res) => {
     if (!title?.trim() || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
       return res.status(400).json({ success: false, message: 'Enter a title and valid start/end dates.' });
     }
-    if (!['holiday', 'exam', 'event'].includes(category || 'event')) {
+    if (!['holiday', 'exam', 'event', 'academic_term'].includes(category || 'event')) {
       return res.status(400).json({ success: false, message: 'Choose a valid calendar category.' });
     }
     const institution = INSTITUTIONS[institutionType];
@@ -106,7 +106,7 @@ exports.createEvent = async (req, res) => {
         ((pucYear && !institution.pucYears.includes(pucYear)) || (pucDept && !institution.pucDepts.includes(pucDept)))) {
       return res.status(400).json({ success: false, message: 'Choose a valid PUC cohort.' });
     }
-    const event = await AcademicEvent.create({
+    const eventFields = {
       adminId,
       institutionType,
       title: title.trim(),
@@ -120,8 +120,49 @@ exports.createEvent = async (req, res) => {
       pucYear: pucYear || '',
       pucDept: pucDept || '',
       division: division || ''
+    };
+    // Reuse an identical entry instead of scheduling an exam again as a campus event.
+    const titlePattern = new RegExp('^' + title.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+    const duplicate = await AcademicEvent.findOne({
+      adminId, institutionType, title: titlePattern, startDate: start, endDate: end,
+      branch: eventFields.branch, semester: eventFields.semester, standard: eventFields.standard,
+      pucYear: eventFields.pucYear, pucDept: eventFields.pucDept, division: eventFields.division
     });
+    if (duplicate && (duplicate.category === eventFields.category ||
+        ([duplicate.category, eventFields.category].includes('exam') && [duplicate.category, eventFields.category].includes('event')))) {
+      if (eventFields.category === 'exam' && duplicate.category === 'event') {
+        duplicate.category = 'exam';
+        await duplicate.save();
+      }
+      return res.json({ success: true, event: duplicate });
+    }
+    const event = await AcademicEvent.create(eventFields);
     return res.status(201).json({ success: true, event });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.updateEventDetails = async (req, res) => {
+  try {
+    const adminId = getTenantAdminId(req.user);
+    const { ids, category, title, description, startDate, endDate } = req.body;
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    if (!adminId || !Array.isArray(ids) || !ids.length || ids.length > 100 ||
+        !ids.every(id => require('mongoose').isValidObjectId(id)) ||
+        !['holiday', 'exam', 'event', 'academic_term'].includes(category) ||
+        typeof title !== 'string' || !title.trim() || title.trim().length > 120 ||
+        (description != null && (typeof description !== 'string' || description.length > 2000)) ||
+        !Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) {
+      return res.status(400).json({ success: false, message: 'Enter a valid title, type and date range.' });
+    }
+    const result = await AcademicEvent.updateMany({
+      _id: { $in: ids }, adminId, institutionType: getInstitutionTypeFilter(req.user.institutionType)
+    }, { $set: { category, title: title.trim(), description: description || '', startDate: start, endDate: end } },
+    { runValidators: true });
+    if (!result.matchedCount) return res.status(404).json({ success: false, message: 'Calendar event not found.' });
+    return res.json({ success: true, message: 'Scheduled event updated.' });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }

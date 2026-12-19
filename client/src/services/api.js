@@ -423,6 +423,7 @@ export const api = {
   // ─── Academic calendar and learning posts ────────────────────────────────
   getAcademicEvents: () => request('/campus/events'),
   createAcademicEvent: (data) => request('/campus/events', { method: 'POST', body: JSON.stringify(data) }),
+  updateAcademicEventDetails: (ids, details) => request('/campus/events/details', { method: 'PATCH', body: JSON.stringify({ ids, ...details }) }),
   deleteAcademicEvent: (eventId) => request(`/campus/events/${eventId}`, { method: 'DELETE' }),
   getLearningPosts: () => request('/campus/posts'),
   createLearningPost: (formData) => request('/campus/posts', { method: 'POST', body: formData }),
