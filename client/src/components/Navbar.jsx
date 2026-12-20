@@ -3,22 +3,13 @@ import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useProfilePhotos } from '../hooks/useProfilePhotos';
 import { compressProfilePhoto } from '../utils/imageUtils';
+import LiveClock from './LiveClock';
 import MultiAngleFaceModal, { FACE_ANGLES } from './MultiAngleFaceModal';
 import { 
   ShieldCheck, GraduationCap, School, LogOut, Sparkles, UserCheck, 
   X, Mail, User, BookOpen, CheckCircle2, ChevronRight, Clock, Bug,
   Menu, Video, Camera, Calendar, Megaphone, Award, TrendingUp, Users, Pencil, LoaderCircle, ClipboardList
 } from 'lucide-react';
-
-// Live clock hook
-function useLiveClock() {
-  const [time, setTime] = useState(new Date());
-  useEffect(() => {
-    const id = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(id);
-  }, []);
-  return time;
-}
 
 export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, onToggleMobileMenu, isMobileMenuOpen }) {
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -35,10 +26,6 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
   const [profilePhotoOtpError, setProfilePhotoOtpError] = useState('');
   const profileImageInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
-  const now = useLiveClock();
-
-  const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-  const dateStr = now.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
 
   // Handle navigation from mobile hamburger menu
   const handleMobileNav = (tabId) => {
@@ -275,10 +262,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
           <div className="flex shrink-0 items-center gap-2 sm:gap-3 ml-auto">
             {/* Live Clock (Desktop only) */}
             <div className="hidden lg:flex flex-col items-end px-3 py-1 rounded-xl bg-[#071b34] border border-[#133966]">
-              <div className="text-xs font-black font-mono text-[#00C49F] tracking-widest leading-none">
-                {timeStr}
-              </div>
-              <div className="text-[9px] text-slate-400 font-mono mt-0.5">{dateStr}</div>
+              <LiveClock />
             </div>
 
             {/* User Profile Pill */}
@@ -503,8 +487,7 @@ export default function Navbar({ user, onUserUpdated, onLogout, onOpenFeedback, 
             {/* Drawer Footer Actions */}
             <div className="p-3 border-t border-[#133966] bg-[#040d1a] space-y-2">
               <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono px-1">
-                <span>{timeStr}</span>
-                <span>{dateStr}</span>
+                <LiveClock variant="drawer" />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button

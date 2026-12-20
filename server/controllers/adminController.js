@@ -340,6 +340,17 @@ async function sanitizeTimetableTeacherCollisions(tenantAdminId, instType) {
 // ═══════════════════════════════════════════════════════════════════
 
 async function syncSetupTeachers(tenantAdminId, institutionType, scope = {}) {
+  const key = JSON.stringify([String(tenantAdminId), institutionType, Object.entries(scope).sort(([a], [b]) => a.localeCompare(b))]);
+  if (!setupSyncRequests.has(key)) {
+    const operation = runSetupTeacherSync(tenantAdminId, institutionType, scope)
+      .finally(() => setupSyncRequests.delete(key));
+    setupSyncRequests.set(key, operation);
+  }
+  return setupSyncRequests.get(key);
+}
+
+const setupSyncRequests = new Map();
+async function runSetupTeacherSync(tenantAdminId, institutionType, scope) {
   const { ensureCoursesForSemester } = require('./semesterController');
   const semesters = await Semester.find({
     adminId: tenantAdminId,
@@ -755,16 +766,23 @@ exports.saveTimetableChanges = async (req, res) => {
     const institutionType = normalizeInstitutionType(req.user.institutionType || 'institute');
     session = await Timetable.startSession();
     const applyChanges = async activeSession => {
-      const courses = await Course.find({ createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType) }).session(activeSession).lean();
+      const courses = await Course.find({ createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType) })
+        .select('_id code teacher branch department pucDept pucYear standard semester section').session(activeSession).lean();
       const courseMap = new Map(courses.map(course => [String(course._id), course]));
-      const originalSlots = await Timetable.find({ course: { $in: [...courseMap.keys()] }, institutionType: getInstitutionTypeFilter(institutionType) }).session(activeSession).lean();
+      const affectedDays = [...new Set(changes.filter(c => !c.deleteSlot).map(c => c.day).filter(Boolean))];
+      const changedIds = changes.filter(c => !c.isNew && /^[a-f\d]{24}$/i.test(String(c.slotId || ''))).map(c => c.slotId);
+      const originalSlots = await Timetable.find({
+        course: { $in: [...courseMap.keys()] }, institutionType: getInstitutionTypeFilter(institutionType),
+        $or: [{ day: { $in: affectedDays } }, { _id: { $in: changedIds } }]
+      }).session(activeSession).lean();
       const originalMap = new Map(originalSlots.map(slot => [String(slot._id), slot]));
       const finalMap = new Map(originalMap);
       const operations = [];
       const seen = new Set();
       const teacherIds = [...new Set(changes.filter(change => !change.deleteSlot).map(change => String(change.teacherId || '')).filter(Boolean))];
       if (teacherIds.some(id => !/^[a-f\d]{24}$/i.test(id))) fail('Select a valid teacher for each class.');
-      const teachers = await User.find({ _id: { $in: teacherIds }, role: 'teacher', createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType) }).session(activeSession).lean();
+      const teachers = await User.find({ _id: { $in: teacherIds }, role: 'teacher', createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType) })
+        .select('_id name branch department pucDept').session(activeSession).lean();
       const teacherMap = new Map(teachers.map(teacher => [String(teacher._id), teacher]));
       for (const change of changes) {
         const id = change.isNew ? String(new Timetable()._id) : String(change.slotId || '');
@@ -818,6 +836,19 @@ exports.saveTimetableChanges = async (req, res) => {
         if (others.some(slot => slot.classroom === next.classroom && slot.division !== next.division && overlap(slot))) fail(`Classroom ${next.classroom} is already occupied on ${next.day} at ${next.timeSlot}.`);
       }
       const completed = [];
+      if (activeSession) {
+        const writes = operations.map(({ original, next }) => {
+          if (!original) return { insertOne: { document: next } };
+          const filter = { _id: original._id, course: original.course, teacher: original.teacher, day: original.day, timeSlot: original.timeSlot };
+          return next ? { replaceOne: { filter, replacement: next } } : { deleteOne: { filter } };
+        });
+        if (writes.length) {
+          const result = await Timetable.bulkWrite(writes, { session: activeSession, ordered: true });
+          const expected = operations.filter(op => op.original).length;
+          if (result.matchedCount + result.deletedCount !== expected) fail('A slot changed while saving. Review the timetable and try again.', 409);
+        }
+        return operations;
+      }
       try {
         for (const operation of operations) {
           const { original, next } = operation;
@@ -841,14 +872,20 @@ exports.saveTimetableChanges = async (req, res) => {
         }
         throw error;
       }
+      return operations;
     };
+    let savedOperations;
     try {
-      await session.withTransaction(() => applyChanges(session));
+      await session.withTransaction(async () => { savedOperations = await applyChanges(session); });
     } catch (error) {
       if (error.code !== 20 && !/Transaction numbers are only allowed|replica set/i.test(error.message || '')) throw error;
-      await applyChanges(null);
+      savedOperations = await applyChanges(null);
     }
-    return res.json({ success: true, message: 'All timetable changes saved.' });
+    return res.json({
+      success: true, message: 'All timetable changes saved.',
+      slots: savedOperations.map(op => op.next).filter(Boolean),
+      deletedIds: savedOperations.filter(op => !op.next).map(op => op.original._id)
+    });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Could not save the timetable. Please try again.' });
   } finally {
@@ -1564,19 +1601,18 @@ exports.allocateDivisions = async (req, res) => {
     } else {
       if (!allocations || !Array.isArray(allocations))
         return res.status(400).json({ success: false, message: 'Allocations array required for manual mode.' });
-      for (const item of allocations) {
-        if (item.studentId && item.division) {
-          await User.findOneAndUpdate({
-            _id: item.studentId,
-            role: 'student',
+      const updates = allocations.filter(item => item.studentId && item.division).map(item => ({
+        updateOne: {
+          filter: {
+            _id: item.studentId, role: 'student',
             institutionType: getInstitutionTypeFilter(normalizeInstitutionType(req.user.institutionType || 'institute')),
             createdByAdmin: getTenantAdminId(req.user)
-          }, {
-            $set: { division: item.division.toUpperCase(), section: item.division.toUpperCase(), divisionAllocated: true }
-          });
+          },
+          update: { $set: { division: item.division.toUpperCase(), section: item.division.toUpperCase(), divisionAllocated: true } }
         }
-      }
-      return res.json({ success: true, message: `Updated divisions for ${allocations.length} students.` });
+      }));
+      const result = updates.length ? await User.bulkWrite(updates, { ordered: true }) : { matchedCount: 0 };
+      return res.json({ success: true, updatedCount: result.matchedCount, message: `Updated divisions for ${result.matchedCount} students.` });
     }
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });

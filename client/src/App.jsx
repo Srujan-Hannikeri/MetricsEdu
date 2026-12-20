@@ -125,21 +125,23 @@ export default function App() {
   // Periodic heartbeat / active session validator (detects if account logged in on another device)
   useEffect(() => {
     if (!user) return;
-    const interval = setInterval(async () => {
+    let checking = false;
+    const check = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
       try {
         await api.checkSession();
       } catch (err) {
         // Automatically handled by metricsedu:concurrent-logout in api.js
-      }
-    }, 30000);
+      } finally { checking = false; }
+    };
+    const interval = setInterval(check, 30000);
 
     let lastFocusCheck = Date.now();
     const handleFocus = async () => {
       if (Date.now() - lastFocusCheck < 30000) return;
       lastFocusCheck = Date.now();
-      try {
-        await api.checkSession();
-      } catch (err) {}
+      await check();
     };
     window.addEventListener('focus', handleFocus);
 

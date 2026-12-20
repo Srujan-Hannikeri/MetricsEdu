@@ -230,6 +230,13 @@ exports.addSubjects = async (req, res) => {
     if (sem.isLocked)
       return res.status(403).json({ success: false, message: 'Semester is locked. Unlock it to edit subjects.' });
 
+    const teacherIds = [...new Set(subjects.filter(sub => sub?.teacherId).map(sub => String(sub.teacherId)))];
+    const assignedTeachers = teacherIds.length ? await User.find({
+      _id: { $in: teacherIds }, role: 'teacher', createdByAdmin: adminUserId,
+      institutionType: getInstitutionTypeFilter(sem.institutionType)
+    }).select('_id branch department pucDept pucYear').lean() : [];
+    const teacherById = new Map(assignedTeachers.map(teacher => [String(teacher._id), teacher]));
+
     for (const sub of subjects) {
       if (!sub.code || !sub.title) continue;
       const normalized = normalizeSubject(sub.code, sub.title);
@@ -237,12 +244,7 @@ exports.addSubjects = async (req, res) => {
 
       // 1-teacher-1-subject per semester
       if (sub.teacherId) {
-        const teacher = await User.findOne({
-          _id: sub.teacherId,
-          role: 'teacher',
-          createdByAdmin: adminUserId,
-          institutionType: getInstitutionTypeFilter(sem.institutionType)
-        });
+        const teacher = teacherById.get(String(sub.teacherId));
         if (!teacher) {
           return res.status(400).json({ success: false, message: 'Choose a teacher from this institution.' });
         }

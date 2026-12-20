@@ -1,11 +1,15 @@
 const API_BASE = '/api';
 
 const INACTIVITY_LIMIT_MS = 15 * 24 * 60 * 60 * 1000;
+let lastActivityWrite = 0;
 
 export const touchActivity = () => {
   if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastActivityWrite < 60000) return;
   try {
-    localStorage.setItem('metricsedu_last_activity', String(Date.now()));
+    localStorage.setItem('metricsedu_last_activity', String(now));
+    lastActivityWrite = now;
   } catch {}
 };
 
@@ -38,6 +42,7 @@ export const getToken = () => {
 
 export const setToken = (token) => {
   localStorage.setItem('metricsedu_token', token);
+  lastActivityWrite = 0;
   touchActivity();
 };
 
@@ -78,7 +83,7 @@ let cacheGeneration = 0;
 // Reference lists change less often than attendance, timetables and session state.
 const getCacheTtl = endpoint => {
   const path = endpoint.split('?')[0];
-  if (path === '/semesters' || path === '/admin/courses' || path === '/attendance/courses') return 8000;
+  if (path === '/semesters' || path === '/admin/courses' || path === '/attendance/courses') return 15000;
   return 0;
 };
 
@@ -136,7 +141,8 @@ export async function request(endpoint, options = {}) {
   const isGet = method === 'GET' && !endpoint.startsWith('/auth/me') && !endpoint.startsWith('/online-class/');
 
   // Invalidate GET cache on any write mutation
-  if (method !== 'GET') {
+  const realtimeOnlyWrite = /^\/online-class\/session\/[^/]+\/(signal|signals|heartbeat)(?:\?|$)/.test(endpoint);
+  if (method !== 'GET' && !realtimeOnlyWrite) {
     getCache.clear();
     inflightGets.clear();
     cacheGeneration++;

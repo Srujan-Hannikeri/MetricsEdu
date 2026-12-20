@@ -806,9 +806,30 @@ export default function AdminDashboard({ user, testingMode = false }) {
     setSavingTimetableChanges(true);
     setTimetableNotice(null);
     try {
-      await api.saveTimetableChanges(pendingTimetableChanges);
+      const result = await api.saveTimetableChanges(pendingTimetableChanges);
       setPendingTimetableChanges([]);
-      await loadTimetable(selectedTimetableDiv, []);
+      if (Array.isArray(result.slots) && Array.isArray(result.deletedIds)) {
+        timetableRequestId.current += 1;
+        setLoadingTimetable(false);
+        const removed = new Set(result.deletedIds.map(String));
+        setTimetableFilterSlots(previous => {
+          const byId = new Map(previous.filter(slot => !removed.has(String(slot._id))).map(slot => [String(slot._id), slot]));
+          for (const slot of result.slots) {
+            const old = byId.get(String(slot._id));
+            const courseId = String(slot.course?._id || slot.course);
+            const teacherId = String(slot.teacher?._id || slot.teacher);
+            byId.set(String(slot._id), {
+              ...old, ...slot,
+              course: courses.find(c => String(c._id) === courseId) || slot.course,
+              teacher: teachersList.find(t => String(t._id) === teacherId) || slot.teacher
+            });
+          }
+          return [...byId.values()];
+        });
+      } else {
+        // Compatibility with older API deployments.
+        await loadTimetable(selectedTimetableDiv, []);
+      }
       const message = 'All timetable changes saved.';
       setTimetableNotice({ type: 'success', message });
       showBanner(message);
@@ -868,7 +889,14 @@ export default function AdminDashboard({ user, testingMode = false }) {
       if (requestId !== divisionRequestId.current) return;
       setDivisionLocked(true);
       setIsEditingDivisions(false);
-      await loadStudentsForDivisions();
+      if (res.updatedCount === allocations.length) {
+        setStudentsList(previous => previous.map(student => {
+          const division = divisionChanges[student._id];
+          return division ? { ...student, division, section: division, divisionAllocated: true } : student;
+        }));
+      } else {
+        await loadStudentsForDivisions();
+      }
     } catch (e) { showBanner(e.message, 'error'); }
     finally { setSavingDivisions(false); }
   };

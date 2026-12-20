@@ -1050,6 +1050,10 @@ export default function TeacherDashboard({ user }) {
       // ── Background face learning ──────────────────────────────────────────
       // Trains the system automatically from teacher corrections across all uploaded photos
       // and persists 128D + 512D embeddings to MongoDB so any device recognizes the face.
+      const learningPhotos = classroomPhotos.map(photo => ({
+        ...photo, learningPreview: photo.file ? URL.createObjectURL(photo.file) : photo.preview
+      }));
+      void (async () => {
       try {
         const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
         let learnedCount = 0;
@@ -1057,17 +1061,17 @@ export default function TeacherDashboard({ user }) {
         // Collect detections paired with their source photo across all analyzed photos
         const aiMatchedBySid = new Map();
         const unmatchedItems = [];
-        for (const photo of classroomPhotos) {
+        for (const photo of learningPhotos) {
           if (!photo?.preview || !photo?.result?.detections?.length) continue;
           for (const d of photo.result.detections) {
             if (!d.box) continue;
             if (d.isMatch && d.student) {
               const matchedSid = (d.student._id || d.student.id || d.student).toString();
               if (!aiMatchedBySid.has(matchedSid)) {
-                aiMatchedBySid.set(matchedSid, { preview: photo.preview, detection: d });
+                aiMatchedBySid.set(matchedSid, { preview: photo.learningPreview, detection: d });
               }
             } else if (!d.isMatch) {
-              unmatchedItems.push({ preview: photo.preview, detection: d });
+              unmatchedItems.push({ preview: photo.learningPreview, detection: d });
             }
           }
         }
@@ -1143,7 +1147,10 @@ export default function TeacherDashboard({ user }) {
       } catch (learningErr) {
         // Learning errors must never block or alert the teacher
         console.warn('[Face Learning] Background learning error:', learningErr.message);
+      } finally {
+        for (const photo of learningPhotos) if (photo.file) URL.revokeObjectURL(photo.learningPreview);
       }
+      })();
     } catch (e) { alert('Failed to save: ' + e.message); }
     finally { setSavingAttendance(false); }
   };

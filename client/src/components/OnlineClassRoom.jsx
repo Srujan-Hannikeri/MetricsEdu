@@ -1332,11 +1332,13 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   // 4. Sequential Safe Fast Polling Signal Loop (non-overlapping)
   // ───────────────────────────────────────────────────────────────────────────
   const startSignalLoop = () => {
+    let idlePolls = 0;
     const poll = async () => {
       if (!mountedRef.current) return;
       try {
         const res = await api.getOnlineClassSignals(classId, lastSignalTimeRef.current, lastSeqRef.current);
         if (!mountedRef.current) return;
+        idlePolls = res.signals?.length ? 0 : Math.min(idlePolls + 1, 4);
 
         if (res.latestSeq && res.latestSeq > lastSeqRef.current && (!res.signals || res.signals.length === 0)) {
           lastSeqRef.current = res.latestSeq;
@@ -1361,9 +1363,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
         }
       } catch (err) {
         // Silent poll error
+        idlePolls = Math.min(idlePolls + 1, 4);
       }
       if (mountedRef.current) {
-        signalTimeoutRef.current = setTimeout(poll, 350);
+        signalTimeoutRef.current = setTimeout(poll, [350, 500, 750, 1000, 1500][idlePolls]);
       }
     };
 

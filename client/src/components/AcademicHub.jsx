@@ -619,7 +619,16 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         if (attachmentUrl) formData.append('attachmentUrl', attachmentUrl);
         else formData.append('attachment', attachment);
       }
-      await api.createLearningPost(formData);
+      const result = await api.createLearningPost(formData);
+      if (result.post?._id) {
+        const post = result.post;
+        setPosts(previous => [{
+          ...post,
+          author: { _id: user?._id, name: user?.name, role: user?.role },
+          course: courses.find(course => String(course._id) === String(post.course)) || post.course,
+          ...(post.type === 'quiz' ? { submissionCount: 0 } : {})
+        }, ...previous]);
+      }
       setPostForm(previous => ({
         ...previous,
         title: '',
@@ -630,7 +639,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       }));
       setAttachment(null);
       if (attachmentInputRef.current) attachmentInputRef.current.value = '';
-      await loadData();
+      if (!result.post?._id) await loadData();
     } catch (saveError) {
       setError(saveError.message);
     } finally {
@@ -673,7 +682,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const deletePost = async (postId) => {
     try {
       await api.deleteLearningPost(postId);
-      await loadData();
+      setPosts(previous => previous.filter(post => post._id !== postId));
     } catch (deleteError) {
       setError(deleteError.message);
     }

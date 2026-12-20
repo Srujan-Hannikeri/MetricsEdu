@@ -4,13 +4,9 @@ import {
   GraduationCap, Building2, CheckCircle2, Layers, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { api } from '../services/api';
+import LiveClock from './LiveClock';
 
 // ─── Live clock hook ─────────────────────────────────────────────────────────
-function useLiveClock() {
-  const [t, setT] = useState(new Date());
-  useEffect(() => { const id = setInterval(() => setT(new Date()), 1000); return () => clearInterval(id); }, []);
-  return t;
-}
 
 // ─── Status badge ─────────────────────────────────────────────────────────────
 function StatusBadge({ status }) {
@@ -126,7 +122,6 @@ function TeacherCard({ teacher }) {
 
 // ─── Main FacultyTrackerPage ──────────────────────────────────────────────────
 export default function FacultyTrackerPage() {
-  const now = useLiveClock();
   const [teachers, setTeachers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [lastRefresh, setLastRefresh] = useState(null);
@@ -174,9 +169,6 @@ export default function FacultyTrackerPage() {
   const onlineCount = teachers.filter(t => t.status === 'online_class').length;
   const inCabinCount = teachers.filter(t => t.status === 'in_cabin').length;
 
-  const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-  const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-  const todayName = dayNames[now.getDay()];
 
   return (
     <div className="space-y-6">
@@ -197,8 +189,7 @@ export default function FacultyTrackerPage() {
           {/* Live clock + last refresh */}
           <div className="flex items-center justify-between md:justify-end gap-3 sm:gap-4 w-full md:w-auto">
             <div className="text-left md:text-right">
-              <div className="text-lg sm:text-xl font-black font-mono text-[#00C49F] tracking-widest">{timeStr}</div>
-              <div className="text-[10px] text-slate-400 font-mono">{todayName} · {now.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</div>
+              <LiveClock variant="tracker" />
               {lastRefresh && (
                 <div className="text-[10px] text-slate-500 mt-0.5">
                   Last updated: {lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}

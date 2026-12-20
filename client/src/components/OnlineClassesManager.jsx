@@ -27,15 +27,22 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
 
   useEffect(() => {
     loadInitialData();
-    // Poll active session every 3s so ended classes disable the Join button promptly
-    const timer = setInterval(checkActiveSession, 3000);
-    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer;
+    const poll = async () => {
+      if (!document.hidden) await checkActiveSession();
+      if (!stopped) timer = setTimeout(poll, 8000);
+    };
+    poll();
+    return () => { stopped = true; clearTimeout(timer); };
   }, [activeDivision, selectedDivision]);
 
   const loadInitialData = async () => {
     setLoading(true);
     await Promise.all([
-      checkActiveSession(),
       loadHistory(),
       isTeacher ? loadTeacherCourses() : Promise.resolve()
     ]);
