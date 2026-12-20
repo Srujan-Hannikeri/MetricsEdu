@@ -135,6 +135,12 @@ export default function AuthView({ onAuthSuccess, testingMode = false }) {
     resetRegistrationVerification();
   }, [testingMode]);
 
+  useEffect(() => {
+    if (mode !== 'login') return;
+    const timer = setTimeout(() => { preloadDashboard(selectedRole); }, 500);
+    return () => clearTimeout(timer);
+  }, [mode, selectedRole]);
+
   const handleRequestRegistrationOtp = async () => {
     setRegistrationEmailError('');
     setRegistrationEmailNotice('');

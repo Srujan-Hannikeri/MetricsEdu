@@ -8,7 +8,7 @@ const emailService = require('../services/emailService');
 const { isTestingModeEnabled } = require('../services/testingModeService');
 const profilePhotoOtpService = require('../services/profilePhotoOtpService');
 const { saveUploadedFile } = require('../services/uploadService');
-const { SESSION_USER_FIELDS, toSessionUser } = require('../services/sessionUser');
+const { LOGIN_SESSION_FIELDS, toSessionUser } = require('../services/sessionUser');
 const {
   INSTITUTIONS,
   getInstitutionTypeFilter,
@@ -492,6 +492,7 @@ exports.verifyRegistrationEmailOtp = async (req, res) => {
 
 exports.login = async (req, res) => {
   try {
+    const started = performance.now();
     const identifier = String(req.body.identifier || '').trim();
     const password = req.body.password;
     const role = req.body.role;
@@ -500,25 +501,33 @@ exports.login = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Identifier and password are required.' });
     }
 
-    const query = {
-      $or: [
-        { email: identifier.toLowerCase() },
-        { adminId: identifier },
-        { teacherId: identifier },
-        { usn: identifier.toUpperCase() }
-      ]
-    };
-    if (role) query.role = role;
-
-    const user = await User.findOne(query)
-      .select('_id password isActive currentSessionId lastActiveAt role email name adminId teacherId usn institutionType')
-      .lean();
+    if (role && !['admin', 'teacher', 'student'].includes(role)) {
+      return res.status(400).json({ success: false, message: 'Invalid role.' });
+    }
+    const idField = { admin: 'adminId', teacher: 'teacherId', student: 'usn' }[role];
+    const identifiers = idField
+      ? [{ [idField]: idField === 'usn' ? identifier.toUpperCase() : identifier }]
+      : [{ adminId: identifier }, { teacherId: identifier }, { usn: identifier.toUpperCase() }];
+    if (identifier.includes('@')) identifiers.push({ email: identifier.toLowerCase() });
+    const query = { $or: identifiers, ...(role ? { role } : {}) };
+    // Compute photo presence in MongoDB so image contents never travel with the login response.
+    const angles = ['front', 'left', 'right', 'top', 'bottom'];
+    const photoAngleStatus = Object.fromEntries(angles.map(angle => [angle, {
+      $ne: [{ $ifNull: [`$profileAngles.${angle}`, ''] }, '']
+    }]));
+    photoAngleStatus.front = { $or: [photoAngleStatus.front, { $ne: [{ $ifNull: ['$profileImage', ''] }, ''] }] };
+    const [user] = await User.aggregate([
+      { $match: query }, { $limit: 1 },
+      { $project: { password: 1, isActive: 1, currentSessionId: 1, lastActiveAt: 1, photoAngleStatus } }
+    ]);
+    const lookupDone = performance.now();
     if (!user || !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({ success: false, message: 'Invalid credentials.' });
     }
     if (!user.isActive) {
       return res.status(403).json({ success: false, message: 'Account is deactivated. Contact Admin.' });
     }
+    const passwordDone = performance.now();
 
     const hasRecentSession = user.currentSessionId &&
       user.lastActiveAt &&
@@ -537,7 +546,7 @@ exports.login = async (req, res) => {
       { _id: user._id, currentSessionId: user.currentSessionId || null },
       { $set: { currentSessionId: sessionId, lastActiveAt: new Date() } },
       { new: true }
-    ).select(SESSION_USER_FIELDS).lean();
+    ).select(LOGIN_SESSION_FIELDS).lean();
     if (!sessionUser) {
       return res.status(409).json({
         success: false,
@@ -546,11 +555,12 @@ exports.login = async (req, res) => {
       });
     }
 
+    res.append('Server-Timing', `account;dur=${(lookupDone - started).toFixed(1)}, password;dur=${(passwordDone - lookupDone).toFixed(1)}, session;dur=${(performance.now() - passwordDone).toFixed(1)}`);
     return res.status(200).json({
       success: true,
       message: 'Logged in successfully',
       token: generateToken(sessionUser, sessionId),
-      user: toSessionUser(sessionUser)
+      user: toSessionUser({ ...sessionUser, photoAngleStatus: user.photoAngleStatus })
     });
   } catch (error) {
     console.error('Login error:', error);

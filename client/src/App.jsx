@@ -57,9 +57,8 @@ const AdminDashboard = lazyWithRetry(loadAdminDashboard);
 const DeveloperPortal = lazyWithRetry(loadDeveloperPortal);
 
 export const preloadDashboard = (role) => {
-  if (role === 'teacher') loadTeacherDashboard();
-  else if (role === 'student') loadStudentDashboard();
-  else if (role === 'admin') loadAdminDashboard();
+  const load = { teacher: loadTeacherDashboard, student: loadStudentDashboard, admin: loadAdminDashboard }[role];
+  return load ? load().catch(() => {}) : Promise.resolve();
 };
 
 import { api, getToken, removeToken, getSavedTab, saveActiveTab, clearSavedTab, getCachedUser, setCachedUser } from './services/api';

@@ -135,7 +135,11 @@ app.use('/api', async (req, res, next) => {
   res.set('Expires', '0');
   if (req.method === 'GET' && req.path === '/test-mode' && process.env.NODE_ENV !== 'development') return next();
   try {
+    const started = performance.now();
     await connectDatabase();
+    if (req.method === 'POST' && req.path === '/auth/login') {
+      res.append('Server-Timing', `dbconnect;dur=${(performance.now() - started).toFixed(1)}`);
+    }
     next();
   } catch (err) {
     console.error('[DB] Could not connect to MongoDB:', err.message);
