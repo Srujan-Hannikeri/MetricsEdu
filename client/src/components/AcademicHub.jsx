@@ -3,6 +3,17 @@ import { createPortal } from 'react-dom';
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Megaphone, BookOpen, FileText, Trash2, Upload, Plus, RefreshCw, Download, Check, Award, CheckCircle2, XCircle, Users, X, Clock } from 'lucide-react';
 import { api } from '../services/api';
 
+const extensionWindowMs = 5 * 24 * 60 * 60 * 1000;
+const quizLocked = (post, now = Date.now()) => Boolean(post?.deadlineAt && now >= new Date(post.deadlineAt).getTime());
+const canExtendQuiz = (post, now) => {
+  const original = post.originalDeadlineAt || post.deadlineAt;
+  return !original || (quizLocked(post, now) && now < new Date(original).getTime() + extensionWindowMs);
+};
+const localDateTime = date => {
+  const d = new Date(date);
+  return `${dateValue(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
 const dateValue = (date) => {
   const value = new Date(date);
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
@@ -171,7 +182,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [selectedSubjectId, setSelectedSubjectId] = useState('all');
   const [postForm, setPostForm] = useState({
     type: 'announcement', title: '', body: '', courseId: '',
-    durationMinutes: 10,
+    durationMinutes: 10, deadlineAt: '',
     questions: [createEmptyQuestion()]
   });
   const [attachment, setAttachment] = useState(null);
@@ -184,6 +195,24 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   const [activeMaterialPostId, setActiveMaterialPostId] = useState(null);
   const [startedQuizzes, setStartedQuizzes] = useState({});
   const [quizRemainingSeconds, setQuizRemainingSeconds] = useState(null);
+  const [quizNow, setQuizNow] = useState(Date.now);
+  const [deadlineEditor, setDeadlineEditor] = useState(null);
+  const [deadlineError, setDeadlineError] = useState('');
+  useEffect(() => {
+    const boundaries = posts.filter(p => p.type === 'quiz' && p.deadlineAt).flatMap(p => [
+      new Date(p.deadlineAt).getTime(),
+      new Date(p.originalDeadlineAt || p.deadlineAt).getTime() + extensionWindowMs
+    ]).filter(Number.isFinite).sort((a, b) => a - b);
+    let timer;
+    const schedule = () => {
+      const now = Date.now();
+      setQuizNow(now);
+      const next = boundaries.find(t => t > now);
+      if (next) timer = setTimeout(schedule, Math.min(2147483647, next - now + 10));
+    };
+    schedule();
+    return () => clearTimeout(timer);
+  }, [posts]);
   const quizEndTimesRef = useRef({});
   const [submittingQuiz, setSubmittingQuiz] = useState({});
   const [quizResultsData, setQuizResultsData] = useState({});
@@ -566,6 +595,10 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       if (isTeacher) {
         formData.append('courseId', postForm.courseId);
         if (postType === 'quiz') {
+          if (!postForm.deadlineAt || new Date(postForm.deadlineAt).getTime() <= Date.now()) {
+            throw new Error('Choose a future quiz deadline.');
+          }
+          formData.append('deadlineAt', new Date(postForm.deadlineAt).toISOString());
           const questions = postForm.questions.map(question => {
             const options = question.options.map(option => option.trim());
             return {
@@ -592,6 +625,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
         title: '',
         body: '',
         durationMinutes: 10,
+        deadlineAt: '',
         questions: [createEmptyQuestion()]
       }));
       setAttachment(null);
@@ -655,6 +689,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   };
 
   const handleQuizSubmit = async (postId, questions, allowPartial = false) => {
+    if (quizLocked(posts.find(p => p._id === postId))) return;
     const postAnswers = quizAnswers[postId] || {};
     const formatted = questions.map((_, idx) => ({
       questionIndex: idx,
@@ -702,6 +737,10 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
       quizEndTimesRef.current[post._id] = Date.now() + durationMins * 60 * 1000;
     }
     const tick = () => {
+      if (quizLocked(post)) {
+        setQuizRemainingSeconds(0);
+        return;
+      }
       const remaining = Math.max(0, Math.ceil((quizEndTimesRef.current[post._id] - Date.now()) / 1000));
       setQuizRemainingSeconds(remaining);
       if (remaining === 0 && !submittingQuiz[post._id]) {
@@ -714,11 +753,24 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
   }, [activeQuizPostId, posts, user?.role, startedQuizzes]);
 
   const handleStartQuiz = (post) => {
+    if (quizLocked(post)) return;
     const durationMins = Math.max(1, Number(post?.durationMinutes) || 10);
     if (!quizEndTimesRef.current[post._id]) {
       quizEndTimesRef.current[post._id] = Date.now() + durationMins * 60 * 1000;
     }
     setStartedQuizzes(prev => ({ ...prev, [post._id]: true }));
+  };
+
+  const saveQuizDeadline = async event => {
+    event.preventDefault();
+    setDeadlineError('');
+    try {
+      const result = await api.updateQuizDeadline(deadlineEditor.id, new Date(deadlineEditor.value).toISOString());
+      setPosts(prev => prev.map(p => p._id === deadlineEditor.id ? { ...p, deadlineAt: result.post.deadlineAt, originalDeadlineAt: result.post.originalDeadlineAt } : p));
+      setDeadlineEditor(null);
+    } catch (err) {
+      setDeadlineError(err.message || 'Could not update the deadline.');
+    }
   };
 
   const openQuizPreview = async postId => {
@@ -1065,6 +1117,12 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
             <textarea value={postForm.body} onChange={e => setPostForm({ ...postForm, body: e.target.value })} rows={3} placeholder="Announcement or material details" className="w-full min-w-0 max-w-full md:col-span-2 rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-xs text-white" />
             {isTeacher && isMaterialsPage && postForm.type === 'quiz' && (
               <div className="md:col-span-2 space-y-4">
+                <label className="block space-y-2 text-xs font-bold text-cyan-200">
+                  Quiz deadline date and time
+                  <input required type="datetime-local" value={postForm.deadlineAt}
+                    onChange={e => setPostForm({ ...postForm, deadlineAt: e.target.value })}
+                    className="block w-full rounded-xl border border-[#133966] bg-[#071b34] px-3 py-2 text-white" />
+                </label>
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#133966] bg-[#071b34] px-4 py-3">
                   <div className="flex items-center gap-2 text-xs font-bold text-cyan-200">
                     <Clock className="h-4 w-4 text-[#00C49F]" />
@@ -1297,6 +1355,30 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 )}
                 {post.type === 'quiz' && (
                   <div className="mt-3 space-y-4">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                      <Clock className="h-4 w-4 text-[#00C49F]" />
+                      {post.deadlineAt ? <>Deadline {new Date(post.deadlineAt).toLocaleString()}</> : 'No deadline set'}
+                      {quizLocked(post, quizNow) && <span className="rounded-full bg-rose-500/20 px-2 py-1 text-rose-300">Locked</span>}
+                    </div>
+                    {isTeacher && String(post.author?._id || post.author) === String(user?._id || user?.id) && canExtendQuiz(post, quizNow) && (
+                      <div>
+                        {deadlineEditor?.id === post._id ? (
+                          <form onSubmit={saveQuizDeadline} className="flex flex-wrap items-center gap-2">
+                            <input required type="datetime-local" value={deadlineEditor.value}
+                              onChange={e => setDeadlineEditor({ ...deadlineEditor, value: e.target.value })}
+                              className="rounded-lg border border-[#133966] bg-[#040d1a] px-3 py-2 text-xs text-white" />
+                            <button className="rounded-lg bg-[#00a896] px-3 py-2 text-xs font-bold text-[#040d1a]">Save deadline</button>
+                            <button type="button" onClick={() => setDeadlineEditor(null)} className="text-xs text-slate-300">Cancel</button>
+                            {deadlineError && <p className="w-full text-xs text-rose-300">{deadlineError}</p>}
+                          </form>
+                        ) : (
+                          <button type="button" onClick={() => { setDeadlineError(''); setDeadlineEditor({ id: post._id, value: localDateTime(Date.now() + 86400000) }); }}
+                            className="rounded-lg border border-[#00a896]/50 px-3 py-2 text-xs font-bold text-[#00C49F]">
+                            {post.deadlineAt ? 'Extend deadline' : 'Set deadline'}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {user?.role === 'student' ? (
                       <div className="flex items-center justify-between gap-3 rounded-xl border border-[#133966] bg-[#071b34]/60 p-3">
                         <div className="text-xs">
@@ -1309,12 +1391,13 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                             </span>
                           ) : (
                             <span className="text-[11px] text-amber-300">
-                              Tap Open to attempt this quiz
+                              {quizLocked(post, quizNow) ? 'Deadline passed' : 'Tap Open to attempt this quiz'}
                             </span>
                           )}
                         </div>
                         <button
                           type="button"
+                          disabled={!post.mySubmission && quizLocked(post, quizNow)}
                           onClick={() => setActiveQuizPostId(post._id)}
                           className="shrink-0 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] px-4 py-2 text-xs font-black text-[#040d1a] hover:opacity-90 active:scale-95 transition-all cursor-pointer touch-manipulation"
                         >
@@ -1434,7 +1517,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {!activeQuizPost.mySubmission && quizRemainingSeconds !== null && (
+                  {!activeQuizPost.mySubmission && !quizLocked(activeQuizPost, quizNow) && quizRemainingSeconds !== null && (
                     <div className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-mono text-xs font-black ${
                       quizRemainingSeconds <= 30
                         ? 'border-rose-500/60 bg-rose-500/15 text-rose-300 animate-pulse'
@@ -1543,6 +1626,8 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                       })}
                     </div>
                   </div>
+                ) : quizLocked(activeQuizPost, quizNow) ? (
+                  <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-300">The deadline has passed. This quiz is locked.</p>
                 ) : !startedQuizzes[activeQuizPost._id] ? (
                   <div className="rounded-2xl border border-[#133966] bg-[#040d1a] p-5 text-center space-y-3">
                     <div className="mx-auto w-12 h-12 rounded-2xl bg-[#00a896]/15 border border-[#00a896]/40 flex items-center justify-center text-[#00C49F]">
@@ -1598,7 +1683,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                 >
                   {user?.role !== 'student' || activeQuizPost.mySubmission || startedQuizzes[activeQuizPost._id] ? 'Close' : 'Cancel'}
                 </button>
-                {user?.role === 'student' && !activeQuizPost.mySubmission && !startedQuizzes[activeQuizPost._id] && (
+                {user?.role === 'student' && !activeQuizPost.mySubmission && !quizLocked(activeQuizPost, quizNow) && !startedQuizzes[activeQuizPost._id] && (
                   <button
                     type="button"
                     onClick={() => handleStartQuiz(activeQuizPost)}
@@ -1607,7 +1692,7 @@ export default function AcademicHub({ user, adminCohort = {}, page = 'calendar' 
                     Start Quiz
                   </button>
                 )}
-                {user?.role === 'student' && !activeQuizPost.mySubmission && startedQuizzes[activeQuizPost._id] && (
+                {user?.role === 'student' && !activeQuizPost.mySubmission && !quizLocked(activeQuizPost, quizNow) && startedQuizzes[activeQuizPost._id] && (
                   <button
                     type="button"
                     onClick={() => handleQuizSubmit(activeQuizPost._id, activeQuizPost.questions)}

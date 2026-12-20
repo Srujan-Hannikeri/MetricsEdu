@@ -288,7 +288,12 @@ exports.createPost = async (req, res) => {
 
     let questions = [];
     let durationMinutes = 10;
+    let deadlineAt = null;
     if (type === 'quiz') {
+      deadlineAt = new Date(req.body.deadlineAt);
+      if (!req.body.deadlineAt || !Number.isFinite(deadlineAt.getTime()) || deadlineAt <= new Date()) {
+        return res.status(400).json({ success: false, message: 'Choose a future quiz deadline.' });
+      }
       const parsedDuration = Number(req.body.durationMinutes);
       if (Number.isFinite(parsedDuration) && parsedDuration >= 1) {
         durationMinutes = Math.min(300, Math.round(parsedDuration));
@@ -316,9 +321,39 @@ exports.createPost = async (req, res) => {
       body: body || '',
       attachmentUrl,
       durationMinutes,
+      deadlineAt,
+      originalDeadlineAt: deadlineAt,
       questions
     });
     return res.status(201).json({ success: true, post });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const QUIZ_EXTENSION_WINDOW_MS = 5 * 24 * 60 * 60 * 1000;
+
+exports.updateQuizDeadline = async (req, res) => {
+  try {
+    const adminId = getTenantAdminId(req.user);
+    if (req.user.role !== 'teacher' || !adminId) {
+      return res.status(403).json({ success: false, message: 'Only the quiz author can change its deadline.' });
+    }
+    const post = await LearningPost.findOne({ _id: req.params.id, adminId, author: req.user._id, type: 'quiz' });
+    if (!post) return res.status(404).json({ success: false, message: 'Quiz not found.' });
+    const now = Date.now();
+    const original = post.originalDeadlineAt || post.deadlineAt;
+    if (original && (now < new Date(post.deadlineAt).getTime() || now >= new Date(original).getTime() + QUIZ_EXTENSION_WINDOW_MS)) {
+      return res.status(400).json({ success: false, message: 'Extensions are available after the deadline and within five days of the original deadline.' });
+    }
+    const deadline = new Date(req.body.deadlineAt);
+    if (!req.body.deadlineAt || !Number.isFinite(deadline.getTime()) || deadline.getTime() <= now) {
+      return res.status(400).json({ success: false, message: 'Choose a future deadline.' });
+    }
+    post.originalDeadlineAt = original || deadline;
+    post.deadlineAt = deadline;
+    await post.save();
+    return res.json({ success: true, post });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -346,9 +381,17 @@ exports.submitQuiz = async (req, res) => {
     const { id } = req.params;
     const { answers } = req.body;
 
-    const post = await LearningPost.findById(id);
+    const adminId = getTenantAdminId(req.user);
+    if (!adminId) return res.status(403).json({ success: false, message: 'Institution ownership is required.' });
+    const post = await LearningPost.findOne({ _id: id, adminId, institutionType: getInstitutionTypeFilter(req.user.institutionType) });
     if (!post || post.type !== 'quiz') {
       return res.status(404).json({ success: false, message: 'Quiz not found.' });
+    }
+    const access = await Course.exists({ _id: post.course, ...cohortCourseFilter(req.user, adminId),
+      $or: [{ enrolledStudents: req.user._id }, { enrolledStudents: { $size: 0 } }, { enrolledStudents: { $exists: false } }] });
+    if (!access) return res.status(403).json({ success: false, message: 'You do not have access to this quiz.' });
+    if (post.deadlineAt && Date.now() >= new Date(post.deadlineAt).getTime()) {
+      return res.status(409).json({ success: false, message: 'The quiz deadline has passed. Submissions are locked.' });
     }
 
     if (!Array.isArray(answers) || !answers.length) {

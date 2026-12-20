@@ -14,6 +14,11 @@ function useLiveClock() {
 
 // ─── Status badge ─────────────────────────────────────────────────────────────
 function StatusBadge({ status }) {
+  if (status === 'online_class') return (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" /> Teaching online
+    </span>
+  );
   if (status === 'in_class') {
     return (
       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
@@ -33,7 +38,7 @@ function StatusBadge({ status }) {
 // ─── Single teacher card ──────────────────────────────────────────────────────
 function TeacherCard({ teacher }) {
   const [expanded, setExpanded] = useState(false);
-  const inClass = teacher.status === 'in_class';
+  const inClass = teacher.status === 'in_class' || teacher.status === 'online_class';
 
   return (
     <div className={`rounded-2xl border transition-all shadow-lg ${inClass
@@ -149,7 +154,7 @@ export default function FacultyTrackerPage() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = setInterval(loadTracker, 60000);
+    const id = setInterval(() => { if (!document.hidden) loadTracker(); }, 15000);
     return () => clearInterval(id);
   }, [autoRefresh, loadTracker]);
 
@@ -161,11 +166,12 @@ export default function FacultyTrackerPage() {
       || (t.teacherId || '').toLowerCase().includes(search.toLowerCase())
       || (t.department || '').toLowerCase().includes(search.toLowerCase());
     const matchDept = deptFilter === 'ALL' || t.department === deptFilter;
-    const matchStatus = statusFilter === 'ALL' || t.status === statusFilter;
+    const matchStatus = statusFilter === 'ALL' || t.status === statusFilter || (statusFilter === 'in_class' && t.status === 'online_class');
     return matchSearch && matchDept && matchStatus;
   });
 
-  const inClassCount = teachers.filter(t => t.status === 'in_class').length;
+  const inClassCount = teachers.filter(t => t.status === 'in_class' || t.status === 'online_class').length;
+  const onlineCount = teachers.filter(t => t.status === 'online_class').length;
   const inCabinCount = teachers.filter(t => t.status === 'in_cabin').length;
 
   const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
@@ -211,7 +217,7 @@ export default function FacultyTrackerPage() {
         </div>
 
         {/* Summary stats */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-3 mt-4 sm:mt-5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 mt-4 sm:mt-5">
           <div
             onClick={() => setStatusFilter('ALL')}
             className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl border cursor-pointer transition-all text-center ${statusFilter === 'ALL' ? 'bg-[#00a896]/15 border-[#00C49F]/50' : 'bg-[#040d1a] border-[#133966] hover:border-[#00a896]/50'}`}>
@@ -222,7 +228,12 @@ export default function FacultyTrackerPage() {
             onClick={() => setStatusFilter('in_class')}
             className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl border cursor-pointer transition-all text-center ${statusFilter === 'in_class' ? 'bg-emerald-500/15 border-emerald-500/50' : 'bg-[#040d1a] border-[#133966] hover:border-emerald-500/30'}`}>
             <div className="text-xl sm:text-2xl font-black text-emerald-300 font-mono">{inClassCount}</div>
-            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 truncate">In Class</div>
+            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 truncate">In Class (including online)</div>
+          </div>
+          <div onClick={() => setStatusFilter('online_class')}
+            className={`p-2.5 sm:p-3 rounded-xl border cursor-pointer text-center ${statusFilter === 'online_class' ? 'bg-cyan-500/15 border-cyan-500/50' : 'bg-[#040d1a] border-[#133966]'}`}>
+            <div className="text-xl sm:text-2xl font-black text-cyan-300 font-mono">{onlineCount}</div>
+            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5">Teaching online</div>
           </div>
           <div
             onClick={() => setStatusFilter('in_cabin')}
@@ -277,7 +288,7 @@ export default function FacultyTrackerPage() {
       <div className="flex items-center justify-between text-xs text-slate-400">
         <span>
           Showing <strong className="text-white">{filtered.length}</strong> of {teachers.length} faculty
-          {statusFilter !== 'ALL' && <> · Filter: <strong className="text-[#00C49F]">{statusFilter === 'in_class' ? 'In Class' : 'In Cabin'}</strong></>}
+          {statusFilter !== 'ALL' && <> · Filter: <strong className="text-[#00C49F]">{statusFilter === 'in_class' ? 'In Class' : statusFilter === 'online_class' ? 'Teaching online' : 'In Cabin'}</strong></>}
           {deptFilter !== 'ALL' && <> · Dept: <strong className="text-[#00C49F]">{deptFilter}</strong></>}
         </span>
         {(search || statusFilter !== 'ALL' || deptFilter !== 'ALL') && (
@@ -303,7 +314,7 @@ export default function FacultyTrackerPage() {
             departments.filter(d => d !== 'ALL').map(dept => {
               const deptTeachers = filtered.filter(t => t.department === dept);
               if (deptTeachers.length === 0) return null;
-              const deptInClass = deptTeachers.filter(t => t.status === 'in_class').length;
+              const deptInClass = deptTeachers.filter(t => t.status === 'in_class' || t.status === 'online_class').length;
               return (
                 <div key={dept} className="space-y-3">
                   <div className="flex items-center gap-3">

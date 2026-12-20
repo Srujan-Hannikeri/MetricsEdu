@@ -2,6 +2,7 @@ const User = require('../models/User');
 const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const Timetable = require('../models/Timetable');
+const OnlineClass = require('../models/OnlineClass');
 const Semester = require('../models/Semester');
 const {
   getInstitutionTypeFilter,
@@ -2074,8 +2075,23 @@ exports.getFacultyTracker = async (req, res) => {
       .populate('course', 'code title semester branch')
       .populate('teacher', '_id');
 
+    const heartbeatCutoff = new Date(Date.now() - 2 * 60 * 1000);
+    const liveClasses = await OnlineClass.find({
+      teacher: { $in: teachers.map(t => t._id) },
+      status: 'live',
+      $or: [{ lastTeacherHeartbeatAt: { $gte: heartbeatCutoff } },
+        { lastTeacherHeartbeatAt: null, startedAt: { $gte: heartbeatCutoff } }]
+    }).select('teacher courseCode courseTitle title semester branch department division startedAt')
+      .sort({ startedAt: -1 }).lean();
+    const liveByTeacher = new Map();
+    for (const session of liveClasses) {
+      const key = String(session.teacher);
+      if (!liveByTeacher.has(key)) liveByTeacher.set(key, session);
+    }
+
     const result = teachers.map(t => {
       const tid = t._id.toString();
+      const online = liveByTeacher.get(tid);
       const activeSlot = todaySlots.find(s => {
         const assignedTeacherId = s.teacher?._id || s.teacher;
         if (!assignedTeacherId || assignedTeacherId.toString() !== tid) return false;
@@ -2109,9 +2125,13 @@ exports.getFacultyTracker = async (req, res) => {
       return {
         _id: t._id, name: t.name, teacherId: t.teacherId, email: t.email,
         department: t.department || t.branch, profileImage: t.profileImage,
-        status: activeSlot ? 'in_class' : 'in_cabin',
-        statusLabel: activeSlot ? 'In Class' : 'In Cabin',
-        activeClass: activeSlot ? {
+        status: online ? 'online_class' : activeSlot ? 'in_class' : 'in_cabin',
+        statusLabel: online ? 'Teaching online' : activeSlot ? 'In Class' : 'In Cabin',
+        activeClass: online ? {
+          subject: [online.courseCode, online.courseTitle || online.title].filter(Boolean).join(' — '),
+          semester: online.semester, branch: online.branch || online.department,
+          division: online.division, classroom: 'Online', timeSlot: 'Online class in progress'
+        } : activeSlot ? {
           timeSlot: activeSlot.timeSlot,
           subject: activeSlot.course?.code + ' — ' + activeSlot.course?.title,
           semester: activeSlot.course?.semester,

@@ -438,6 +438,7 @@ export const api = {
   createLearningPost: (formData) => request('/campus/posts', { method: 'POST', body: formData }),
   deleteLearningPost: (postId) => request(`/campus/posts/${postId}`, { method: 'DELETE' }),
   submitQuiz: (postId, answers) => request(`/campus/posts/${postId}/quiz-submit`, { method: 'POST', body: JSON.stringify({ answers }) }),
+  updateQuizDeadline: (postId, deadlineAt) => request(`/campus/posts/${postId}/quiz-deadline`, { method: 'PATCH', body: JSON.stringify({ deadlineAt }) }),
   getQuizResults: (postId) => request(`/campus/posts/${postId}/quiz-results`),
   submitFeedback: (payload) => request('/campus/feedback', { method: 'POST', body: JSON.stringify(payload) }),
 

@@ -11,6 +11,8 @@ const learningPostSchema = new mongoose.Schema({
   body: { type: String, trim: true, maxlength: 10000, default: '' },
   attachmentUrl: { type: String, trim: true, default: '' },
   durationMinutes: { type: Number, min: 1, max: 300, default: 10 },
+  deadlineAt: { type: Date, default: null },
+  originalDeadlineAt: { type: Date, default: null },
   questions: [{
     prompt: { type: String, required: true, trim: true, maxlength: 1000 },
     options: [{ type: String, trim: true, maxlength: 500 }],

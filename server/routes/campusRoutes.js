@@ -81,6 +81,7 @@ router.delete('/posts/:id', requireAuth, (req, res, next) => {
 }, controller.deletePost);
 
 router.post('/posts/:id/quiz-submit', requireAuth, controller.submitQuiz);
+router.patch('/posts/:id/quiz-deadline', requireAuth, controller.updateQuizDeadline);
 router.get('/posts/:id/quiz-results', requireAuth, controller.getQuizResults);
 router.post('/feedback', (req, res, next) => {
   if (req.headers.authorization) {
