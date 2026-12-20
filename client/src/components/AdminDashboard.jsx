@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { getSubjectTeacherId } from '../utils/subjectAssignment';
+import { compareStudentUsn } from '../utils/studentOrder';
 import AdminUserIdentityModal from './AdminUserIdentityModal';
 const TimetableTable          = React.lazy(() => import('./TimetableTable'));
 const FacultyTrackerPage      = React.lazy(() => import('./FacultyTrackerPage'));
@@ -486,7 +487,7 @@ export default function AdminDashboard({ user, testingMode = false }) {
         api.getDivisionAllocationState(getAllocatorScope())
       ]);
       if (requestId !== divisionRequestId.current) return;
-      setStudentsList(d.users || []);
+      setStudentsList([...(d.users || [])].sort(compareStudentUsn));
       setDivisionLocked(Boolean(state.locked));
       const map = {};
       const divSet = new Set(availableDivisions);

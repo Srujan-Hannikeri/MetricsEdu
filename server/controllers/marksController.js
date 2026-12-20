@@ -1,3 +1,4 @@
+const { compareStudentUsn } = require('../utils/studentOrder');
 const mongoose = require('mongoose');
 const StudentMark = require('../models/StudentMark');
 const Course = require('../models/Course');
@@ -531,7 +532,7 @@ exports.getMarksOverview = async (req, res) => {
         overallGrade: StudentMark.calculateGrade(grp.totalScore, grp.totalMaxScore || 100).grade,
         recentMarks: grp.marksList.slice(0, 5)
       };
-    });
+    }).sort(compareStudentUsn);
 
     // Summary statistics
     const totalRecords = marks.length;

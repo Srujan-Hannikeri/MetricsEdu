@@ -83,6 +83,7 @@ let cacheGeneration = 0;
 // Reference lists change less often than attendance, timetables and session state.
 const getCacheTtl = endpoint => {
   const path = endpoint.split('?')[0];
+  if (path === '/admin/timetables' || /^\/admin\/timetables\/teacher\/[^/]+$/.test(path)) return 5000;
   if (path === '/semesters' || path === '/admin/courses' || path === '/attendance/courses') return 15000;
   return 0;
 };

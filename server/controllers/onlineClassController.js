@@ -1,3 +1,4 @@
+const { compareStudentUsn } = require('../utils/studentOrder');
 const OnlineClass = require('../models/OnlineClass');
 const OnlineClassSignal = require('../models/OnlineClassSignal');
 const AttendanceSession = require('../models/AttendanceSession');
@@ -1124,7 +1125,7 @@ exports.endClass = async (req, res) => {
           status: rec.status
         };
       })
-      .sort((a, b) => b.attendancePercent - a.attendancePercent || a.name.localeCompare(b.name));
+      .sort(compareStudentUsn);
 
     return res.json({
       success: true,

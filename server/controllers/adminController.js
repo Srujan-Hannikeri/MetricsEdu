@@ -350,6 +350,32 @@ async function syncSetupTeachers(tenantAdminId, institutionType, scope = {}) {
 }
 
 const setupSyncRequests = new Map();
+const TIMETABLE_COURSE_FIELDS = 'code title department branch semester standard pucYear pucDept teacher';
+
+async function hasPendingTimetableSetup(tenantAdminId, institutionType, scope) {
+  return Boolean(await Semester.exists({
+    adminId: tenantAdminId, institutionType: getInstitutionTypeFilter(institutionType),
+    isActive: true, ...scope,
+    $expr: { $ne: [{ $ifNull: ['$syncedAssignmentRevision', -1] }, { $ifNull: ['$assignmentRevision', 0] }] }
+  }));
+}
+
+async function hydrateTimetableSlots(slots, courses, knownTeachers = []) {
+  const courseById = new Map(courses.map(course => [String(course._id), course]));
+  const teacherById = new Map(knownTeachers.map(teacher => [
+    String(teacher._id), { _id: teacher._id, name: teacher.name, teacherId: teacher.teacherId }
+  ]));
+  const missing = [...new Set(slots.map(slot => String(slot.teacher || '')).filter(id => id && !teacherById.has(id)))];
+  if (missing.length) {
+    const teachers = await User.find({ _id: { $in: missing } }).select('name teacherId').lean();
+    teachers.forEach(teacher => teacherById.set(String(teacher._id), teacher));
+  }
+  return slots.map(slot => ({
+    ...slot,
+    course: courseById.get(String(slot.course)) || null,
+    teacher: teacherById.get(String(slot.teacher)) || null
+  }));
+}
 async function runSetupTeacherSync(tenantAdminId, institutionType, scope) {
   const { ensureCoursesForSemester } = require('./semesterController');
   const semesters = await Semester.find({
@@ -388,6 +414,31 @@ exports.getTimetables = async (req, res) => {
 
     if (institutionType && normalizeInstitutionType(institutionType) !== actorType) {
       return res.status(403).json({ success: false, message: 'Timetables are restricted to your institution.' });
+    }
+
+    if (req.user.role === 'student') {
+      // Read the student's cohort first. Setup reconciliation is only needed for an empty legacy schedule.
+      const readStudentSlots = async () => {
+        const cohort = getStudentCohortFilter(req.user);
+        const courses = await Course.find({ ...cohort, createdByAdmin: tenantAdminId })
+          .select(TIMETABLE_COURSE_FIELDS).lean();
+        if (!courses.length) return [];
+        const slots = await Timetable.find({
+          ...cohort, course: { $in: courses.map(c => c._id) },
+          division: String(req.user.division || req.user.section || division || 'A').toUpperCase(),
+          ...(day ? { day } : {})
+        }).sort({ day: 1, timeSlot: 1 }).lean();
+        return hydrateTimetableSlots(slots, courses);
+      };
+      const { institutionType: ignored, semester: studentSemester, ...cohort } = getStudentCohortFilter(req.user);
+      const scope = { ...cohort, ...(studentSemester ? { semesterNumber: studentSemester } : {}) };
+      const [slots, pending] = await Promise.all([
+        readStudentSlots(), hasPendingTimetableSetup(tenantAdminId, actorType, scope)
+      ]);
+      if (slots.length && !pending) {
+        return res.json({ success: true, slots });
+      }
+      // Retain the existing repair path for older or incomplete configurations.
     }
     const setupScope = req.user.role === 'student'
       ? (() => {
@@ -1770,7 +1821,8 @@ exports.getUsers = async (req, res) => {
     const paginated = req.query.page !== undefined || req.query.limit !== undefined;
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
-    const query = User.find(filter).select(projection).sort({ usn: 1, name: 1, createdAt: -1 }).lean();
+    const query = User.find(filter).select(projection).sort({ usn: 1, name: 1, createdAt: -1, _id: 1 }).lean();
+    if (role === 'student') query.collation({ locale: 'en', numericOrdering: true, strength: 2 });
 
     if (paginated) {
       const [users, total] = await Promise.all([
@@ -1960,7 +2012,7 @@ exports.getTeacherTimetable = async (req, res) => {
           role: 'teacher',
           createdByAdmin: tenantAdminId,
           institutionType: getInstitutionTypeFilter(actorType)
-        }).select('branch department pucDept standard').lean();
+        }).select('name teacherId branch department pucDept standard').lean();
     if (!teacher) return res.status(404).json({ success: false, message: 'Teacher not found in your institution.' });
 
     const includeDepartment = req.query.includeDepartment === 'true';
@@ -1968,6 +2020,40 @@ exports.getTeacherTimetable = async (req, res) => {
       ? { branch: teacher.branch || teacher.department }
       : actorType === 'pu_college' ? { pucDept: teacher.pucDept || teacher.department }
       : teacher.standard ? { standard: teacher.standard } : {};
+
+    const courseScope = { createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(actorType) };
+    const departmentScope = actorType === 'institute' || actorType === 'diploma'
+      ? { branch: teacher.branch || teacher.department }
+      : actorType === 'pu_college' ? { pucDept: teacher.pucDept || teacher.department }
+      : teacher.standard ? { standard: teacher.standard } : {};
+    const [courses, pendingSetup] = await Promise.all([Course.find({
+      ...courseScope, ...(includeDepartment
+        ? { $or: [{ teacher: teacherId }, departmentScope] }
+        : { teacher: teacherId })
+    }).select(TIMETABLE_COURSE_FIELDS).lean(),
+      hasPendingTimetableSetup(tenantAdminId, actorType, setupScope)]);
+    if (courses.length && !pendingSetup) {
+      const assignedIds = new Set(courses.filter(c => String(c.teacher) === String(teacherId)).map(c => String(c._id)));
+      const departmentIds = new Set(includeDepartment ? courses.filter(c =>
+        Object.entries(departmentScope).every(([key, value]) => c[key] === value)
+      ).map(c => String(c._id)) : []);
+      const slots = await Timetable.find({
+        institutionType: getInstitutionTypeFilter(actorType),
+        $or: [
+          { teacher: teacherId, course: { $in: [...assignedIds] } },
+          ...(includeDepartment ? [{ course: { $in: [...departmentIds] } }] : [])
+        ]
+      }).sort({ semester: 1, standard: 1, pucYear: 1, division: 1, day: 1, startMinutes: 1 }).lean();
+      if (!pendingSetup) {
+        const hydrated = await hydrateTimetableSlots(slots, courses, [teacher]);
+        return res.json({
+          success: true,
+          slots: hydrated.filter(s => String(s.teacher?._id) === String(teacherId) && assignedIds.has(String(s.course?._id))),
+          departmentSlots: includeDepartment ? hydrated.filter(s => departmentIds.has(String(s.course?._id))) : []
+        });
+      }
+    }
+    // Repair legacy setup only when there is no assigned timetable to display.
     await syncSetupTeachers(tenantAdminId, actorType, setupScope);
     const assignedCourseIds = await Course.find({ teacher: teacherId, createdByAdmin: tenantAdminId }).distinct('_id');
 
@@ -2027,7 +2113,7 @@ exports.getTeacherActiveSlot = async (req, res) => {
     if (req.user.role === 'teacher' && teacherId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ success: false, message: 'You can only view your own timetable.' });
     }
-    const teacher = await User.findOne({
+    const teacher = req.user.role === 'teacher' ? req.user : await User.findOne({
       _id: teacherId,
       role: 'teacher',
       createdByAdmin: tenantAdminId,

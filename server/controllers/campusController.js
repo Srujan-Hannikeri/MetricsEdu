@@ -1,3 +1,4 @@
+const { compareStudentUsn } = require('../utils/studentOrder');
 const AcademicEvent = require('../models/AcademicEvent');
 const LearningPost = require('../models/LearningPost');
 const Course = require('../models/Course');
@@ -523,8 +524,8 @@ exports.getQuizResults = async (req, res) => {
     }
 
     const results = await QuizSubmission.find({ post: id })
-      .sort({ score: -1, studentName: 1 })
       .lean();
+    results.sort(compareStudentUsn);
 
     return res.json({
       success: true,

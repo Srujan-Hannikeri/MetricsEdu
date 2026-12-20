@@ -5,6 +5,7 @@ import {
   Clock, ShieldCheck, Send, X, Radio, ChevronRight
 } from 'lucide-react';
 import { api, getToken } from '../services/api';
+import { compareStudentUsn } from '../utils/studentOrder';
 
 const RTC_CONFIG = {
   iceServers: [
@@ -1642,9 +1643,10 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
   ) || (!isTeacher && Object.entries(remoteStreams).length > 0 ? Object.entries(remoteStreams)[0] : null);
 
   // For teacher: identify all student peer streams and pagination for 4x4 grid (16 per page)
+  const participantById = new Map(participantsList.map(p => [String(p.student?._id || p.student), p]));
   const studentPeers = Object.entries(remoteStreams).filter(([id, r]) => 
     r.role !== 'teacher' && (!teacherUserId || id?.toString() !== teacherUserId)
-  );
+  ).sort(([a], [b]) => compareStudentUsn(participantById.get(a) || { _id: a }, participantById.get(b) || { _id: b }));
   const totalStudentPages = Math.max(1, Math.ceil(studentPeers.length / 16));
   const currentStudents = studentPeers.slice(teacherGridPage * 16, (teacherGridPage + 1) * 16);
 
@@ -2237,7 +2239,7 @@ export default function OnlineClassRoom({ classId, user, onLeave, onClassEnded }
 
     </div>
 
-                {participantsList.map((p, idx) => {
+                {[...participantsList].sort(compareStudentUsn).map((p, idx) => {
                   const currentPercent = elapsedSeconds > 0
                     ? Math.min(100, Math.round(((p.totalSecondsAttended || 0) / elapsedSeconds) * 100))
                     : 0;

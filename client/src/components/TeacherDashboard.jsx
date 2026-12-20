@@ -8,6 +8,7 @@ import {
 import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { downloadAttendance } from '../utils/exportUtils';
 import { compressClassroomPhoto } from '../utils/imageUtils';
+import { compareStudentUsn } from '../utils/studentOrder';
 const TimetableTable = React.lazy(() => import('./TimetableTable'));
 const AcademicHub = React.lazy(() => import('./AcademicHub'));
 const TeacherMarksEntry = React.lazy(() => import('./TeacherMarksEntry'));
@@ -605,7 +606,7 @@ export default function TeacherDashboard({ user }) {
     try {
       const data = await api.getCourseStudents(cId, division);
       if (requestId !== studentsRequestId.current) return;
-      setStudents(data.students || []);
+      setStudents([...(data.students || [])].sort(compareStudentUsn));
       const map = {};
       (data.students || []).forEach(s => { map[s._id] = 'Absent'; });
       setStudentStatusMap(map);
@@ -2080,11 +2081,7 @@ export default function TeacherDashboard({ user }) {
                   if (!q) return true;
                   return (s.name || '').toLowerCase().includes(q) || (s.usn || '').toLowerCase().includes(q);
                 })
-                .sort((a, b) => {
-                  const aPres = studentStatusMap[a._id] === 'Present' ? 1 : 0;
-                  const bPres = studentStatusMap[b._id] === 'Present' ? 1 : 0;
-                  return aPres - bPres || (a.usn || '').localeCompare(b.usn || '');
-                })
+                .sort(compareStudentUsn)
                 .map(s => {
                   const isPresent = studentStatusMap[s._id] === 'Present';
                   return (

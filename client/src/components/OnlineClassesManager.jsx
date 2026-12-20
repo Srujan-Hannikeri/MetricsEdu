@@ -4,6 +4,7 @@ import {
   Award, ShieldCheck, ArrowRight, BookOpen, Layers, Sparkles, X
 } from 'lucide-react';
 import { api } from '../services/api';
+import { compareStudentUsn } from '../utils/studentOrder';
 
 export default function OnlineClassesManager({ user, onJoinClass }) {
   const isTeacher = user.role === 'teacher' || user.role === 'admin';
@@ -517,9 +518,7 @@ export default function OnlineClassesManager({ user, onJoinClass }) {
 
             <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
               {(() => {
-                const records = [...(selectedHistorySession.attendanceSessionId?.records || [])].sort(
-                  (a, b) => (b.confidence ?? 0) - (a.confidence ?? 0) || (a.name || '').localeCompare(b.name || '')
-                );
+                const records = [...(selectedHistorySession.attendanceSessionId?.records || [])].sort(compareStudentUsn);
                 const partMap = new Map(
                   (selectedHistorySession.participants || []).map(p => [
                     (p.student?._id || p.student)?.toString(),

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { compareStudentUsn } from '../utils/studentOrder';
 import {
   Upload,
   Save,
@@ -104,7 +105,7 @@ export default function TeacherMarksEntry({ user, onMarksSaved }) {
           remarks: item.mark ? item.mark.remarks || '' : '',
           hasExisting: item.mark !== null && item.mark !== undefined
         }));
-        setRoster(initialRoster);
+        setRoster(initialRoster.sort(compareStudentUsn));
       }
     } catch (err) {
       console.error('Failed to load roster:', err);

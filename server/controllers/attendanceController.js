@@ -1,3 +1,4 @@
+const { compareStudentUsn } = require('../utils/studentOrder');
 const AttendanceSession = require('../models/AttendanceSession');
 const Course = require('../models/Course');
 const User = require('../models/User');
@@ -908,7 +909,7 @@ exports.getAttendanceRegister = async (req, res) => {
         percentage
       });
     }
-    students.sort((a, b) => (a.usn || a.name).localeCompare(b.usn || b.name));
+    students.sort(compareStudentUsn);
 
     // Available months for the filter dropdown
     const monthsSet = new Map();
