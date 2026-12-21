@@ -283,6 +283,15 @@ export const api = {
     return request(`/attendance/course/${courseId}/students${query}`);
   },
   analyzeClassroomDeepFace: (formData, signal) => request('/attendance/deepface-analyze', { method: 'POST', body: formData, signal }),
+  fingerprintClassroomPhoto: (file) => {
+    const form = new FormData();
+    form.append('photo', file);
+    return request('/attendance/photo-fingerprint', { method: 'POST', body: form });
+  },
+  getAttendanceReview: (params) => request('/attendance/review?' + new URLSearchParams(
+    Object.entries(params).filter(([, value]) => value != null && value !== '')
+  ).toString()),
+  saveAttendanceReview: (data) => request('/attendance/review', { method: 'PATCH', body: JSON.stringify(data) }),
   submitClassroomAttendance: (formData) => request('/attendance/process-photo', { method: 'POST', body: formData }),
   getAttendanceRegister: (courseId, division, month) => {
     const q = new URLSearchParams([

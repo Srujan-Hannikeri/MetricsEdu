@@ -9,6 +9,7 @@ import { api, getSavedTab, saveActiveTab } from '../services/api';
 import { downloadAttendance } from '../utils/exportUtils';
 import { compressClassroomPhoto } from '../utils/imageUtils';
 import { compareStudentUsn } from '../utils/studentOrder';
+import { photoFingerprint, photoSignature, reviewBox, applyPhotoReview } from '../utils/attendanceReview';
 const TimetableTable = React.lazy(() => import('./TimetableTable'));
 const AcademicHub = React.lazy(() => import('./AcademicHub'));
 const TeacherMarksEntry = React.lazy(() => import('./TeacherMarksEntry'));
@@ -584,6 +585,27 @@ export default function TeacherDashboard({ user }) {
     loadStudents(selectedCourseId, selectedDivision);
   }, [selectedCourseId, selectedSlot]);
 
+  useEffect(() => {
+    if (!selectedCourseId || !isWindowOpen) return;
+    let active = true;
+    api.getAttendanceReview({
+      courseId: selectedCourseId,
+      division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
+      timeSlot
+    }).then(review => {
+      if (!active || !review.overrides) return;
+      setOverriddenMap(Object.fromEntries(Object.entries(review.overrides).map(([sid, status]) => [sid, true])));
+      setStudentStatusMap(prev => {
+        const next = { ...prev };
+        for (const [sid, status] of Object.entries(review.overrides)) {
+          if (status === 'Present' || status === 'Absent') next[sid] = status;
+        }
+        return next;
+      });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [selectedCourseId, selectedSlot, timeSlot, isWindowOpen]);
+
   const clearClassroomPhotos = () => {
     hasUserSelectedPhotoRef.current = false;
     setClassroomPhotos(prev => {
@@ -607,8 +629,14 @@ export default function TeacherDashboard({ user }) {
       setStudents([...(data.students || [])].sort(compareStudentUsn));
       const map = {};
       (data.students || []).forEach(s => { map[s._id] = 'Absent'; });
+      try {
+        const review = await api.getAttendanceReview({ courseId: cId, division, timeSlot });
+        for (const [sid, status] of Object.entries(review.overrides || {})) {
+          if (status === 'Present' || status === 'Absent') map[sid] = status;
+        }
+        setOverriddenMap(Object.fromEntries(Object.keys(review.overrides || {}).map(sid => [sid, true])));
+      } catch { setOverriddenMap({}); }
       setStudentStatusMap(map);
-      setOverriddenMap({});
     } catch (e) { console.error(e); }
     finally {
       if (requestId === studentsRequestId.current) setLoadingStudents(false);
@@ -643,10 +671,30 @@ export default function TeacherDashboard({ user }) {
       const prepared = await Promise.all(toProcess.map(async (file, idx) => {
         const optimizedFile = await compressClassroomPhoto(file);
         const preview = URL.createObjectURL(optimizedFile);
+        const photoHash = await photoFingerprint(file, optimizedFile);
+        const signatureImage = new Image();
+        signatureImage.src = preview;
+        await signatureImage.decode();
+        const signature = photoSignature(signatureImage);
+        let review = { corrections: [] };
+        try {
+          review = await api.getAttendanceReview({
+            courseId: selectedCourseId,
+            division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
+            timeSlot,
+            photoHash,
+            photoSignature: signature
+          });
+        } catch {}
         return {
           id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
           file: optimizedFile,
           preview,
+          photoHash,
+          photoSignature: signature,
+          reviewReference: review.reference || photoHash,
+          reviewExact: review.exact !== false,
+          corrections: review.corrections || [],
           result: null
         };
       }));
@@ -710,17 +758,16 @@ export default function TeacherDashboard({ user }) {
 
         const photoPayload = photo.file || photo.preview;
         let result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
-        if (result?.detections && photo.removedBoxes?.length) {
-          const detections = result.detections.filter(d => !photo.removedBoxes.some(box => {
-            const b = d.box;
-            if (!b) return false;
-            const overlap = Math.max(0, Math.min(b.x + b.width, box.x + box.width) - Math.max(b.x, box.x)) *
-              Math.max(0, Math.min(b.y + b.height, box.y + box.height) - Math.max(b.y, box.y));
-            return overlap / Math.max(1, b.width * b.height + box.width * box.height - overlap) >= 0.55;
-          }));
-          result = { ...result, detections, totalFaces: detections.length,
-            matchedCount: detections.filter(d => d.isMatch).length };
-        }
+        try {
+          const review = await api.getAttendanceReview({
+            courseId: selectedCourseId, division: targetDivision, timeSlot,
+            photoHash: photo.photoHash, photoSignature: photo.photoSignature
+          });
+          photo.corrections = review.corrections || [];
+          photo.reviewReference = review.reference || photo.photoHash;
+          photo.reviewExact = review.exact !== false;
+          result = applyPhotoReview(result, review, img, students);
+        } catch {}
         updatedPhotos[i] = { ...photo, result };
         totalFacesAll += result?.totalFaces || 0;
 
@@ -739,7 +786,11 @@ export default function TeacherDashboard({ user }) {
       matchedUnionIds.forEach(sid => { updated[sid] = 'Present'; });
 
       setClassroomPhotos(updatedPhotos);
-      setStudentStatusMap(updated);
+      const preserved = { ...updated };
+      for (const [sid, isOverride] of Object.entries(overriddenMap)) {
+        if (isOverride && studentStatusMap[sid]) preserved[sid] = studentStatusMap[sid];
+      }
+      setStudentStatusMap(preserved);
       setAnalyzeStatus('');
 
       const activeRes = updatedPhotos[activePhotoIdx]?.result || updatedPhotos[0]?.result;
@@ -777,9 +828,16 @@ export default function TeacherDashboard({ user }) {
     }
   };
 
-  const handleToggleStatus = (studentId, newStatus) => {
+  const handleToggleStatus = (studentId, newStatus, persist = true) => {
     setStudentStatusMap(p => ({ ...p, [studentId]: newStatus }));
     setOverriddenMap(p => ({ ...p, [studentId]: true }));
+    if (persist && selectedCourseId) {
+      api.saveAttendanceReview({
+        courseId: selectedCourseId,
+        division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
+        timeSlot, overrides: { [studentId]: newStatus }
+      }).catch(error => setSuccessBanner('Could not save this attendance edit across devices: ' + error.message));
+    }
   };
 
   const findFaceAtEvent = (e) => {
@@ -871,6 +929,30 @@ export default function TeacherDashboard({ user }) {
       : s));
   };
 
+  const savePhotoCorrection = async (face, action, studentId = null) => {
+    const photo = activePhoto;
+    if (!photo?.photoHash || !photo?.photoSignature || !imagePreview) {
+      throw new Error('Photo reference is unavailable. Re-upload the photo and retry.');
+    }
+    const img = new Image();
+    img.src = imagePreview;
+    await img.decode();
+    const normalized = reviewBox(img, face.box);
+    if (!normalized) throw new Error('Could not save this face correction.');
+    const correction = { ...normalized, action, studentId };
+    await api.saveAttendanceReview({
+      courseId: selectedCourseId,
+      division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
+      timeSlot,
+      photoHash: photo.photoHash,
+      photoSignature: photo.photoSignature,
+      correction
+    });
+    setClassroomPhotos(prev => prev.map((item, index) => index === activePhotoIdx
+      ? { ...item, corrections: [...(item.corrections || []), correction] }
+      : item));
+  };
+
   const handleAssignFace = async (student) => {
     if (!taggingFace || !student) return;
     setTaggingSaving(true);
@@ -880,6 +962,7 @@ export default function TeacherDashboard({ user }) {
         taggingFace.isMatch && taggingFace.student
           ? (taggingFace.student._id || taggingFace.student.id || taggingFace.student).toString()
           : null;
+      await savePhotoCorrection(taggingFace, 'assign', sid);
 
       let rejectionFailed = false;
       if (prevStudentId && prevStudentId !== sid) {
@@ -904,7 +987,7 @@ export default function TeacherDashboard({ user }) {
       setClassroomPhotos(updatedPhotos);
 
       if (prevStudentId && prevStudentId !== sid && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
-        handleToggleStatus(prevStudentId, 'Absent');
+        handleToggleStatus(prevStudentId, 'Absent', false);
       }
 
       if (canvasRef.current && imagePreview) {
@@ -972,6 +1055,7 @@ export default function TeacherDashboard({ user }) {
     setTaggingSaving(true);
     try {
       if (taggingFace.isMatch) await rememberWrongMatch(taggingFace);
+      await savePhotoCorrection(taggingFace, removeBox ? 'remove' : 'clear');
     } catch (error) {
       setSuccessBanner('The box was corrected for this session. Face learning could not be saved.');
     }
@@ -997,7 +1081,7 @@ export default function TeacherDashboard({ user }) {
     setClassroomPhotos(updatedPhotos);
 
     if (prevStudentId && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
-      handleToggleStatus(prevStudentId, 'Absent');
+      handleToggleStatus(prevStudentId, 'Absent', false);
     }
 
     if (canvasRef.current && imagePreview) {

@@ -1,5 +1,8 @@
 const { compareStudentUsn } = require('../utils/studentOrder');
 const AttendanceSession = require('../models/AttendanceSession');
+const AttendanceReview = require('../models/AttendanceReview');
+const crypto = require('crypto');
+const { validSignature, photoDifference, reviewId } = require('../utils/photoReview');
 const Course = require('../models/Course');
 const User = require('../models/User');
 const Timetable = require('../models/Timetable');
@@ -67,6 +70,111 @@ function getCourseRosterFilter(course, tenantAdminId, institutionType, division)
   }
   return filter;
 }
+
+exports.fingerprintPhoto = (req, res) => {
+  if (!req.file?.buffer) return res.status(400).json({ success: false, message: 'Photo required.' });
+  return res.json({ success: true, hash: crypto.createHash('sha256').update(req.file.buffer).digest('hex') });
+};
+
+// Photo corrections are reusable for the same source file. Draft status changes
+// belong to one scheduled attendance day and slot.
+exports.attendanceReview = async (req, res) => {
+  try {
+    const { courseId, division, timeSlot, photoHash, photoSignature, correction, overrides } = req.method === 'GET' ? req.query : req.body;
+    const tenantAdminId = getTenantAdminId(req.user);
+    const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
+    if (!tenantAdminId || !/^[a-f\d]{24}$/i.test(String(courseId || ''))) {
+      return res.status(400).json({ success: false, message: 'Valid course and institution required.' });
+    }
+    if (photoHash && !/^[a-f\d]{64}$/.test(photoHash)) {
+      return res.status(400).json({ success: false, message: 'Invalid photo fingerprint.' });
+    }
+    if (photoSignature && !validSignature(photoSignature)) {
+      return res.status(400).json({ success: false, message: 'Invalid photo signature.' });
+    }
+    const course = await Course.findOne({ _id: courseId,
+      createdByAdmin: tenantAdminId, institutionType: getInstitutionTypeFilter(actorType) }).lean();
+    if (!course) return res.status(403).json({ success: false, message: 'Course access denied.' });
+    if (req.user.role === 'teacher' && course.teacher?.toString() !== req.user._id.toString()) {
+      const assigned = await Timetable.exists({ course: course._id, teacher: req.user._id,
+        institutionType: getInstitutionTypeFilter(actorType),
+        ...(division ? { division: String(division).toUpperCase() } : {}) });
+      if (!assigned) return res.status(403).json({ success: false, message: 'You are not assigned to this course.' });
+    }
+    const windowCheck = await checkAttendanceWindow(req.user._id, courseId, timeSlot, division, actorType);
+    if (!windowCheck.allowed) return res.status(403).json({ success: false, message: windowCheck.reason });
+    const slot = windowCheck.slot;
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata',
+      year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    const date = ['year', 'month', 'day'].map(type => day.find(p => p.type === type).value).join('-');
+    const draftRef = JSON.stringify([date, slot.timeSlot, slot.division || course.section || '']);
+    const base = { course: course._id };
+    const draftKey = { _id: reviewId(course._id, 'draft', draftRef), ...base, kind: 'draft', reference: draftRef };
+    const photoKey = photoHash ? { _id: reviewId(course._id, 'photo', photoHash), ...base, kind: 'photo', reference: photoHash } : null;
+    if (req.method === 'GET') {
+      let [draft, photo] = await Promise.all([
+        AttendanceReview.findOne(draftKey).lean(),
+        photoKey ? AttendanceReview.findOne(photoKey).lean() : null
+      ]);
+      if (!photo && photoHash && photoSignature) {
+        const candidates = await AttendanceReview.find({ ...base, kind: 'photo', signature: { $ne: '' } })
+          .sort({ updatedAt: -1 }).limit(200).lean();
+        let best = Infinity;
+        for (const candidate of candidates) {
+          const distance = photoDifference(photoSignature, candidate.signature);
+          if (distance < best) { best = distance; photo = candidate; }
+        }
+      }
+      const savedOverrides = draft?.overrides instanceof Map
+        ? Object.fromEntries(draft.overrides) : (draft?.overrides || {});
+      return res.json({ success: true, overrides: savedOverrides,
+        reference: photo?.reference || photoHash || null,
+        exact: !photo || photo.reference === photoHash, corrections: photo?.corrections || [] });
+    }
+    const roster = getCourseRosterFilter(course, tenantAdminId, actorType, slot.division || course.section);
+    const isStudent = async id => /^[a-f\d]{24}$/i.test(String(id || '')) && Boolean(await User.exists({ ...roster, _id: id }));
+    if (correction) {
+      const { box, action, studentId, regionSignature = '' } = correction;
+      const values = [box?.x, box?.y, box?.width, box?.height];
+      if (!photoKey || !['remove', 'clear', 'assign'].includes(action) ||
+          !values.every(v => Number.isFinite(v) && v >= 0 && v <= 1) ||
+          !box.width || !box.height || box.x + box.width > 1.001 || box.y + box.height > 1.001 ||
+          (regionSignature && !/^[a-f\d]{128}$/.test(regionSignature)) ||
+          (action === 'assign' && !await isStudent(studentId))) {
+        return res.status(400).json({ success: false, message: 'Invalid face correction.' });
+      }
+      const entry = { box, action, regionSignature, studentId: action === 'assign' ? studentId : null };
+      try {
+        const update = { $push: { corrections: { $each: [entry], $slice: -500 } } };
+        if (photoSignature) update.$setOnInsert = { signature: photoSignature };
+        await AttendanceReview.updateOne(photoKey, update, { upsert: true });
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        await AttendanceReview.updateOne(photoKey, { $push: { corrections: { $each: [entry], $slice: -500 } } });
+      }
+    } else if (overrides && typeof overrides === 'object') {
+      const changes = {};
+      for (const [id, status] of Object.entries(overrides)) {
+        if (!['Present', 'Absent', null].includes(status) || !await isStudent(id)) {
+          return res.status(400).json({ success: false, message: 'Invalid attendance override.' });
+        }
+        changes[id] = status;
+      }
+      const set = {}, unset = {};
+      for (const [id, status] of Object.entries(changes)) {
+        if (status === null) unset['overrides.' + id] = 1;
+        else set['overrides.' + id] = status;
+      }
+      const update = {};
+      if (Object.keys(set).length) update.$set = set;
+      if (Object.keys(unset).length) update.$unset = unset;
+      if (Object.keys(update).length) await AttendanceReview.updateOne(draftKey, update, { upsert: true });
+    } else return res.status(400).json({ success: false, message: 'Correction or overrides required.' });
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Could not save or load attendance review.' });
+  }
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Check if a teacher is allowed to take attendance RIGHT NOW
