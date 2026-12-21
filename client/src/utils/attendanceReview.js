@@ -68,7 +68,7 @@ export function applyPhotoReview(result, review, image, students) {
     const box = normalize(detection.box);
     const signature = reviewBox(image, detection.box)?.regionSignature;
     const index = corrections.findIndex((c, candidateIndex) => !used.has(candidateIndex) &&
-      (overlap(box, c.box) >= 0.45 || regionSimilar(signature, c.regionSignature)) &&
+      (overlap(box, c.box) >= 0.2 || regionSimilar(signature, c.regionSignature)) &&
       (sameImage || regionSimilar(signature, c.regionSignature)));
     if (index < 0) { detections.push(detection); continue; }
     used.add(index);

@@ -117,8 +117,27 @@ exports.attendanceReview = async (req, res) => {
 
     if (req.method === 'GET') {
       let photo = photoKey ? await AttendanceReview.findOne(photoKey).lean() : null;
+      let legacyCourseIds = [];
+      if (!photo && (photoHash || photoSignature)) {
+        legacyCourseIds = await Course.find({
+          createdByAdmin: tenantAdminId,
+          institutionType: getInstitutionTypeFilter(actorType)
+        }).distinct('_id');
+      }
+      if (!photo && photoHash && legacyCourseIds.length) {
+        photo = await AttendanceReview.findOne({
+          scope: { $ne: shareScope }, course: { $in: legacyCourseIds },
+          kind: 'photo', reference: photoHash
+        }).lean();
+      }
       if (!photo && photoHash && photoSignature) {
-        const candidates = await AttendanceReview.find({ ...base, signature: { $ne: '' } })
+        const candidates = await AttendanceReview.find({
+          signature: { $ne: '' },
+          $or: [
+            { ...base },
+            ...(legacyCourseIds.length ? [{ scope: { $ne: shareScope }, course: { $in: legacyCourseIds }, kind: 'photo' }] : [])
+          ]
+        })
           .sort({ updatedAt: -1 }).limit(200).lean();
         let best = Infinity;
         for (const candidate of candidates) {

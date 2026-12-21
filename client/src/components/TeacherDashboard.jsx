@@ -645,29 +645,13 @@ export default function TeacherDashboard({ user }) {
         signatureImage.src = preview;
         await signatureImage.decode();
         const signature = photoSignature(signatureImage);
-        let review = { corrections: [] };
-        let reviewError = '';
-        try {
-          review = await api.getAttendanceReview({
-            courseId: selectedCourseId,
-            division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
-            timeSlot,
-            photoHash,
-            photoSignature: signature
-          });
-        } catch (error) {
-          reviewError = error.message || 'Saved corrections could not be loaded.';
-        }
         return {
           id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
           file: optimizedFile,
           preview,
           photoHash,
           photoSignature: signature,
-          reviewReference: review.reference || photoHash,
-          reviewExact: review.exact !== false,
-          reviewError,
-          corrections: review.corrections || [],
+          corrections: [],
           result: null
         };
       }));
@@ -730,12 +714,13 @@ export default function TeacherDashboard({ user }) {
         await new Promise(r => setTimeout(r, 0));
 
         const photoPayload = photo.file || photo.preview;
+        const reviewPromise = api.getAttendanceReview({
+          courseId: selectedCourseId, division: targetDivision, timeSlot,
+          photoHash: photo.photoHash, photoSignature: photo.photoSignature
+        });
         let result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
         try {
-          const review = await api.getAttendanceReview({
-            courseId: selectedCourseId, division: targetDivision, timeSlot,
-            photoHash: photo.photoHash, photoSignature: photo.photoSignature
-          });
+          const review = await reviewPromise;
           photo.corrections = review.corrections || [];
           photo.reviewReference = review.reference || photo.photoHash;
           photo.reviewExact = review.exact !== false;
@@ -924,25 +909,20 @@ export default function TeacherDashboard({ user }) {
   const handleAssignFace = async (student) => {
     if (!taggingFace || !student) return;
     setTaggingSaving(true);
+    const face = taggingFace;
+    const currentPreview = imagePreview;
     try {
       const sid = student._id.toString();
-      const prevStudentId =
-        taggingFace.isMatch && taggingFace.student
-          ? (taggingFace.student._id || taggingFace.student.id || taggingFace.student).toString()
-          : null;
-      await savePhotoCorrection(taggingFace, 'assign', sid);
+      const prevStudentId = face.isMatch && face.student
+        ? (face.student._id || face.student.id || face.student).toString()
+        : null;
 
-      let rejectionFailed = false;
-      if (prevStudentId && prevStudentId !== sid) {
-        try { await rememberWrongMatch(taggingFace); }
-        catch { rejectionFailed = true; }
-      }
-
+      // Persist the image correction before updating the visible result.
+      await savePhotoCorrection(face, 'assign', sid);
       handleToggleStatus(sid, 'Present');
 
-      // Update detection box immediately in the active photo so canvas reflects the assigned student
       const updatedDetections = (detectionResults?.detections || []).map(d =>
-        d.faceIndex === taggingFace.faceIndex
+        d.faceIndex === face.faceIndex
           ? { ...d, isMatch: true, student, confidence: 100 }
           : d
       );
@@ -953,64 +933,52 @@ export default function TeacherDashboard({ user }) {
           : p
       );
       setClassroomPhotos(updatedPhotos);
-
       if (prevStudentId && prevStudentId !== sid && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
         handleToggleStatus(prevStudentId, 'Absent');
       }
 
-      if (canvasRef.current && imagePreview) {
+      if (canvasRef.current && currentPreview) {
         const { drawClassroomCanvas } = await import('../utils/faceUtils');
         const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.src = imagePreview;
+        img.src = currentPreview;
         img.onload = () => {
           if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, updatedDetections);
         };
       }
+      setSuccessBanner(`Face correction for ${student.name} saved for this image across teacher accounts.`);
+      setTaggingFace(null);
+      setTaggingSaving(false);
 
-      // Extract 128D descriptors from this exact box and teach AI immediately
-      const descriptorsToLearn = [];
-      if (Array.isArray(taggingFace.descriptor) && taggingFace.descriptor.length === 128) {
-        descriptorsToLearn.push(taggingFace.descriptor);
-      }
-      if (imagePreview) {
+      // Train recognition in the background after the image correction is saved.
+      void (async () => {
         try {
+          if (prevStudentId && prevStudentId !== sid) {
+            await rememberWrongMatch(face);
+          }
+          if (!currentPreview) return;
           const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
           const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.src = imagePreview;
-          await new Promise((res, rej) => {
-            const t = setTimeout(() => rej(new Error('timeout')), 8000);
-            img.onload = () => { clearTimeout(t); res(); };
-            img.onerror = () => { clearTimeout(t); rej(new Error('load failed')); };
-          });
-          const regionDescs = await extractDescriptorFromRegion(img, taggingFace.box);
-          if (Array.isArray(regionDescs)) descriptorsToLearn.push(...regionDescs);
-
-          if (descriptorsToLearn.length > 0 || taggingFace.cropUrl) {
-            const res = await api.learnDescriptor(sid, descriptorsToLearn, taggingFace.cropUrl || null);
-            invalidateStudentCache(sid);
-            if (Array.isArray(res?.faceDescriptorVariants)) {
-              setStudents(prev => prev.map(s =>
-                s._id?.toString() === sid
-                  ? { ...s, faceRegistered: true, faceDescriptorVariants: res.faceDescriptorVariants }
-                  : s
-              ));
-            }
-            if (rejectionFailed || !res?.deepfaceVerified) {
-              setSuccessBanner(`Marked ${student.name} Present. Face learning may be incomplete. Check the match on the next scan.`);
-            } else if (res?.learned) {
-              setSuccessBanner(`🧠 Marked ${student.name} Present and remembered their face for future recognition!`);
-            } else {
-              setSuccessBanner(`✓ Marked ${student.name} Present (face already in profile).`);
-            }
+          img.src = currentPreview;
+          await img.decode();
+          const descriptors = Array.isArray(face.descriptor) && face.descriptor.length === 128
+            ? [face.descriptor] : [];
+          const regionDescs = await extractDescriptorFromRegion(img, face.box);
+          if (Array.isArray(regionDescs)) descriptors.push(...regionDescs);
+          if (!descriptors.length && !face.cropUrl) return;
+          const result = await api.learnDescriptor(sid, descriptors, face.cropUrl || null);
+          invalidateStudentCache(sid);
+          if (Array.isArray(result?.faceDescriptorVariants)) {
+            setStudents(prev => prev.map(s => s._id?.toString() === sid
+              ? { ...s, faceRegistered: true, faceDescriptorVariants: result.faceDescriptorVariants }
+              : s));
           }
-        } catch (err) {
-          console.warn('[Face Tagging] Learn failed:', err.message);
-          setSuccessBanner(`Marked ${student.name} Present. Face learning could not be saved.`);
+          if (!result?.deepfaceVerified) {
+            setSuccessBanner(`Image correction saved for ${student.name}. Face learning may be incomplete.`);
+          }
+        } catch (error) {
+          console.warn('[Face Tagging] Background learning failed:', error.message);
         }
-      }
-      setTaggingFace(null);
+      })();
     } catch (error) {
       alert('Could not save the correction: ' + error.message);
     } finally {
@@ -1022,8 +990,11 @@ export default function TeacherDashboard({ user }) {
     if (!taggingFace) return;
     setTaggingSaving(true);
     try {
-      if (taggingFace.isMatch) await rememberWrongMatch(taggingFace);
       await savePhotoCorrection(taggingFace, removeBox ? 'remove' : 'clear');
+      if (taggingFace.isMatch) {
+        void rememberWrongMatch(taggingFace).catch(error =>
+          console.warn('[Face Correction] Rejection learning failed:', error.message));
+      }
     } catch (error) {
       setSuccessBanner('Could not save this image correction. ' + error.message);
       setTaggingSaving(false);
