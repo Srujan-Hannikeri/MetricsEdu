@@ -174,6 +174,10 @@ const userSchema = new mongoose.Schema({
     type: [[Number]],
     default: []
   },
+  profileDeepFaceVariants: { type: [[Number]], default: [] },
+  deepFaceProfileSignature: { type: String, default: '' },
+  rejectedFaceDescriptors: { type: [[Number]], default: [] },
+  rejectedDeepFaceVariants: { type: [[Number]], default: [] },
   humanFaceDescriptor: {
     type: [Number],
     default: []
@@ -242,6 +246,10 @@ userSchema.methods.toSafeObject = function () {
   delete obj.faceDescriptor;
   delete obj.faceDescriptorVariants;
   delete obj.learnedDeepFaceVariants;
+  delete obj.profileDeepFaceVariants;
+  delete obj.deepFaceProfileSignature;
+  delete obj.rejectedFaceDescriptors;
+  delete obj.rejectedDeepFaceVariants;
   delete obj.humanFaceDescriptor;
   delete obj.humanFaceDescriptorVariants;
   delete obj.faceppToken;

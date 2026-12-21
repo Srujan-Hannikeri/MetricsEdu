@@ -702,24 +702,22 @@ export async function detectClassroomFaces(
 
   // ── 1. DeepFace server (check availability & run Facenet512 + RetinaFace) ──
   try {
-    if (photoParam instanceof File || photoParam instanceof Blob || typeof photoParam === 'string') {
+    if (photoParam instanceof File || photoParam instanceof Blob) {
       const form = new FormData();
       if (courseId) form.append('courseId', courseId);
       if (division) form.append('division', division);
       if (timeSlot) form.append('timeSlot', timeSlot);
       if (photoParam instanceof File || photoParam instanceof Blob) {
         form.append('classroomPhoto', photoParam);
-      } else {
-        form.append('samplePhotoUrl', photoParam);
       }
       const ctrl = new AbortController();
       const tid  = setTimeout(() => ctrl.abort(), 45000);
       try {
         const r = await api.analyzeClassroomDeepFace(form, ctrl.signal);
-        if (!r?.unavailable && Array.isArray(r.detections) && r.detections.length > 0 && (r.matchedCount || 0) > 0)
+        if (r?.success && !r.unavailable && Array.isArray(r.detections))
           return { success: true, engine: 'DeepFace', detections: r.detections,
                    matchedCount: r.matchedCount || 0, totalFaces: r.totalFaces || r.detections.length,
-                   noFaceDetected: false, message: r.message || '' };
+                   noFaceDetected: r.detections.length === 0, message: r.message || '' };
       } finally { clearTimeout(tid); }
     }
   } catch {}
@@ -1004,10 +1002,10 @@ export async function detectClassroomFaces(
 
     // Precision-first thresholds: never force wrong-person matches on steep side profiles;
     // uncertain faces stay "? Unrecognized Face" so teacher can click-to-tag & learn them once.
-    const baseThreshold = fSize < 45 ? 0.47 : 0.51;
+    const baseThreshold = fSize < 45 ? 0.45 : 0.48;
     const isClearFace = (det.detection.score || 0) >= 0.45 && fSize >= 40;
     const threshold = det.isSideAngle && isClearFace
-      ? Math.min(0.53, baseThreshold + 0.02)
+      ? Math.min(0.49, baseThreshold + 0.01)
       : baseThreshold;
     const logCands  = [];
 
@@ -1015,20 +1013,21 @@ export async function detectClassroomFaces(
       if (e.student?.faceRegistered === false) continue;
       // Best distance across all probe variants (forward, flipped, padded/upscaled) vs all 5-angle student variants
       let dist = Infinity;
-      let closeHits = 0;
       for (const probe of probes) {
         for (const ref of e.descs128) {
           const d = calculateEuclideanDistance(probe, ref);
           if (d < dist) dist = d;
-          if (d <= threshold) closeHits++;
         }
       }
       if (Number.isFinite(dist)) {
-        // Multi-variant consensus bonus: when multiple angle/probe variants agree,
-        // give a small tie-breaker boost (up to -0.025) so multi-angle matches win cleanly.
-        const consensusDist = Math.max(0, dist - 0.008 * Math.min(3, Math.max(0, closeHits - 1)));
+        const rejected = (e.student.rejectedFaceDescriptors || []).some(ref =>
+          Array.isArray(ref) && ref.length === 128 &&
+          probes.some(probe => calculateEuclideanDistance(probe, ref) <= Math.min(0.48, dist + 0.04))
+        );
+        if (rejected) continue;
+        const consensusDist = dist;
         logCands.push({ name: e.student.name, dist, consensusDist });
-        if (dist <= threshold)
+        if (dist <= threshold + 0.06)
           allPairs.push({ faceIndex: i, student: e.student, dist: consensusDist, rawDist: dist, threshold });
       }
     }
@@ -1067,6 +1066,7 @@ export async function detectClassroomFaces(
 
   // Pass 1: Strict 1:1 assignment with ambiguity guard across all candidates
   for (const p of allPairs) {
+    if (p.rawDist > p.threshold) continue;
     const sid = p.student._id?.toString() || p.student.usn;
     if (assignedFaces.has(p.faceIndex) || matchedIds.has(sid)) continue;
 
@@ -1074,28 +1074,7 @@ export async function detectClassroomFaces(
     const runnerUp  = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
     const fBox      = detections[p.faceIndex]?.detection?.box;
     const fMinDim   = fBox ? Math.min(fBox.width, fBox.height) : 60;
-    const margin    = fMinDim < 45 ? 0.06 : (p.dist <= 0.43 ? 0.035 : 0.05);
-    if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
-
-    assignMatch(p);
-  }
-
-  // Pass 2: Re-evaluate remaining unmatched faces against ONLY remaining unmatched students
-  // only for very confident matches (dist <= 0.46) so borderline guesses are not forced.
-  for (const p of allPairs) {
-    if ((p.rawDist ?? p.dist) > 0.46) continue;
-    const sid = p.student._id?.toString() || p.student.usn;
-    if (assignedFaces.has(p.faceIndex) || matchedIds.has(sid)) continue;
-
-    const facePairs = (byFace.get(p.faceIndex) || []).filter(x => {
-      const xSid = x.student._id?.toString() || x.student.usn;
-      return !matchedIds.has(xSid);
-    });
-    const bestRemaining = facePairs[0];
-    if (!bestRemaining || (bestRemaining.student._id?.toString() || bestRemaining.student.usn) !== sid) continue;
-
-    const runnerUp = facePairs.find(x => (x.student._id?.toString() || x.student.usn) !== sid);
-    const margin   = 0.04;
+    const margin    = fMinDim < 45 ? 0.07 : 0.06;
     if (runnerUp && p.dist + margin >= runnerUp.dist) continue;
 
     assignMatch(p);

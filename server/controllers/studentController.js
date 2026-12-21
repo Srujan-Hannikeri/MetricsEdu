@@ -18,7 +18,7 @@ exports.learnDescriptor = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Only teachers can submit face learning data.' });
     }
 
-    const { studentId, descriptor, faceCropBase64 } = req.body;
+    const { studentId, descriptor, faceCropBase64, action } = req.body;
     if (!studentId) return res.status(400).json({ success: false, message: 'studentId is required.' });
 
     // Accept a single descriptor OR an array of descriptors
@@ -50,6 +50,22 @@ exports.learnDescriptor = async (req, res) => {
 
     if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
 
+    if (action === 'reject') {
+      let embedding = null;
+      if (typeof faceCropBase64 === 'string') {
+        const reps = await deepfaceService.represent(faceCropBase64, { detector_backend: 'retinaface' });
+        if (reps?.length === 1 && reps[0].embedding?.length === 512) embedding = reps[0].embedding;
+      }
+      const pushes = {};
+      if (parsedDescriptors.length) pushes.rejectedFaceDescriptors = { $each: parsedDescriptors.slice(0, 4), $slice: -32 };
+      if (embedding) pushes.rejectedDeepFaceVariants = { $each: [embedding], $slice: -32 };
+      if (!Object.keys(pushes).length) {
+        return res.status(422).json({ success: false, message: 'Could not extract a face to remember this correction.' });
+      }
+      await User.updateOne({ _id: studentId }, { $push: pushes });
+      return res.json({ success: true, learned: true, message: 'Wrong match remembered.' });
+    }
+
     // Deduplicate: only add descriptors sufficiently different from all existing variants
     const existing = [
       ...(student.faceDescriptorVariants || []),
@@ -57,6 +73,7 @@ exports.learnDescriptor = async (req, res) => {
     ].filter(v => Array.isArray(v) && v.length === 128);
 
     let updatedVariants = [...(student.faceDescriptorVariants || [])];
+    const addedVariants = [];
     let addedCount = 0;
 
     for (const parsed of parsedDescriptors) {
@@ -73,21 +90,27 @@ exports.learnDescriptor = async (req, res) => {
         updatedVariants = updatedVariants.slice(updatedVariants.length - 29);
       }
       updatedVariants.push(parsed);
+      addedVariants.push(parsed);
       addedCount++;
     }
 
     // Also extract & store 512D DeepFace embedding from the face crop if DeepFace is online
     let updatedDeepFaceVariants = [...(student.learnedDeepFaceVariants || [])];
     let deepfaceAdded = 0;
+    let deepfaceVerified = false;
+    let addedDeepFace = null;
     if (faceCropBase64 && typeof faceCropBase64 === 'string') {
       try {
         const reps = await deepfaceService.represent(faceCropBase64, { detector_backend: 'retinaface' });
-        const emb = reps?.[0]?.embedding;
-        if (Array.isArray(emb) && emb.length > 128) {
+        const emb = reps?.length === 1 ? reps[0]?.embedding : null;
+        deepfaceVerified = Array.isArray(emb) && emb.length === 512 && emb.every(Number.isFinite);
+        if (Array.isArray(emb) && emb.length === 512 && emb.every(Number.isFinite) &&
+            !updatedDeepFaceVariants.some(v => v.length === 512 && deepfaceService.cosineDistance(v, emb) < 0.01)) {
           if (updatedDeepFaceVariants.length >= 16) {
             updatedDeepFaceVariants = updatedDeepFaceVariants.slice(updatedDeepFaceVariants.length - 15);
           }
           updatedDeepFaceVariants.push(emb);
+          addedDeepFace = emb;
           deepfaceAdded++;
         }
       } catch {}
@@ -97,27 +120,29 @@ exports.learnDescriptor = async (req, res) => {
       return res.json({
         success: true,
         learned: false,
+        deepfaceAdded,
+        deepfaceVerified,
         message: 'All descriptors already represented in stored variants.',
         variantCount: updatedVariants.length,
         faceDescriptorVariants: updatedVariants
       });
     }
 
-    await User.updateOne(
-      { _id: studentId },
-      {
-        $set: {
-          faceDescriptorVariants: updatedVariants,
-          learnedDeepFaceVariants: updatedDeepFaceVariants,
-          faceRegistered: true
-        }
-      }
-    );
+    const pushes = {};
+    if (addedVariants.length) pushes.faceDescriptorVariants = { $each: addedVariants, $slice: -30 };
+    if (addedDeepFace) pushes.learnedDeepFaceVariants = { $each: [addedDeepFace], $slice: -16 };
+    const saved = await User.findByIdAndUpdate(studentId, {
+      $push: pushes, $set: { faceRegistered: true }
+    }, { new: true }).select('faceDescriptorVariants').lean();
+    if (!saved) return res.status(404).json({ success: false, message: 'Student not found.' });
+    updatedVariants = saved.faceDescriptorVariants || [];
 
     console.info(`[Face Learning] Added ${addedCount} 128D + ${deepfaceAdded} 512D variant(s) for student ${studentId} (${student.name}).`);
     return res.json({
       success: true,
       learned: true,
+      deepfaceAdded,
+      deepfaceVerified,
       variantCount: updatedVariants.length,
       faceDescriptorVariants: updatedVariants
     });

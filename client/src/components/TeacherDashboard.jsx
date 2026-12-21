@@ -335,7 +335,7 @@ export default function TeacherDashboard({ user }) {
   const [loadingTimetable, setLoadingTimetable] = useState(false);
 
   // Classroom photos (up to 5 group photos — a student matched in ANY photo is marked Present)
-  const [classroomPhotos, setClassroomPhotos] = useState([]); // [{ id, file, preview, isSample, result }]
+  const [classroomPhotos, setClassroomPhotos] = useState([]);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeStatus, setAnalyzeStatus] = useState(''); // step-by-step progress text
@@ -345,7 +345,6 @@ export default function TeacherDashboard({ user }) {
   const activePhoto = classroomPhotos[activePhotoIdx] || classroomPhotos[0] || null;
   const imagePreview = activePhoto?.preview || null;
   const imageFile = activePhoto?.file || null;
-  const isSamplePhoto = Boolean(activePhoto?.isSample);
   const detectionResults = activePhoto?.result || null;
 
   // Sessions
@@ -362,7 +361,6 @@ export default function TeacherDashboard({ user }) {
   const [tagSearch, setTagSearch] = useState('');
   const [taggingSaving, setTaggingSaving] = useState(false);
   const [hoveringFace, setHoveringFace] = useState(null);
-  const learnedStudentIdsRef = useRef(new Set());
 
   const fileInputRef = useRef(null);
   const teacherFileInputRef = useRef(null);
@@ -649,7 +647,6 @@ export default function TeacherDashboard({ user }) {
           id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
           file: optimizedFile,
           preview,
-          isSample: false,
           result: null
         };
       }));
@@ -661,32 +658,6 @@ export default function TeacherDashboard({ user }) {
     } catch (error) {
       alert(error.message || 'Could not prepare the classroom photo.');
     }
-  };
-
-  const handleUseSampleClassroom = (path = '/classroom_60_divA.jpg') => {
-    if (!isWindowOpen) return;
-    hasUserSelectedPhotoRef.current = true;
-    setSuccessBanner('');
-    setClassroomPhotos(prev => {
-      const existingIdx = prev.findIndex(p => p.isSample && p.preview === path);
-      if (existingIdx !== -1) {
-        setActivePhotoIdx(existingIdx);
-        return prev;
-      }
-      if (prev.length >= 5) {
-        alert('You can add up to 5 classroom photos. Remove one to add another.');
-        return prev;
-      }
-      const next = [...prev, {
-        id: `sample-${Date.now()}`,
-        file: null,
-        preview: path,
-        isSample: true,
-        result: null
-      }];
-      setActivePhotoIdx(next.length - 1);
-      return next;
-    });
   };
 
   const handleRemoveClassroomPhoto = (idxToRemove) => {
@@ -738,7 +709,18 @@ export default function TeacherDashboard({ user }) {
         await new Promise(r => setTimeout(r, 0));
 
         const photoPayload = photo.file || photo.preview;
-        const result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
+        let result = await detectClassroomFaces(photoPayload, students, selectedCourseId, targetDivision, img, timeSlot);
+        if (result?.detections && photo.removedBoxes?.length) {
+          const detections = result.detections.filter(d => !photo.removedBoxes.some(box => {
+            const b = d.box;
+            if (!b) return false;
+            const overlap = Math.max(0, Math.min(b.x + b.width, box.x + box.width) - Math.max(b.x, box.x)) *
+              Math.max(0, Math.min(b.y + b.height, box.y + box.height) - Math.max(b.y, box.y));
+            return overlap / Math.max(1, b.width * b.height + box.width * box.height - overlap) >= 0.55;
+          }));
+          result = { ...result, detections, totalFaces: detections.length,
+            matchedCount: detections.filter(d => d.isMatch).length };
+        }
         updatedPhotos[i] = { ...photo, result };
         totalFacesAll += result?.totalFaces || 0;
 
@@ -758,7 +740,6 @@ export default function TeacherDashboard({ user }) {
 
       setClassroomPhotos(updatedPhotos);
       setStudentStatusMap(updated);
-      learnedStudentIdsRef.current = new Set();
       setAnalyzeStatus('');
 
       const activeRes = updatedPhotos[activePhotoIdx]?.result || updatedPhotos[0]?.result;
@@ -831,9 +812,14 @@ export default function TeacherDashboard({ user }) {
       const sh = Math.min(img.naturalHeight - sy, Math.ceil(box.height * (1 + 2 * pad)));
       if (sw <= 0 || sh <= 0) return '';
       const c = document.createElement('canvas');
-      c.width = 160; c.height = 160;
-      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, 160, 160);
-      return c.toDataURL('image/jpeg', 0.9);
+      c.width = 320; c.height = 320;
+      const ctx = c.getContext('2d');
+      const scale = Math.min(320 / sw, 320 / sh);
+      const dw = sw * scale, dh = sh * scale;
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, 0, 320, 320);
+      ctx.drawImage(img, sx, sy, sw, sh, (320 - dw) / 2, (320 - dh) / 2, dw, dh);
+      return c.toDataURL('image/jpeg', 0.95);
     } catch {
       return '';
     }
@@ -866,6 +852,25 @@ export default function TeacherDashboard({ user }) {
       )
     );
 
+  const rememberWrongMatch = async (face) => {
+    const sid = (face.student?._id || face.student?.id || face.student)?.toString();
+    if (!sid) return;
+    let descriptors = Array.isArray(face.descriptor) && face.descriptor.length === 128 ? [face.descriptor] : [];
+    if (!descriptors.length && imagePreview) {
+      try {
+        const { extractDescriptorFromRegion } = await import('../utils/faceUtils');
+        const img = new Image();
+        img.src = imagePreview;
+        await img.decode();
+        descriptors = await extractDescriptorFromRegion(img, face.box);
+      } catch {}
+    }
+    await api.learnDescriptor(sid, descriptors, face.cropUrl || null, 'reject');
+    setStudents(prev => prev.map(s => s._id?.toString() === sid
+      ? { ...s, rejectedFaceDescriptors: [...(s.rejectedFaceDescriptors || []), ...descriptors].slice(-32) }
+      : s));
+  };
+
   const handleAssignFace = async (student) => {
     if (!taggingFace || !student) return;
     setTaggingSaving(true);
@@ -875,6 +880,12 @@ export default function TeacherDashboard({ user }) {
         taggingFace.isMatch && taggingFace.student
           ? (taggingFace.student._id || taggingFace.student.id || taggingFace.student).toString()
           : null;
+
+      let rejectionFailed = false;
+      if (prevStudentId && prevStudentId !== sid) {
+        try { await rememberWrongMatch(taggingFace); }
+        catch { rejectionFailed = true; }
+      }
 
       handleToggleStatus(sid, 'Present');
 
@@ -928,7 +939,6 @@ export default function TeacherDashboard({ user }) {
           if (descriptorsToLearn.length > 0 || taggingFace.cropUrl) {
             const res = await api.learnDescriptor(sid, descriptorsToLearn, taggingFace.cropUrl || null);
             invalidateStudentCache(sid);
-            learnedStudentIdsRef.current.add(sid);
             if (Array.isArray(res?.faceDescriptorVariants)) {
               setStudents(prev => prev.map(s =>
                 s._id?.toString() === sid
@@ -936,7 +946,9 @@ export default function TeacherDashboard({ user }) {
                   : s
               ));
             }
-            if (res?.learned) {
+            if (rejectionFailed || !res?.deepfaceVerified) {
+              setSuccessBanner(`Marked ${student.name} Present. Face learning may be incomplete. Check the match on the next scan.`);
+            } else if (res?.learned) {
               setSuccessBanner(`🧠 Marked ${student.name} Present and remembered their face for future recognition!`);
             } else {
               setSuccessBanner(`✓ Marked ${student.name} Present (face already in profile).`);
@@ -944,23 +956,33 @@ export default function TeacherDashboard({ user }) {
           }
         } catch (err) {
           console.warn('[Face Tagging] Learn failed:', err.message);
-          setSuccessBanner(`✓ Marked ${student.name} Present.`);
+          setSuccessBanner(`Marked ${student.name} Present. Face learning could not be saved.`);
         }
       }
       setTaggingFace(null);
+    } catch (error) {
+      alert('Could not save the correction: ' + error.message);
     } finally {
       setTaggingSaving(false);
     }
   };
 
-  const handleClearMatchedFace = async () => {
+  const handleClearMatchedFace = async (removeBox = false) => {
     if (!taggingFace) return;
+    setTaggingSaving(true);
+    try {
+      if (taggingFace.isMatch) await rememberWrongMatch(taggingFace);
+    } catch (error) {
+      setSuccessBanner('The box was corrected for this session. Face learning could not be saved.');
+    }
     const prevStudentId =
       taggingFace.isMatch && taggingFace.student
         ? (taggingFace.student._id || taggingFace.student.id || taggingFace.student).toString()
         : null;
 
-    const updatedDetections = (detectionResults?.detections || []).map(d =>
+    const updatedDetections = (detectionResults?.detections || []).filter(
+      d => !removeBox || d.faceIndex !== taggingFace.faceIndex
+    ).map(d =>
       d.faceIndex === taggingFace.faceIndex
         ? { ...d, isMatch: false, student: null, confidence: 0 }
         : d
@@ -968,7 +990,8 @@ export default function TeacherDashboard({ user }) {
     const matchedCount = updatedDetections.filter(d => d.isMatch).length;
     const updatedPhotos = classroomPhotos.map((p, idx) =>
       idx === activePhotoIdx && p.result
-        ? { ...p, result: { ...p.result, detections: updatedDetections, matchedCount } }
+        ? { ...p, removedBoxes: removeBox ? [...(p.removedBoxes || []), taggingFace.box] : p.removedBoxes,
+            result: { ...p.result, detections: updatedDetections, matchedCount, totalFaces: updatedDetections.length } }
         : p
     );
     setClassroomPhotos(updatedPhotos);
@@ -987,6 +1010,7 @@ export default function TeacherDashboard({ user }) {
       };
     }
     setTaggingFace(null);
+    setTaggingSaving(false);
   };
 
   const handleSaveAttendance = async () => {
@@ -1016,7 +1040,6 @@ export default function TeacherDashboard({ user }) {
       // Classroom photo
       if (classroomPhotoUrl)                              formData.append('classroomPhotoUrl', classroomPhotoUrl);
       else if (primaryPhoto?.file)                        formData.append('classroomPhoto',    primaryPhoto.file);
-      else if (primaryPhoto?.isSample && primaryPhoto?.preview) formData.append('samplePhotoUrl', primaryPhoto.preview);
 
       // Merge detections across all analyzed photos (any student matched in any photo is kept)
       const mergedDetections = [];
@@ -1048,110 +1071,6 @@ export default function TeacherDashboard({ user }) {
       loadPastSessions();
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      // ── Background face learning ──────────────────────────────────────────
-      // Trains the system automatically from teacher corrections across all uploaded photos
-      // and persists 128D + 512D embeddings to MongoDB so any device recognizes the face.
-      const learningPhotos = classroomPhotos.map(photo => ({
-        ...photo, learningPreview: photo.file ? URL.createObjectURL(photo.file) : photo.preview
-      }));
-      void (async () => {
-      try {
-        const { extractDescriptorFromRegion, invalidateStudentCache } = await import('../utils/faceUtils');
-        let learnedCount = 0;
-
-        // Collect detections paired with their source photo across all analyzed photos
-        const aiMatchedBySid = new Map();
-        const unmatchedItems = [];
-        for (const photo of learningPhotos) {
-          if (!photo?.preview || !photo?.result?.detections?.length) continue;
-          for (const d of photo.result.detections) {
-            if (!d.box) continue;
-            if (d.isMatch && d.student) {
-              const matchedSid = (d.student._id || d.student.id || d.student).toString();
-              if (!aiMatchedBySid.has(matchedSid)) {
-                aiMatchedBySid.set(matchedSid, { preview: photo.learningPreview, detection: d });
-              }
-            } else if (!d.isMatch) {
-              unmatchedItems.push({ preview: photo.learningPreview, detection: d });
-            }
-          }
-        }
-
-        const loadedImgCache = new Map();
-        const getLoadedPhotoImg = async (previewUrl) => {
-          if (!previewUrl) return null;
-          if (loadedImgCache.has(previewUrl)) return loadedImgCache.get(previewUrl);
-          try {
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-            img.src = previewUrl;
-            await new Promise((res, rej) => {
-              const t = setTimeout(() => rej(new Error('timeout')), 10000);
-              img.onload = () => { clearTimeout(t); res(); };
-              img.onerror = () => { clearTimeout(t); rej(new Error('load failed')); };
-            });
-            loadedImgCache.set(previewUrl, img);
-            return img;
-          } catch {
-            loadedImgCache.set(previewUrl, null);
-            return null;
-          }
-        };
-
-        for (const [sid, finalStatus] of Object.entries(studentStatusMap)) {
-          const wasOverridden = overriddenMap[sid];
-          if (!wasOverridden || learnedStudentIdsRef.current.has(sid)) continue;
-
-          if (finalStatus === 'Present') {
-            // Only learn automatically from an unambiguous box: their matched box, or a single unmatched face
-            const candidate = aiMatchedBySid.get(sid) || (unmatchedItems.length === 1 ? unmatchedItems[0] : null);
-            if (!candidate) continue;
-
-            const photoImg = await getLoadedPhotoImg(candidate.preview);
-            if (!photoImg) continue;
-
-            const descriptorsToLearn = [];
-            if (Array.isArray(candidate.detection.descriptor) && candidate.detection.descriptor.length === 128) {
-              descriptorsToLearn.push(candidate.detection.descriptor);
-            }
-            const regionDescs = await extractDescriptorFromRegion(photoImg, candidate.detection.box);
-            if (Array.isArray(regionDescs)) descriptorsToLearn.push(...regionDescs);
-            const cropUrl = createFaceCropUrl(photoImg, candidate.detection.box);
-            if (descriptorsToLearn.length === 0 && !cropUrl) continue;
-
-            try {
-              const result = await api.learnDescriptor(sid, descriptorsToLearn, cropUrl || null);
-              invalidateStudentCache(sid);
-              learnedStudentIdsRef.current.add(sid);
-              if (Array.isArray(result?.faceDescriptorVariants)) {
-                setStudents(prev => prev.map(s =>
-                  s._id?.toString() === sid
-                    ? { ...s, faceRegistered: true, faceDescriptorVariants: result.faceDescriptorVariants }
-                    : s
-                ));
-              }
-              if (result?.learned) {
-                learnedCount++;
-                console.info(`[Face Learning] ✓ Learned ${descriptorsToLearn.length} variant(s) for student ${sid} (total stored: ${result.variantCount})`);
-              }
-            } catch (e) {
-              console.warn('[Face Learning] Save failed:', e.message);
-            }
-          }
-        }
-
-        if (learnedCount > 0) {
-          setSuccessBanner(prev =>
-            prev + ` 🧠 AI self-trained on ${learnedCount} student${learnedCount > 1 ? 's' : ''} — will recognize them across all devices.`
-          );
-        }
-      } catch (learningErr) {
-        // Learning errors must never block or alert the teacher
-        console.warn('[Face Learning] Background learning error:', learningErr.message);
-      } finally {
-        for (const photo of learningPhotos) if (photo.file) URL.revokeObjectURL(photo.learningPreview);
-      }
-      })();
     } catch (e) { alert('Failed to save: ' + e.message); }
     finally { setSavingAttendance(false); }
   };
@@ -1515,14 +1434,6 @@ export default function TeacherDashboard({ user }) {
                 <h2 className="text-sm font-bold uppercase tracking-wider text-cyan-200">3. Classroom Photo (Face Recognition)</h2>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => handleUseSampleClassroom('/classroom_60_divA.jpg')} disabled={!isWindowOpen}
-                  className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#00C49F] text-xs font-bold border border-[#00a896]/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
-                  <Sparkles className="w-3.5 h-3.5" /> Sample (Div A)
-                </button>
-                <button type="button" onClick={() => handleUseSampleClassroom('/classroom_60_divB.jpg')} disabled={!isWindowOpen}
-                  className="px-3.5 py-2 rounded-xl bg-[#0b2444] text-[#38bdf8] text-xs font-bold border border-cyan-500/40 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
-                  <Sparkles className="w-3.5 h-3.5" /> Sample (Div B)
-                </button>
                 <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!isWindowOpen || classroomPhotos.length >= 5}
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-[#00C49F] text-[#040d1a] text-xs font-extrabold shadow-md flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                   <Upload className="w-3.5 h-3.5" /> {classroomPhotos.length > 0 ? `Add Photo (${classroomPhotos.length}/5)` : 'Upload Photos (Up to 5)'}
@@ -1662,7 +1573,7 @@ export default function TeacherDashboard({ user }) {
                 <div className="w-16 h-16 rounded-2xl bg-[#00a896]/15 border border-[#00a896]/30 text-[#00C49F] flex items-center justify-center mx-auto mb-4 group-hover:scale-110 transition-transform">
                   <Camera className="w-8 h-8" />
                 </div>
-                <h3 className="text-base font-bold text-white mb-1">{isWindowOpen ? 'Upload up to 5 classroom photos or use a sample' : 'Classroom photo upload is locked'}</h3>
+                <h3 className="text-base font-bold text-white mb-1">{isWindowOpen ? 'Upload up to 5 classroom photos' : 'Classroom photo upload is locked'}</h3>
                 <p className="text-xs text-slate-300 max-w-md mx-auto">Upload multiple angles/rows (up to 5 photos) — if a student is recognized in any photo, they are automatically marked Present.</p>
               </div>
             )}
@@ -2115,18 +2026,26 @@ export default function TeacherDashboard({ user }) {
                   );
                 })}
             </div>
-            {taggingFace.isMatch && (
-              <div className="pt-1 border-t border-[#133966] flex justify-end">
+            <div className="pt-3 border-t border-[#133966] flex flex-wrap justify-end gap-3">
+              {taggingFace.isMatch && (
                 <button
                   type="button"
                   disabled={taggingSaving}
-                  onClick={handleClearMatchedFace}
+                  onClick={() => handleClearMatchedFace(false)}
                   className="text-[11px] font-bold text-amber-300 hover:text-amber-200 hover:underline disabled:opacity-50"
                 >
                   Clear wrong match (mark unrecognized)
                 </button>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                disabled={taggingSaving}
+                onClick={() => handleClearMatchedFace(true)}
+                className="text-[11px] font-bold text-rose-300 hover:text-rose-200 hover:underline disabled:opacity-50"
+              >
+                Remove box
+              </button>
+            </div>
           </div>
         </div>
       )}

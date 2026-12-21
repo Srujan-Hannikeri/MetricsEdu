@@ -234,7 +234,7 @@ exports.getCourseStudents = async (req, res) => {
     }
 
     const students = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, division))
-      .select('name usn email department semester section division faceRegistered profileImage profileAngles faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants')
+      .select('name usn email department semester section division faceRegistered profileImage profileAngles faceDescriptor faceDescriptorVariants rejectedFaceDescriptors humanFaceDescriptor humanFaceDescriptorVariants')
       .sort({ usn: 1 })
       .lean();
 
@@ -308,7 +308,7 @@ exports.processClassroomAttendance = async (req, res) => {
       else photoUrl = uploadedUrl;
     }));
     if (!photoUrl) {
-      photoUrl = req.body.classroomPhotoUrl || req.body.classroomPhoto || req.body.samplePhotoUrl || '/classroom_60_divA.jpg';
+      photoUrl = req.body.classroomPhotoUrl || req.body.classroomPhoto || '';
     }
     // Only fetch teacher profile image when no photo was sent at all
     if (!teacherPhotoUrl) {
@@ -319,7 +319,7 @@ exports.processClassroomAttendance = async (req, res) => {
     // Fetch enrolled students
     const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision))
-      .select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants humanFaceDescriptor humanFaceDescriptorVariants faceppToken')
+      .select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants learnedDeepFaceVariants profileDeepFaceVariants deepFaceProfileSignature rejectedDeepFaceVariants humanFaceDescriptor humanFaceDescriptorVariants faceppToken')
       .lean();
     if (enrolledStudents.length === 0) {
       return res.status(400).json({ success: false, message: 'This course has no students in its assigned section.' });
@@ -355,11 +355,13 @@ exports.processClassroomAttendance = async (req, res) => {
         detections: clientDetections,
         matchedStudentIds: matchedIds
       };
-    } else {
+    } else if (photoUrl) {
       matchedResults = await deepfaceService.matchClassroomPhoto(photoUrl, enrolledStudents, {
         courseId: course._id.toString(),
         division: scheduledDivision
       });
+    } else {
+      matchedResults = { detections: [], matchedStudentIds: [] };
     }
 
     const matchedIdsSet = new Set(matchedResults.matchedStudentIds || []);
@@ -948,7 +950,7 @@ exports.getAttendanceRegister = async (req, res) => {
 // Real-Time DeepFace API Classroom Analysis
 exports.analyzeClassroomDeepFace = async (req, res) => {
   try {
-    const { courseId, division, timeSlot, imagePreview, samplePhotoUrl } = req.body;
+    const { courseId, division, timeSlot, imagePreview } = req.body;
     const teacherId = req.user._id;
     const actorType = normalizeInstitutionType(req.user.institutionType || 'institute');
     const tenantAdminId = getTenantAdminId(req.user);
@@ -980,9 +982,9 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
     const scheduledDivision = windowCheck.slot.division || course.section;
     const enrolledStudents = await User.find(
       getCourseRosterFilter(course, tenantAdminId, actorType, scheduledDivision)
-    ).select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants learnedDeepFaceVariants humanFaceDescriptor humanFaceDescriptorVariants').lean();
+    ).select('name usn section division profileImage profileAngles faceDescriptor faceDescriptorVariants learnedDeepFaceVariants profileDeepFaceVariants deepFaceProfileSignature rejectedDeepFaceVariants humanFaceDescriptor humanFaceDescriptorVariants').lean();
 
-    let photoToProcess = imagePreview || samplePhotoUrl;
+    let photoToProcess = imagePreview;
     let uploadedBuffer = null;
     if (req.file?.buffer) {
       uploadedBuffer = req.file.buffer;
@@ -996,7 +998,7 @@ exports.analyzeClassroomDeepFace = async (req, res) => {
     if (uploadedBuffer) {
       photoToProcess = uploadedBuffer;
     } else if (!photoToProcess) {
-      photoToProcess = '/classroom_60_divA.jpg';
+      return res.status(400).json({ success: false, message: 'A classroom photo is required.' });
     }
 
     const matchResult = await deepfaceService.matchClassroomPhoto(photoToProcess, enrolledStudents, {

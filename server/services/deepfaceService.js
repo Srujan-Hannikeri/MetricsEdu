@@ -30,6 +30,11 @@ function cosineDistance(vec1, vec2) {
 const profileEmbeddingCache = new Map();
 const MAX_PROFILE_EMBEDDING_CACHE_ENTRIES = 500;
 
+function profileSignature(student) {
+  return JSON.stringify([DEFAULT_MODEL, student.profileImage || '', ...['front', 'left', 'right', 'top', 'bottom']
+    .map(angle => student.profileAngles?.[angle] || '')]);
+}
+
 async function getProfileEmbeddings(student) {
   const urls = Array.from(new Set([
     student?.profileImage,
@@ -52,6 +57,7 @@ async function getProfileEmbeddings(student) {
       detector_backend: 'ssd'
     });
     if (!Array.isArray(embeddings) || embeddings.length === 0) return null;
+    if (embeddings.length !== 1) return null;
     return embeddings.find(item =>
       Array.isArray(item.embedding) && item.embedding.length > 128
     )?.embedding || embeddings[0]?.embedding || null;
@@ -62,7 +68,7 @@ async function getProfileEmbeddings(student) {
     const oldestKey = profileEmbeddingCache.keys().next().value;
     if (oldestKey) profileEmbeddingCache.delete(oldestKey);
   }
-  profileEmbeddingCache.set(cacheKey, valid);
+  if (valid.length) profileEmbeddingCache.set(cacheKey, valid);
   return valid;
 }
 
@@ -200,60 +206,33 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
   const threshold = options.threshold || 0.24;
   const expectedDim = detectedFaces.find(f => Array.isArray(f.embedding) && f.embedding.length > 0)?.embedding?.length || 512;
 
-  // Preload all student 5-angle embeddings once in parallel batches (concurrency 10),
-  // skipping HTTP extraction when 512D embeddings are already persisted in MongoDB.
+  // Keep enrollment embeddings separate from teacher-confirmed examples.
   const studentEmbeddingsMap = new Map();
-  const CONCURRENCY = 10;
-  const preloadDeadline = Date.now() + 10000;
-  const studentsNeedingWarmup = [];
-  for (let start = 0; start < enrolledStudents.length; start += CONCURRENCY) {
-    const batch = enrolledStudents.slice(start, start + CONCURRENCY);
-    if (Date.now() > preloadDeadline) {
-      studentsNeedingWarmup.push(...enrolledStudents.slice(start));
-      break;
+  const loadStudent = async (student) => {
+    const embs = [];
+    if (Array.isArray(student.faceDescriptor) && student.faceDescriptor.length === expectedDim) {
+      embs.push(student.faceDescriptor);
     }
-    await Promise.all(batch.map(async (student) => {
-      const sid = student._id.toString();
-      const embs = [];
-      if (Array.isArray(student.faceDescriptor) && student.faceDescriptor.length === expectedDim) {
-        embs.push(student.faceDescriptor);
+    for (const v of (student.learnedDeepFaceVariants || [])) {
+      if (Array.isArray(v) && v.length === expectedDim) embs.push(v);
+    }
+    const signature = profileSignature(student);
+    let profile = student.deepFaceProfileSignature === signature
+      ? (student.profileDeepFaceVariants || []) : null;
+    if (!profile && Date.now() <= deadline) {
+      profile = (await getProfileEmbeddings(student)).filter(v => Array.isArray(v) && v.length === expectedDim);
+      if (profile.length) {
+        User.updateOne({ _id: student._id }, { $set: {
+          profileDeepFaceVariants: profile, deepFaceProfileSignature: signature
+        } }).catch(() => {});
       }
-      for (const lv of (student.learnedDeepFaceVariants || [])) {
-        if (Array.isArray(lv) && lv.length === expectedDim) embs.push(lv);
-      }
-      if (embs.length === 0) {
-        const profileEmbs = await getProfileEmbeddings(student);
-        const validNew = [];
-        for (const pe of profileEmbs) {
-          if (Array.isArray(pe) && pe.length === expectedDim) {
-            embs.push(pe);
-            validNew.push(pe);
-          }
-        }
-        if (validNew.length > 0) {
-          // Persist to MongoDB in background so future scans need 0 HTTP profile calls
-          User.updateOne(
-            { _id: student._id },
-            { $set: { learnedDeepFaceVariants: validNew.slice(0, 12) } }
-          ).catch(() => {});
-        }
-      }
-      if (embs.length > 0) studentEmbeddingsMap.set(sid, embs);
-    }));
-  }
-
-  // Warm up any remaining uncached students in the background for the next scan
-  if (studentsNeedingWarmup.length > 0) {
-    Promise.all(studentsNeedingWarmup.slice(0, 25).map(async (student) => {
-      const profileEmbs = await getProfileEmbeddings(student);
-      const validNew = profileEmbs.filter(pe => Array.isArray(pe) && pe.length === expectedDim);
-      if (validNew.length > 0) {
-        await User.updateOne(
-          { _id: student._id },
-          { $set: { learnedDeepFaceVariants: validNew.slice(0, 12) } }
-        ).catch(() => {});
-      }
-    })).catch(() => {});
+    }
+    embs.push(...(profile || []).filter(v => Array.isArray(v) && v.length === expectedDim));
+    if (embs.length) studentEmbeddingsMap.set(student._id.toString(), embs);
+  };
+  const deadline = Date.now() + 10000;
+  for (let start = 0; start < enrolledStudents.length; start += 10) {
+    await Promise.all(enrolledStudents.slice(start, start + 10).map(loadStudent));
   }
 
   const allPairs = [];
@@ -272,7 +251,11 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
         const d = cosineDistance(face.embedding, emb);
         if (d < bestDist) bestDist = d;
       }
-      if (bestDist <= threshold) {
+      const rejected = (student.rejectedDeepFaceVariants || []).some(emb =>
+        Array.isArray(emb) && emb.length === face.embedding.length &&
+        cosineDistance(face.embedding, emb) <= Math.min(threshold, bestDist + 0.04)
+      );
+      if (!rejected && bestDist <= threshold + 0.06) {
         allPairs.push({ faceIndex: i, student, dist: bestDist });
       }
     }
@@ -305,30 +288,13 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
 
   // Pass 1: Strict ambiguity check across all candidates
   for (const pair of allPairs) {
+    if (pair.dist > threshold) continue;
     const sid = pair.student._id.toString();
     if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
 
     const facePairs = pairsByFace.get(pair.faceIndex) || [];
     const secondBest = facePairs.find(p => p.student._id.toString() !== sid);
     if (secondBest && pair.dist + 0.06 >= secondBest.dist) continue;
-
-    assignPair(pair);
-  }
-
-  // Pass 2: Re-evaluate remaining unmatched faces against remaining unmatched students (only confident matches)
-  for (const pair of allPairs) {
-    if (pair.dist > 0.21) continue;
-    const sid = pair.student._id.toString();
-    if (assignedFaces.has(pair.faceIndex) || matchedStudentIds.has(sid)) continue;
-
-    const remainingPairs = (pairsByFace.get(pair.faceIndex) || []).filter(
-      p => !matchedStudentIds.has(p.student._id.toString())
-    );
-    const bestRemaining = remainingPairs[0];
-    if (!bestRemaining || bestRemaining.student._id.toString() !== sid) continue;
-
-    const secondBest = remainingPairs.find(p => p.student._id.toString() !== sid);
-    if (secondBest && pair.dist + 0.05 >= secondBest.dist) continue;
 
     assignPair(pair);
   }
@@ -368,6 +334,7 @@ async function matchClassroomPhoto(photoInput, enrolledStudents = [], options = 
 
 module.exports = {
   DEEPFACE_API_URL,
+  cosineDistance,
   isDeepFaceApiAvailable,
   represent,
   matchClassroomPhoto
