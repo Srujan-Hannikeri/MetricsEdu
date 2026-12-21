@@ -12,13 +12,12 @@ const correctionSchema = new mongoose.Schema({
 
 const schema = new mongoose.Schema({
   _id: { type: String },
-  course: { type: mongoose.Schema.Types.ObjectId, required: true },
-  teacher: { type: mongoose.Schema.Types.ObjectId, default: null },
-  kind: { type: String, enum: ['photo', 'draft'], required: true },
+  course: { type: mongoose.Schema.Types.ObjectId, default: null },
+  scope: { type: String, required: true, index: true },
+  kind: { type: String, enum: ['photo'], default: 'photo' },
   reference: { type: String, required: true },
   signature: { type: String, default: '' },
-  corrections: { type: [correctionSchema], default: [] },
-  overrides: { type: Map, of: String, default: {} }
+  corrections: { type: [correctionSchema], default: [] }
 }, { timestamps: true });
-schema.index({ course: 1, kind: 1, reference: 1 }, { unique: true });
+schema.index({ scope: 1, kind: 1, reference: 1 }, { unique: true });
 module.exports = mongoose.model('AttendanceReview', schema);

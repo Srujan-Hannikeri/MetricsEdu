@@ -60,6 +60,7 @@ export function applyPhotoReview(result, review, image, students) {
   const toPixels = b => ({ x: b.x * width, y: b.y * height, width: b.width * width, height: b.height * height });
   const normalize = b => ({ x: b.x / width, y: b.y / height, width: b.width / width, height: b.height / height });
   const corrections = [...review.corrections].reverse();
+  const sameImage = review.exact || review.strongMatch;
   const used = new Set();
   const detections = [];
   for (const detection of result.detections || []) {
@@ -68,7 +69,7 @@ export function applyPhotoReview(result, review, image, students) {
     const signature = reviewBox(image, detection.box)?.regionSignature;
     const index = corrections.findIndex((c, candidateIndex) => !used.has(candidateIndex) &&
       (overlap(box, c.box) >= 0.45 || regionSimilar(signature, c.regionSignature)) &&
-      (review.exact || regionSimilar(signature, c.regionSignature)));
+      (sameImage || regionSimilar(signature, c.regionSignature)));
     if (index < 0) { detections.push(detection); continue; }
     used.add(index);
     const correction = corrections[index];
@@ -81,7 +82,7 @@ export function applyPhotoReview(result, review, image, students) {
     const c = corrections[i];
     if (used.has(i) || c.action !== 'assign' || corrections.slice(0, i).some(newer => overlap(newer.box, c.box) >= 0.55)) continue;
     const box = toPixels(c.box);
-    if (!review.exact && !regionSimilar(reviewBox(image, box)?.regionSignature, c.regionSignature)) continue;
+    if (!sameImage && !regionSimilar(reviewBox(image, box)?.regionSignature, c.regionSignature)) continue;
     const student = students.find(s => s._id === c.studentId);
     if (student) detections.push({ faceIndex: nextIndex++, box, student, isMatch: true, confidence: 100, descriptor: [] });
   }

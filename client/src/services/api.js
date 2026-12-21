@@ -85,6 +85,7 @@ const getCacheTtl = endpoint => {
   const path = endpoint.split('?')[0];
   if (path === '/admin/timetables' || /^\/admin\/timetables\/teacher\/[^/]+$/.test(path)) return 5000;
   if (path === '/semesters' || path === '/admin/courses' || path === '/attendance/courses') return 15000;
+  if (/^\/attendance\/course\/[^/]+\/students$/.test(path)) return 15000;
   return 0;
 };
 

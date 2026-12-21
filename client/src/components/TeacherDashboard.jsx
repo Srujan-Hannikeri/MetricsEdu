@@ -387,13 +387,6 @@ export default function TeacherDashboard({ user }) {
 
   useEffect(() => {
     if (activeTab === 'history') loadPastSessions();
-    // Pre-warm face-api models in the background when teacher opens take-attendance
-    // so models are already loaded when they hit Analyze (eliminates the first-scan freeze)
-    if (activeTab === 'take-attendance') {
-      import('../utils/faceUtils').then(({ loadFaceModels }) => {
-        loadFaceModels().catch(() => {}); // silent — errors show at scan time
-      });
-    }
   }, [activeTab, historySemester, historyCourseId, historyDivision]);
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -545,6 +538,7 @@ export default function TeacherDashboard({ user }) {
 
   // ── Check attendance window whenever course changes ──────────────────────
   useEffect(() => {
+    if (activeTab !== 'take-attendance') return;
     if (!selectedCourseId) {
       setWindowStatus({ allowed: false, reason: 'Select a course to check its schedule.', todaySlots: [] });
       return;
@@ -570,9 +564,10 @@ export default function TeacherDashboard({ user }) {
       clearInterval(intervalId);
       window.removeEventListener('focus', refreshWindowStatus);
     };
-  }, [selectedCourseId, selectedSlot, timeSlot]);
+  }, [activeTab, selectedCourseId, selectedSlot, timeSlot]);
 
   useEffect(() => {
+    if (activeTab !== 'take-attendance') return;
     if (!selectedCourseId) {
       loadedRosterKeyRef.current = '';
       return;
@@ -584,28 +579,7 @@ export default function TeacherDashboard({ user }) {
     if (loadedRosterKeyRef.current === rosterKey) return;
     loadedRosterKeyRef.current = rosterKey;
     loadStudents(selectedCourseId, selectedDivision);
-  }, [selectedCourseId, selectedSlot]);
-
-  useEffect(() => {
-    if (!selectedCourseId || !isWindowOpen) return;
-    let active = true;
-    api.getAttendanceReview({
-      courseId: selectedCourseId,
-      division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
-      timeSlot
-    }).then(review => {
-      if (!active || !review.overrides) return;
-      setOverriddenMap(Object.fromEntries(Object.entries(review.overrides).map(([sid, status]) => [sid, true])));
-      setStudentStatusMap(prev => {
-        const next = { ...prev };
-        for (const [sid, status] of Object.entries(review.overrides)) {
-          if (status === 'Present' || status === 'Absent') next[sid] = status;
-        }
-        return next;
-      });
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [selectedCourseId, selectedSlot, timeSlot, isWindowOpen]);
+  }, [activeTab, selectedCourseId, selectedSlot]);
 
   const clearClassroomPhotos = () => {
     hasUserSelectedPhotoRef.current = false;
@@ -630,13 +604,7 @@ export default function TeacherDashboard({ user }) {
       setStudents([...(data.students || [])].sort(compareStudentUsn));
       const map = {};
       (data.students || []).forEach(s => { map[s._id] = 'Absent'; });
-      try {
-        const review = await api.getAttendanceReview({ courseId: cId, division, timeSlot });
-        for (const [sid, status] of Object.entries(review.overrides || {})) {
-          if (status === 'Present' || status === 'Absent') map[sid] = status;
-        }
-        setOverriddenMap(Object.fromEntries(Object.keys(review.overrides || {}).map(sid => [sid, true])));
-      } catch { setOverriddenMap({}); }
+      setOverriddenMap({});
       setStudentStatusMap(map);
     } catch (e) { console.error(e); }
     finally {
@@ -678,6 +646,7 @@ export default function TeacherDashboard({ user }) {
         await signatureImage.decode();
         const signature = photoSignature(signatureImage);
         let review = { corrections: [] };
+        let reviewError = '';
         try {
           review = await api.getAttendanceReview({
             courseId: selectedCourseId,
@@ -686,7 +655,9 @@ export default function TeacherDashboard({ user }) {
             photoHash,
             photoSignature: signature
           });
-        } catch {}
+        } catch (error) {
+          reviewError = error.message || 'Saved corrections could not be loaded.';
+        }
         return {
           id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
           file: optimizedFile,
@@ -695,6 +666,7 @@ export default function TeacherDashboard({ user }) {
           photoSignature: signature,
           reviewReference: review.reference || photoHash,
           reviewExact: review.exact !== false,
+          reviewError,
           corrections: review.corrections || [],
           result: null
         };
@@ -767,8 +739,11 @@ export default function TeacherDashboard({ user }) {
           photo.corrections = review.corrections || [];
           photo.reviewReference = review.reference || photo.photoHash;
           photo.reviewExact = review.exact !== false;
+          photo.reviewError = '';
           result = applyPhotoReview(result, review, img, students);
-        } catch {}
+        } catch (error) {
+          photo.reviewError = error.message || 'Saved corrections could not be loaded.';
+        }
         updatedPhotos[i] = { ...photo, result };
         totalFacesAll += result?.totalFaces || 0;
 
@@ -787,15 +762,14 @@ export default function TeacherDashboard({ user }) {
       matchedUnionIds.forEach(sid => { updated[sid] = 'Present'; });
 
       setClassroomPhotos(updatedPhotos);
-      const preserved = { ...updated };
-      for (const [sid, isOverride] of Object.entries(overriddenMap)) {
-        if (isOverride && studentStatusMap[sid]) preserved[sid] = studentStatusMap[sid];
-      }
-      setStudentStatusMap(preserved);
+      setStudentStatusMap(updated);
+      const correctionLoadFailed = updatedPhotos.some(photo => photo.reviewError);
       setAnalyzeStatus('');
 
       const activeRes = updatedPhotos[activePhotoIdx]?.result || updatedPhotos[0]?.result;
-      if (totalFacesAll === 0) {
+      if (correctionLoadFailed) {
+        setSuccessBanner('Saved photo corrections could not be loaded. Check your connection and retry the scan.');
+      } else if (totalFacesAll === 0) {
         setSuccessBanner('⚠️ No human face detected in the uploaded photo(s). All students remain Absent.');
       } else if (matchedUnionIds.size === 0) {
         if ((activeRes?.registeredProfileCount || 0) === 0) {
@@ -829,16 +803,9 @@ export default function TeacherDashboard({ user }) {
     }
   };
 
-  const handleToggleStatus = (studentId, newStatus, persist = true) => {
+  const handleToggleStatus = (studentId, newStatus) => {
     setStudentStatusMap(p => ({ ...p, [studentId]: newStatus }));
     setOverriddenMap(p => ({ ...p, [studentId]: true }));
-    if (persist && selectedCourseId) {
-      api.saveAttendanceReview({
-        courseId: selectedCourseId,
-        division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
-        timeSlot, overrides: { [studentId]: newStatus }
-      }).catch(error => setSuccessBanner('Could not save this attendance edit across devices: ' + error.message));
-    }
   };
 
   const findFaceAtEvent = (e) => {
@@ -988,7 +955,7 @@ export default function TeacherDashboard({ user }) {
       setClassroomPhotos(updatedPhotos);
 
       if (prevStudentId && prevStudentId !== sid && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
-        handleToggleStatus(prevStudentId, 'Absent', false);
+        handleToggleStatus(prevStudentId, 'Absent');
       }
 
       if (canvasRef.current && imagePreview) {
@@ -1058,7 +1025,9 @@ export default function TeacherDashboard({ user }) {
       if (taggingFace.isMatch) await rememberWrongMatch(taggingFace);
       await savePhotoCorrection(taggingFace, removeBox ? 'remove' : 'clear');
     } catch (error) {
-      setSuccessBanner('The box was corrected for this session. Face learning could not be saved.');
+      setSuccessBanner('Could not save this image correction. ' + error.message);
+      setTaggingSaving(false);
+      return;
     }
     const prevStudentId =
       taggingFace.isMatch && taggingFace.student
@@ -1082,7 +1051,7 @@ export default function TeacherDashboard({ user }) {
     setClassroomPhotos(updatedPhotos);
 
     if (prevStudentId && !isStudentMatchedInPhotos(updatedPhotos, prevStudentId)) {
-      handleToggleStatus(prevStudentId, 'Absent', false);
+      handleToggleStatus(prevStudentId, 'Absent');
     }
 
     if (canvasRef.current && imagePreview) {
@@ -1094,6 +1063,9 @@ export default function TeacherDashboard({ user }) {
         if (canvasRef.current) drawClassroomCanvas(canvasRef.current, img, updatedDetections);
       };
     }
+    setSuccessBanner(removeBox
+      ? 'Face box removed and saved for this image across teacher accounts.'
+      : 'Wrong face match cleared and saved for this image across teacher accounts.');
     setTaggingFace(null);
     setTaggingSaving(false);
   };
@@ -1608,14 +1580,6 @@ export default function TeacherDashboard({ user }) {
                     </div>
                   )}
                 </div>
-                {detectionResults && detectionResults.totalFaces > 0 && (
-                  <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>
-                      Tip: Click any face box (yellow <strong>? Unrecognized Face</strong> or blue matched face) in the photo to assign or correct that student — the system will mark them Present and remember their face for future scans.
-                    </span>
-                  </div>
-                )}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-[#040d1a] border border-[#133966]">
                   <div className="flex items-center gap-4 text-xs">
                     <div><span className="text-slate-400 block text-[10px] uppercase font-bold">Enrolled</span><span className="text-white font-mono font-bold text-sm">{students.length}</span></div>
