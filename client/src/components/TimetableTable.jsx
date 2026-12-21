@@ -686,11 +686,25 @@ export default function TimetableTable({
     setEditingSlot(null);
   };
 
-  const handleSaveHeader = () => {
-    if (onUpdateHeader) {
-      onUpdateHeader({ classroom: roomInput, coordinator: coordInput });
+  const [headerSaving, setHeaderSaving] = useState(false);
+  const [headerError, setHeaderError] = useState('');
+  useEffect(() => {
+    setRoomInput(classroom);
+    setCoordInput(coordinator);
+  }, [classroom, coordinator]);
+
+  const handleSaveHeader = async () => {
+    if (!onUpdateHeader || headerSaving) return;
+    setHeaderSaving(true);
+    setHeaderError('');
+    try {
+      await onUpdateHeader({ classroom: roomInput.trim(), coordinator: coordInput.trim() });
+      setEditingHeader(false);
+    } catch (error) {
+      setHeaderError(error.message || 'Could not save the classroom.');
+    } finally {
+      setHeaderSaving(false);
     }
-    setEditingHeader(false);
   };
 
   // Timings Row Edit Handlers with LocalStorage Persistence
@@ -1179,9 +1193,10 @@ export default function TimetableTable({
               <div className="flex items-center gap-2 mt-3.5">
                 <button
                   onClick={handleSaveHeader}
+                  disabled={headerSaving}
                   className="px-3 py-1 bg-emerald-600 text-white font-bold rounded text-xs hover:bg-emerald-700"
                 >
-                  Save
+                  {headerSaving ? 'Saving…' : 'Save'}
                 </button>
                 <button
                   onClick={() => setEditingHeader(false)}
@@ -1190,6 +1205,7 @@ export default function TimetableTable({
                   Cancel
                 </button>
               </div>
+              {headerError && <div className="w-full text-red-700 font-semibold">{headerError}</div>}
               <div className="w-full border-t border-amber-200 pt-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <strong>Timetable rows</strong>

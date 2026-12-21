@@ -843,6 +843,37 @@ export default function AdminDashboard({ user, testingMode = false }) {
     }
   };
 
+  const handleUpdateTimetableHeader = async ({ classroom }) => {
+    const room = String(classroom || '').trim();
+    if (!room) throw new Error('Enter a classroom name before saving.');
+    const divisionSlots = timetables.filter(slot => String(slot.division || '').toUpperCase() === String(selectedTimetableDiv).toUpperCase() && !slot._pendingNew);
+    if (!divisionSlots.length) throw new Error('There are no saved timetable slots for this division yet.');
+    const changes = divisionSlots.map(slot => ({
+      slotId: slot._id,
+      day: slot.day,
+      timeSlot: slot.timeSlot,
+      division: slot.division,
+      classroom: room,
+      courseId: slot.course?._id || slot.course,
+      teacherId: slot.teacher?._id || slot.teacher,
+      cohortFields: {
+        institutionType: institutionMode,
+        ...(hasBranchSem ? { semester: selectedSemester, branch: selectedBranch } : {}),
+        ...(isSchool ? { standard: selectedStandard } : {}),
+        ...(isPUC ? { pucYear: selectedPucYear, pucDept: selectedPucDept } : {})
+      }
+    }));
+    const result = await api.saveTimetableChanges(changes);
+    if (Array.isArray(result.slots)) {
+      const byId = new Map(result.slots.map(slot => [String(slot._id), slot]));
+      setTimetables(previous => previous.map(slot => byId.has(String(slot._id)) ? { ...slot, ...byId.get(String(slot._id)) } : slot));
+      setTimetableFilterSlots(previous => previous.map(slot => byId.has(String(slot._id)) ? { ...slot, ...byId.get(String(slot._id)) } : slot));
+    } else {
+      await loadTimetable(selectedTimetableDiv, []);
+    }
+    setTimetableNotice({ type: 'success', message: `Classroom saved as ${room}.` });
+  };
+
   const handleDeleteTimetableSlot = async (id) => {
     if (!confirm('Delete this timetable slot?')) return;
     try { await api.deleteTimetableEntry(id); loadTimetable(selectedTimetableDiv); }
@@ -1796,7 +1827,7 @@ export default function AdminDashboard({ user, testingMode = false }) {
               pucYear={selectedPucYear}
               pucDept={selectedPucDept}
               institutionType={institutionMode}
-              classroom={selectedTimetableDiv === 'A' ? 'Smart Hall LH-301' : selectedTimetableDiv === 'B' ? 'LH-302' : 'Class Room: AS-11'}
+              classroom={timetables.find(slot => String(slot.division || '').toUpperCase() === String(selectedTimetableDiv).toUpperCase() && slot.classroom)?.classroom || (selectedTimetableDiv === 'A' ? 'Smart Hall LH-301' : selectedTimetableDiv === 'B' ? 'LH-302' : 'Class Room: AS-11')}
               coordinator={selectedTimetableDiv === 'A' ? 'Prof. Pavan K.K' : selectedTimetableDiv === 'B' ? 'Dr. A.A. Quazi' : 'Prof. Nandini C.V'}
               slots={timetables}
               courses={courses}
@@ -1812,6 +1843,7 @@ export default function AdminDashboard({ user, testingMode = false }) {
                 return arr;
               })()}
               onUpdateSlot={handleUpdateOrAddSlot}
+              onUpdateHeader={handleUpdateTimetableHeader}
               onSwapSlots={handleSwapTimetableSlots}
               onMoveSlots={handleMoveTimetableSlots}
                       onDeleteSlot={handleStageDeleteSlot}
