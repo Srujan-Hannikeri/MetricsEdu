@@ -324,6 +324,7 @@ export default function TeacherDashboard({ user }) {
 
   // Attendance window
   const [windowStatus, setWindowStatus] = useState({ allowed: false, reason: 'Loading...', todaySlots: [] });
+  const isWindowOpen = windowStatus.allowed;
 
   // Teacher selfie
   const [teacherSelfiePreview, setTeacherSelfiePreview] = useState(user?.profileImage || '/logo.jpg');
@@ -1164,7 +1165,6 @@ export default function TeacherDashboard({ user }) {
   const attendanceRate = students.length > 0 ? Math.round((presentCount / students.length) * 100) : 0;
 
   // Determine if attendance submission is allowed
-  const isWindowOpen = windowStatus.allowed;
 
   // Group assigned slots by day for the "My Classes" view
   const slotsByDay = assignedSlots.reduce((acc, slot) => {
