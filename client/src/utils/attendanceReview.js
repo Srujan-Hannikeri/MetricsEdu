@@ -54,6 +54,16 @@ function regionSimilar(a, b) {
   return total / 64 <= 9 && changed / 64 <= 0.15;
 }
 
+function descriptorSimilar(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 128 || b.length !== 128) return false;
+  let sum = 0;
+  for (let i = 0; i < 128; i++) {
+    const difference = a[i] - b[i];
+    sum += difference * difference;
+  }
+  return Math.sqrt(sum) <= 0.55;
+}
+
 export function applyPhotoReview(result, review, image, students) {
   if (!result || !review?.corrections?.length) return result;
   const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
@@ -67,9 +77,10 @@ export function applyPhotoReview(result, review, image, students) {
     if (!detection.box) { detections.push(detection); continue; }
     const box = normalize(detection.box);
     const signature = reviewBox(image, detection.box)?.regionSignature;
+    const descriptorMatch = c => descriptorSimilar(detection.descriptor, c.faceDescriptor);
     const index = corrections.findIndex((c, candidateIndex) => !used.has(candidateIndex) &&
-      (overlap(box, c.box) >= 0.2 || regionSimilar(signature, c.regionSignature)) &&
-      (sameImage || regionSimilar(signature, c.regionSignature)));
+      (descriptorMatch(c) || ((overlap(box, c.box) >= 0.2 || regionSimilar(signature, c.regionSignature)) &&
+        (sameImage || regionSimilar(signature, c.regionSignature)))));
     if (index < 0) { detections.push(detection); continue; }
     used.add(index);
     const correction = corrections[index];

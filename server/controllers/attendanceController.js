@@ -148,23 +148,25 @@ exports.attendanceReview = async (req, res) => {
       return res.json({ success: true, reference: photo?.reference || photoHash || null,
         exact: Boolean(photo && photo.reference === photoHash),
         strongMatch: Boolean(photo && photo.reference !== photoHash &&
-          photoDifference(photoSignature, photo.signature) <= 5),
+        photoDifference(photoSignature, photo.signature) <= 24),
         corrections: photo?.corrections || [] });
     }
 
     const roster = getCourseRosterFilter(course, tenantAdminId, actorType, windowCheck.slot.division || course.section);
     const isStudent = async id => /^[a-f0-9]{24}$/i.test(String(id || '')) &&
       Boolean(await User.exists({ ...roster, _id: id }));
-    const { box, action, studentId, regionSignature = '' } = correction || {};
+    const { box, action, studentId, regionSignature = '', faceDescriptor = [] } = correction || {};
     const values = [box?.x, box?.y, box?.width, box?.height];
     if (!photoKey || !['remove', 'clear', 'assign'].includes(action) ||
         !values.every(v => Number.isFinite(v) && v >= 0 && v <= 1) ||
         !box.width || !box.height || box.x + box.width > 1.001 || box.y + box.height > 1.001 ||
         (regionSignature && !/^[a-f0-9]{128}$/.test(regionSignature)) ||
+        (!Array.isArray(faceDescriptor) || (faceDescriptor.length > 0 &&
+          (faceDescriptor.length !== 128 || !faceDescriptor.every(Number.isFinite)))) ||
         (action === 'assign' && !await isStudent(studentId))) {
       return res.status(400).json({ success: false, message: 'Invalid face correction.' });
     }
-    const entry = { box, action, regionSignature, studentId: action === 'assign' ? studentId : null };
+    const entry = { box, action, regionSignature, faceDescriptor, studentId: action === 'assign' ? studentId : null };
     try {
       const update = { $push: { corrections: { $each: [entry], $slice: -500 } } };
       update.$setOnInsert = { course: course._id, ...(photoSignature ? { signature: photoSignature } : {}) };

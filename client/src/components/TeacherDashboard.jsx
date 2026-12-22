@@ -892,7 +892,13 @@ export default function TeacherDashboard({ user }) {
     await img.decode();
     const normalized = reviewBox(img, face.box);
     if (!normalized) throw new Error('Could not save this face correction.');
-    const correction = { ...normalized, action, studentId };
+    const correction = {
+      ...normalized,
+      action,
+      studentId,
+      faceDescriptor: Array.isArray(face.descriptor) && face.descriptor.length === 128
+        ? face.descriptor : []
+    };
     await api.saveAttendanceReview({
       courseId: selectedCourseId,
       division: selectedSlot?.course?._id === selectedCourseId ? selectedSlot.division : '',
